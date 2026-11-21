@@ -132,6 +132,8 @@ pub struct Budget {
     pub category_id: String,
     pub currency: String,
     pub amount: String,
+    pub warning_percent: u32,
+    pub over_percent: u32,
 }
 
 pub(crate) fn list_categories(connection: &Connection) -> ReadResult<Vec<Category>> {
@@ -279,9 +281,10 @@ pub(crate) fn load_savings_movement(connection: &Connection, id: &str) -> ReadRe
 pub(crate) fn list_budgets(connection: &Connection) -> ReadResult<Vec<Budget>> {
     rows(
         connection,
-        "SELECT b.id,b.category_id,b.currency,b.amount FROM finance_budgets b JOIN finance_categories c ON c.id=b.category_id ORDER BY c.name COLLATE NOCASE, b.currency",
+        "SELECT b.id,b.category_id,b.currency,b.amount,b.warning_percent,b.over_percent FROM finance_budgets b
+         JOIN finance_categories c ON c.id=b.category_id ORDER BY c.name COLLATE NOCASE, b.currency",
         [],
-        |row| Ok(Budget { id: row.get(0)?, category_id: row.get(1)?, currency: row.get(2)?, amount: row.get(3)? }),
+        |row| Ok(Budget { id: row.get(0)?, category_id: row.get(1)?, currency: row.get(2)?, amount: row.get(3)?, warning_percent: row.get(4)?, over_percent: row.get(5)? }),
     )
 }
 

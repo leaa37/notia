@@ -17,6 +17,7 @@ use crate::finance::{
     add_months, amount_input, current_month, money_text, month_label, month_short, today, CATEGORY_OTHER, CATEGORY_OTHER_INCOME,
     CATEGORY_SALARY,
 };
+use crate::finance_budgets as budgets;
 use crate::finance_model::{self as model, cents, Category, LoanState, Named, PurchaseState, Reserve, Service};
 use crate::finance_ops::{text, Values};
 
@@ -344,7 +345,7 @@ pub(crate) fn build(connection: &Connection, catalog: &Catalog, kind: &str, id: 
         "service-payment" => Some(service_payment_form(connection, catalog, &values)?),
         "savings" => Some(savings_form(catalog, &values)),
         "exchange" => Some(exchange_form(catalog, &values)),
-        "category" => Some(category_form(editing)),
+        "category" => Some(category_form(editing, budget_of_category(connection, id)?)),
         "account" => Some(named_form("account", "Cuenta", "Banco, efectivo, billetera…", editing)),
         "card" => Some(named_form("card", "Tarjeta", "Visa, Mastercard…", editing)),
         "service" => Some(service_form(editing)),
@@ -484,7 +485,13 @@ fn stored_values(connection: &Connection, catalog: &Catalog, kind: &str, id: &st
             })))
         }),
         "budget" => model::list_budgets(connection)?.into_iter().find(|budget| budget.id == id).map(|budget| {
-            ("budget".into(), object(json!({ "categoryId": budget.category_id, "amount": budget.amount, "currency": budget.currency })))
+            ("budget".into(), object(json!({
+                "categoryId": budget.category_id,
+                "amount": budget.amount,
+                "currency": budget.currency,
+                "warningPercent": budget.warning_percent.to_string(),
+                "overPercent": budget.over_percent.to_string(),
+            })))
         }),
         "reserve" => catalog.reserves.iter().find(|reserve| reserve.id == id).map(|reserve| {
             ("reserve".into(), object(json!({ "name": reserve.name, "currency": reserve.currency, "goal": reserve.goal.clone().unwrap_or_default() })))
@@ -749,7 +756,14 @@ fn exchange_form(catalog: &Catalog, values: &Values) -> EntryForm {
     form
 }
 
-fn category_form(editing: bool) -> EntryForm {
+/// The category of a budget, by the category's id: it cannot be deleted
+/// while the budget exists.
+fn budget_of_category(connection: &Connection, id: Option<&str>) -> rusqlite::Result<bool> {
+    let Some(id) = id else { return Ok(false) };
+    connection.query_row("SELECT EXISTS(SELECT 1 FROM finance_budgets WHERE category_id=?1)", [id], |row| row.get(0))
+}
+
+fn category_form(editing: bool, budgeted: bool) -> EntryForm {
     let mut form = form(
         "category",
         if editing { "Categoría" } else { "Nueva categoría" },
@@ -759,7 +773,11 @@ fn category_form(editing: bool) -> EntryForm {
             Field::select("kind", "Es de", vec![choice("expense", "Gastos"), choice("income", "Ingresos")]).default("expense").required(),
         ],
     );
-    form.delete = delete("Borrar categoría", "¿Borrar la categoría? Sus movimientos quedan sin categoría y se borra su presupuesto.");
+    if budgeted {
+        form.intro = Some("Tiene un presupuesto: para borrarla, borrá primero el presupuesto (en Administrar, Presupuestos).".into());
+    } else {
+        form.delete = delete("Borrar categoría", "¿Borrar la categoría? Sus movimientos quedan sin categoría.");
+    }
     form
 }
 
@@ -805,10 +823,18 @@ fn loan_form(values: &Values, editing: bool) -> EntryForm {
 fn budget_form(catalog: &Catalog, editing: bool) -> EntryForm {
     let mut form = with_intro(
         form("budget", if editing { "Presupuesto" } else { "Nuevo presupuesto" }, "Guardar", vec![
-            Field::select("categoryId", "Categoría", catalog.categories("expense")).required(),
+            Field::select("categoryId", "Categoría", catalog.categories("expense")).required().help("Una de tus categorías de gastos."),
             Field::money("amount", "Tope por mes", "ARS").required(),
+            Field::integer("warningPercent", "Amarillo al llegar al (%)")
+                .default(budgets::DEFAULT_WARNING.to_string())
+                .required()
+                .help("Por ejemplo 80: amarillo cuando gastaste el 80 % del tope."),
+            Field::integer("overPercent", "Rojo al pasar el (%)")
+                .default(budgets::DEFAULT_OVER.to_string())
+                .required()
+                .help("100 es pasarte del tope. Con 90 te avisa antes; con 110 te da margen."),
         ]),
-        "Te aviso por Telegram al llegar al 80 % y al pasarte.",
+        "Cuando cargues un gasto que lo deje en amarillo o en rojo, te aviso en ese momento. En el Resumen lo ves mientras siga así.",
     );
     form.delete = delete("Borrar presupuesto", "¿Borrar este presupuesto?");
     form

@@ -13906,7 +13906,7 @@ Decisiones del usuario:
   - `finance_savings` es asíncrono: suma las cotizaciones de DolarApi y el valor en pesos de los dólares al blue (o al oficial).
 - `finance_export` escribe las columnas Fecha, Tipo, Nombre, Categoría, Cuenta, Detalle, Importe y Moneda.
 - Se van `finance_products`, `finance_salary_savings` y `finance_resolve_review`.
-- `finance_budgets.rs` mantiene los avisos por Telegram (80 % y 100 %). Lo gastado son los gastos del mes por categoría y moneda.
+- `finance_budgets.rs`: lo gastado son los gastos del mes por categoría y moneda. Desde el esquema 38 los umbrales son de cada presupuesto y el aviso sale con la carga, no por Telegram (ver «Finanzas: presupuestos con umbrales propios y aviso al cargar»).
 - `finance.rs` mantiene:
   - el contexto, la autorización (`#Confidencial`) y `sync_context`;
   - `write`/`read`, importes y meses, la consola Dev (`FINANCE_TABLES`), vaciar y la semilla de demo;
@@ -14137,4 +14137,103 @@ En el teléfono, la tarjeta de Servicios ponía «Pagar» en un renglón propio 
 - `compileDebugKotlin`: sin avisos.
 - CI de la app: compila.
 - Pendiente: verlo en el teléfono, sobre todo los diálogos (`AlertDialog`, `ModalBottomSheet` y `DatePickerDialog`). Paparazzi no dibuja ventanas aparte.
+
+## Finanzas: presupuestos con umbrales propios y aviso al cargar (2026-11-21)
+
+Antes, los porcentajes del presupuesto estaban fijos en el código (80 % y 100 %) y el aviso iba por Telegram después de guardar, en un hilo aparte. Llegaba tarde, o no llegaba si el bot corría en otro equipo. Ahora:
+
+- cada presupuesto tiene sus umbrales;
+- el aviso vuelve con la misma carga que lo provoca;
+- una categoría con presupuesto no se puede borrar.
+
+### Esquema 38 (`database.rs`)
+
+- Se reconstruye `finance_budgets` con:
+  - `warning_percent` (por defecto 80) y `over_percent` (por defecto 100), `INTEGER` entre 1 y 999, con `CHECK (warning_percent <= over_percent)`;
+  - `category_id` con `ON DELETE RESTRICT` (antes `CASCADE`): ni siquiera la consola Dev borra una categoría con presupuesto.
+- Los presupuestos de antes quedan con 80 y 100.
+- Se borra `finance_budget_alerts`: ya no hay avisos enviados que recordar.
+- `row_sync` recrea sus triggers después de la migración, como en cada versión.
+- La prueba `version_38_gives_each_budget_its_thresholds_and_keeps_its_category` cubre:
+  - los valores por defecto;
+  - que la tabla de avisos ya no existe;
+  - que la FK rechaza borrar la categoría;
+  - que el CHECK rechaza un amarillo mayor que el rojo.
+
+### Estados
+
+- `status(spent, budget, warning, over)` devuelve:
+  - `near` (amarillo) cuando lo gastado **llega** a `warning` % del tope;
+  - `over` (rojo) cuando **pasa** `over` % del tope.
+- Con 80 y 100, llegar justo al tope es amarillo y pasarlo es rojo, como antes. Con 60 y 90, el rojo llega antes del tope; con 90 y 110 hay margen.
+- `BudgetRow` agrega `warningPercent` y `overPercent`.
+- `alert_text`:
+  - «Ojo con Supermercado: llevás $ 85.000 de $ 100.000 (85 %).»;
+  - «Supermercado está en rojo: …» si el rojo llega antes de pasar el tope;
+  - «Te pasaste del presupuesto de Supermercado: …» si pasó el tope;
+  - con « en octubre 2026» cuando el gasto es de otro mes.
+- Los importes y el porcentaje llevan espacios duros para no partirse en el teléfono. `percent_text` muestra «52,5».
+
+### Aviso al cargar (`finance_ops::apply`)
+
+- `apply` hace lo mismo para cualquier tipo:
+  1. lee lo gastado por las categorías con presupuesto, por moneda y mes (`budgeted_spending`, un `JOIN` con `finance_budgets`; sin presupuestos no lee nada);
+  2. aplica la operación;
+  3. compara (`alerts_since`).
+- Avisa de cada presupuesto que **subió** en el mes de lo cargado y quedó en amarillo o en rojo.
+- Cubre el gasto, la cuota de tarjeta pagada, el pago de servicio o de préstamo y la edición de un movimiento (otro importe o categoría).
+- Borrar o bajar un gasto no avisa. Mientras siga en rojo, cada gasto nuevo de esa categoría vuelve a avisar.
+- `Applied.budgets` y `ApplyResult.budgets` (`BudgetAlert { budgetId, category, month, status, text }`, `#[serde(default)]` para los pedidos ya guardados en `finance_applied_requests`). Como corre dentro de la transacción, la vista previa del asistente ya trae el aviso.
+- Se borran `check_alerts_later`, `check_alerts` y `pending_alerts`, y la llamada desde `sync_context`.
+
+### Dónde se ve
+
+- **Web:**
+  - el aviso de abajo suma una línea por presupuesto, con un punto del color;
+  - el borde toma el color del peor (`finance-notice__box--near`/`--over`);
+  - dura 12 s en vez de 6.
+- **App:**
+  - `NoticeSnackbar` muestra las mismas líneas y el mismo borde;
+  - un aviso con presupuestos dura hasta que se lo cierra (`SnackbarDuration.Long` con cruz).
+- **Asistente:**
+  - el resultado trae `budgetAlerts` y el mensaje ya los suma (`said`), en la vista previa y en el resultado;
+  - la guía le pide decirlos en la misma respuesta.
+- **Resumen:**
+  - `Overview.budgetAlerts` (`alerts_of`) son los presupuestos en amarillo o en rojo del mes, los rojos primero;
+  - la web y la app los muestran en una tarjeta «Presupuestos» debajo del saldo; tocar uno abre su formulario.
+- **Inicio de Notia:** `FinanceHomeSummary.budgetAlerts` agrega una línea por presupuesto en la tarjeta de Finanzas.
+- La barra de cada categoría usa el color del estado. El texto «Te pasaste…» depende de que `remaining` sea negativo, no del rojo: con el rojo al 90 % todavía quedan pesos.
+- **Administrar:** cada presupuesto dice cuánto lleva, si está en amarillo o en rojo y sus umbrales. Cada categoría con presupuesto dice «con presupuesto».
+
+### Formularios y reglas
+
+- Formulario de presupuesto:
+  - categoría (un `select` de las categorías de gastos que existen; `categoryId` acepta el id o el nombre de una existente y nunca crea una);
+  - tope;
+  - «Amarillo al llegar al (%)», con 80 por defecto;
+  - «Rojo al pasar el (%)», con 100 por defecto.
+- Al editar, trae los suyos. Si el asistente no pasa un umbral, queda el que tenía.
+- Validación en Rust:
+  - cada umbral entre 1 y 999 (`warningPercent`/`overPercent`);
+  - el amarillo no puede pasar al rojo;
+  - una categoría que no existe, o de ingresos, se rechaza en `categoryId`.
+- El mensaje al guardar dice los umbrales y cómo está el mes: «Este mes llevás $ 90.000 (90 %): ya está en amarillo.».
+- Borrar una categoría con presupuesto se rechaza: «Supermercado tiene un presupuesto: borrá primero el presupuesto…». Su formulario no trae «Borrar» y lo explica en la intro.
+- `save_finance_setup` acepta `warningPercent` y `overPercent`.
+
+### Validaciones
+
+- `cargo test -p notia-app`: 433 aprobados y 2 fallidos, los de siempre (`meeting::…a_meeting_whose_session_is_gone_finishes_with_its_lines` y `telegram_service::…endpoint_accepts_standard_bot_token_shape`).
+  - Finanzas: 28 pruebas, todas pasan; incluye `each_budget_has_its_lines_and_a_load_says_when_it_crosses_them`, `a_category_with_a_budget_is_not_deleted` y `the_assistant_sets_the_lines_of_a_budget_and_says_when_a_load_crosses_them`;
+  - base de datos: 15 pruebas, todas pasan.
+- `cargo test -p notia-backend-core`: 839 aprobados. `cargo clippy -p notia-app`: sin avisos en Finanzas.
+- Web: `vitest run` (772 pruebas), `tsc` y `eslint` limpios. Las pruebas cubren la tarjeta «Presupuestos» del Resumen y la línea amarilla del aviso al pagar una cuota.
+- En el navegador, contra el servidor headless con datos nuevos, a 1400×900 y 390×844:
+  - presupuesto de Supermercado con amarillo 70 y rojo 90, con el mensaje que da;
+  - un gasto que no llega no avisa;
+  - uno que llega al 75 % avisa en amarillo y otro al 95 % en rojo, con el borde del aviso del mismo color;
+  - el Resumen muestra la tarjeta en rojo;
+  - en Administrar, Supermercado dice «con presupuesto», su formulario explica por qué no se borra y no trae «Borrar».
+  - Los únicos errores de la página fueron el clima y la cotización del dólar, que no llegan a internet desde el entorno de prueba.
+- App: capturas con Paparazzi del Resumen con la tarjeta, el aviso en amarillo y en rojo (oscuro y claro) y el formulario con los umbrales.
 

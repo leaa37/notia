@@ -84,7 +84,20 @@ export interface BudgetRow {
   spent: string
   remaining: string
   percent: number
+  /** Yellow from this percent of the limit, reached. */
+  warningPercent: number
+  /** Red past this percent of the limit. */
+  overPercent: number
   status: 'ok' | 'near' | 'over'
+}
+
+/** A budget in yellow or red, said by Rust. */
+export interface BudgetAlert {
+  budgetId: string
+  category: string
+  month: string
+  status: 'near' | 'over'
+  text: string
 }
 
 export interface CategoryRow {
@@ -140,6 +153,8 @@ export interface FinanceOverview extends MonthNav {
   balance: Balance[]
   pace: Pace | null
   commitments: Commitments
+  /** The budgets in yellow or red this month, red first. */
+  budgetAlerts: BudgetAlert[]
   categories: CategoryRow[]
   history: HistoryPoint[]
   debts: { cards: CardDebt[]; cardTotal: Money[]; upcoming: MonthDue[]; loans: LoanProgress[] }

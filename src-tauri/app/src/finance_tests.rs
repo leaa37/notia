@@ -244,14 +244,31 @@ fn categories_are_deleted_not_deactivated() {
     let connection = database();
     let fuel = id(apply(&connection, "category", None, json!({ "name": "Nafta" })));
     apply(&connection, "expense", None, json!({ "name": "YPF", "amount": "100", "categoryId": fuel }));
-    apply(&connection, "budget", None, json!({ "categoryId": fuel, "amount": "1000" }));
     assert_eq!(rejected(&connection, "category", json!({ "name": "nafta" })), ["name"], "no two with the same name");
     let deleted = delete(&connection, "category", &fuel);
     assert_eq!(deleted.message, "Categoría borrada. Sus 1 movimientos quedan sin categoría.");
     assert_eq!(count(&connection, "SELECT COUNT(*) FROM finance_movements WHERE category_id IS NULL"), 1);
-    assert_eq!(count(&connection, "SELECT COUNT(*) FROM finance_budgets"), 0);
     let view = screen::overview(&connection, &current_month()).unwrap();
     assert_eq!(view.categories[0].name, "Sin categoría");
+}
+
+#[test]
+fn a_category_with_a_budget_is_not_deleted() {
+    let connection = database();
+    let fuel = id(apply(&connection, "category", None, json!({ "name": "Nafta" })));
+    let budget = id(apply(&connection, "budget", None, json!({ "categoryId": fuel, "amount": "1000" })));
+    let catalog = forms::catalog(&connection).unwrap();
+    let form = forms::build(&connection, &catalog, "category", Some(&fuel), &Values::new()).unwrap().unwrap();
+    assert!(form.delete.is_none(), "the form does not offer it");
+    assert!(form.intro.as_deref().unwrap_or_default().contains("borrá primero el presupuesto"));
+    match ops::apply(&connection, "manual", "category", Some(&fuel), "delete", &Values::new()) {
+        Err(OpError::Rejected { message, .. }) => assert!(message.starts_with("Nafta tiene un presupuesto"), "{message}"),
+        other => panic!("a budgeted category should stay: {other:?}"),
+    }
+    assert_eq!(count(&connection, "SELECT COUNT(*) FROM finance_categories WHERE name='Nafta'"), 1);
+    delete(&connection, "budget", &budget);
+    delete(&connection, "category", &fuel);
+    assert_eq!(count(&connection, "SELECT COUNT(*) FROM finance_categories WHERE name='Nafta'"), 0);
 }
 
 #[test]
@@ -262,9 +279,69 @@ fn a_budget_is_one_per_category_and_currency() {
     assert_eq!(first, again, "it replaces the amount");
     apply(&connection, "expense", None, json!({ "name": "Coto", "amount": "100000", "categoryId": "Supermercado" }));
     let rows = crate::finance_budgets::budgets_of_month(&connection, &current_month()).unwrap();
-    assert_eq!((rows[0].percent, rows[0].status), (83.3, "near"));
+    assert_eq!((rows[0].percent, rows[0].status, rows[0].warning_percent, rows[0].over_percent), (83.3, "near", 80, 100));
     let view = screen::overview(&connection, &current_month()).unwrap();
     assert_eq!(view.categories[0].budget.as_ref().map(|budget| budget.status), Some("near"));
+    // Only categories that exist, and of expenses.
+    assert_eq!(rejected(&connection, "budget", json!({ "categoryId": "Inventada", "amount": "1000" })), ["categoryId"]);
+    assert_eq!(rejected(&connection, "budget", json!({ "categoryId": "Sueldo", "amount": "1000" })), ["categoryId"]);
+}
+
+#[test]
+fn each_budget_has_its_lines_and_a_load_says_when_it_crosses_them() {
+    let connection = database();
+    let month = current_month();
+    let saved = apply(&connection, "budget", None, json!({ "categoryId": "Supermercado", "amount": "100000", "warningPercent": "70", "overPercent": "90" }));
+    assert_eq!(saved.message, "Presupuesto de Supermercado: $ 100.000 por mes, amarillo al llegar al 70 % y rojo al pasar el 90 %. Este mes llevás $ 0 (0 %).");
+    let budget = id(saved);
+
+    // Under the yellow line: nothing to say.
+    assert!(apply(&connection, "expense", None, json!({ "name": "Coto", "amount": "50000", "categoryId": "Supermercado" })).budgets.is_empty());
+    // Reaching it: said with the load.
+    let yellow = apply(&connection, "expense", None, json!({ "name": "Día", "amount": "25000", "categoryId": "Supermercado" }));
+    assert_eq!(yellow.budgets.len(), 1);
+    assert_eq!((yellow.budgets[0].status.as_str(), yellow.budgets[0].month.as_str()), ("near", month.as_str()));
+    let plain = |text: &str| text.replace('\u{a0}', " ");
+    assert_eq!(plain(&yellow.budgets[0].text), "Ojo con Supermercado: llevás $ 75.000 de $ 100.000 (75 %).");
+    // Another category says nothing of it.
+    assert!(apply(&connection, "expense", None, json!({ "name": "Nafta", "amount": "90000", "categoryId": "Transporte" })).budgets.is_empty());
+    // Past the red line, before the limit: as chosen.
+    let red = apply(&connection, "expense", None, json!({ "name": "Carrefour", "amount": "20000", "categoryId": "Supermercado" }));
+    assert_eq!(plain(&red.budgets[0].text), "Supermercado está en rojo: llevás $ 95.000 de $ 100.000 (95 %).");
+    let carrefour = id(red);
+    // Every new expense while it stays red says it again; taking one back does not.
+    assert_eq!(apply(&connection, "expense", None, json!({ "name": "Chino", "amount": "10000", "categoryId": "Supermercado" })).budgets[0].status, "over");
+    assert!(delete(&connection, "expense", &carrefour).budgets.is_empty());
+    // A paid card installment counts as well, in the month it is paid.
+    apply(&connection, "card", None, json!({ "name": "Visa" }));
+    apply(&connection, "card-purchase", None, json!({ "cardId": "Visa", "name": "Freezer", "total": "60000", "installmentCount": "3", "categoryId": "Supermercado", "firstMonth": month }));
+    let installment = apply(&connection, "card-payment", None, json!({ "cardId": "Visa", "month": month }));
+    assert_eq!(plain(&installment.budgets[0].text), "Te pasaste del presupuesto de Supermercado: llevás $ 105.000 de $ 100.000 (105 %).");
+    // An expense of another month names the month.
+    let previous = add_months(&month, -1);
+    let past = apply(&connection, "expense", None, json!({ "name": "Coto", "amount": "80000", "categoryId": "Supermercado", "date": format!("{previous}-10") }));
+    assert!(past.budgets[0].text.contains(&format!(" en {}", crate::finance::month_label(&previous))), "{}", past.budgets[0].text);
+
+    // The Resumen shows it while it stays so.
+    let view = screen::overview(&connection, &month).unwrap();
+    assert_eq!(view.budget_alerts.len(), 1);
+    assert_eq!(view.budget_alerts[0].status, "over");
+
+    // The lines are checked, and kept when not given.
+    assert_eq!(rejected(&connection, "budget", json!({ "categoryId": "Supermercado", "amount": "100000", "warningPercent": "0" })), ["warningPercent"]);
+    assert_eq!(rejected(&connection, "budget", json!({ "categoryId": "Supermercado", "amount": "100000", "overPercent": "1000" })), ["overPercent"]);
+    assert_eq!(rejected(&connection, "budget", json!({ "categoryId": "Supermercado", "amount": "100000", "warningPercent": "95", "overPercent": "90" })), ["overPercent"]);
+    let kept = apply(&connection, "budget", Some(&budget), json!({ "categoryId": "Supermercado", "amount": "200000" }));
+    assert!(kept.message.contains("amarillo al llegar al 70 % y rojo al pasar el 90 %"), "{}", kept.message);
+    assert!(kept.message.ends_with("Este mes llevás $ 105.000 (52,5 %)."), "{}", kept.message);
+
+    // The form brings them, with 80 and 100 for a new budget.
+    let catalog = forms::catalog(&connection).unwrap();
+    let fresh = forms::build(&connection, &catalog, "budget", None, &Values::new()).unwrap().unwrap();
+    let value = |form: &forms::EntryForm, key: &str| form.fields.iter().find(|field| field.key == key).map(|field| field.value.clone()).expect(key);
+    assert_eq!((value(&fresh, "warningPercent"), value(&fresh, "overPercent")), (json!("80"), json!("100")));
+    let stored = forms::build(&connection, &catalog, "budget", Some(&budget), &Values::new()).unwrap().unwrap();
+    assert_eq!((value(&stored, "warningPercent"), value(&stored, "overPercent")), (json!("70"), json!("90")));
 }
 
 #[test]

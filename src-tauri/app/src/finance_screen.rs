@@ -16,7 +16,7 @@ use crate::finance::{
     add_months, current_month, day_label, days_in_month, format_cents, month_label, month_range, month_short, read, today,
     valid_month, FinanceCommandError, FinanceCommandResult, FinanceContext, CATEGORY_SALARY,
 };
-use crate::finance_budgets::{self as budgets, BudgetRow};
+use crate::finance_budgets::{self as budgets, BudgetAlert, BudgetRow};
 use crate::finance_model::{self as model, cents, Category, Movement, Named, PurchaseState};
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -305,6 +305,8 @@ pub struct Overview {
     pub balance: Vec<Balance>,
     pub pace: Option<Pace>,
     pub commitments: Commitments,
+    /// The budgets in yellow or red this month, red first.
+    pub budget_alerts: Vec<BudgetAlert>,
     pub categories: Vec<CategoryRow>,
     pub history: Vec<HistoryPoint>,
     pub debts: Debts,
@@ -381,6 +383,7 @@ pub(crate) fn overview(connection: &Connection, month: &str) -> FinanceCommandRe
 
     // Categories, with their budgets.
     let budget_rows = budgets::budgets_of_month(connection, month)?;
+    let budget_alerts = budgets::alerts_of(&budget_rows, month);
     let mut by_category: BTreeMap<(String, Option<String>), (i128, usize)> = BTreeMap::new();
     for movement in &expenses {
         let entry = by_category.entry((movement.currency.clone(), movement.category_id.clone())).or_default();
@@ -463,6 +466,7 @@ pub(crate) fn overview(connection: &Connection, month: &str) -> FinanceCommandRe
         balance,
         pace,
         commitments,
+        budget_alerts,
         categories,
         history,
         debts,
@@ -1165,6 +1169,8 @@ pub struct FinanceHomeSummary {
     pending_note: Option<String>,
     pending_count: usize,
     saved: Vec<Money>,
+    /// The budgets in yellow or red this month, red first.
+    budget_alerts: Vec<BudgetAlert>,
 }
 
 pub(crate) fn home_summary(app: &crate::host::AppHandle, context: &FinanceContext, month: &str) -> FinanceCommandResult<FinanceHomeSummary> {
@@ -1187,6 +1193,7 @@ pub(crate) fn home_summary(app: &crate::host::AppHandle, context: &FinanceContex
             pending_note: overview.commitments.pending_note.clone(),
             pending_count: overview.commitments.pending_count,
             saved: pick(|balance| &balance.saved),
+            budget_alerts: overview.budget_alerts.clone(),
         })
     })
 }

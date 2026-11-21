@@ -166,6 +166,8 @@ fn request(connection: &Connection, name: &str, arguments: &Value) -> ToolResult
                     ("category", "categoryId"),
                     ("categoryKind", "kind"),
                     ("goal", "goal"),
+                    ("warningPercent", "warningPercent"),
+                    ("overPercent", "overPercent"),
                 ],
             );
             (kind, "save")
@@ -221,6 +223,20 @@ fn apply_in(connection: &Connection, source: &str, name: &str, arguments: &Value
     })
 }
 
+/// What a write says, with the budgets it left in yellow or red: the
+/// assistant tells both, in the same answer.
+fn said(applied: &ops::Applied) -> String {
+    let mut text = applied.message.trim_end().to_string();
+    for alert in &applied.budgets {
+        if !text.ends_with(['.', '!', '?']) {
+            text.push('.');
+        }
+        text.push(' ');
+        text.push_str(&alert.text);
+    }
+    text
+}
+
 fn source(context: &FinanceContext) -> &str {
     if context.source == "telegram" { "telegram" } else { "app" }
 }
@@ -231,7 +247,7 @@ pub(crate) fn preview(app: &crate::host::AppHandle, context: &FinanceContext, na
     let transaction = connection.transaction()?;
     let applied = apply_in(&transaction, source(context), name, arguments)?;
     transaction.rollback()?;
-    Ok(applied.message)
+    Ok(said(&applied))
 }
 
 pub(crate) fn execute(app: &crate::host::AppHandle, context: &FinanceContext, name: &str, arguments: &Value) -> ToolResult<Value> {
@@ -243,7 +259,13 @@ pub(crate) fn execute(app: &crate::host::AppHandle, context: &FinanceContext, na
             })
         });
         return match applied {
-            Ok(applied) => Ok(json!({ "ok": true, "changed": true, "message": applied.message, "savedId": applied.saved_id })),
+            Ok(applied) => Ok(json!({
+                "ok": true,
+                "changed": true,
+                "message": said(&applied),
+                "savedId": applied.saved_id,
+                "budgetAlerts": applied.budgets.iter().map(|alert| json!({ "category": alert.category, "status": alert.status, "text": alert.text })).collect::<Vec<_>>(),
+            })),
             Err(error) if error.code != "storage" => Ok(json!({ "ok": false, "changed": false, "error": error.message })),
             Err(error) => Err(ToolFailure::Unavailable(error.message)),
         };
@@ -417,5 +439,16 @@ mod tests {
         assert!(purchase.contains("12 cuotas de $ 60.000"), "{purchase}");
         assert!(preview("save_finance_setup", json!({ "kind": "service", "name": "Luz" })).expect("service").contains("Luz"));
         assert!(matches!(preview("delete_finance_record", json!({ "kind": "movement" })), Err(ToolFailure::Invalid(_))));
+    }
+
+    #[test]
+    fn the_assistant_sets_the_lines_of_a_budget_and_says_when_a_load_crosses_them() {
+        let connection = crate::finance::tests::database();
+        let budget = apply_in(&connection, "app", "save_finance_setup", &json!({ "kind": "budget", "category": "supermercado", "amount": "100000", "warningPercent": 60, "overPercent": 90 }))
+            .expect("budget");
+        assert!(budget.message.contains("amarillo al llegar al 60 % y rojo al pasar el 90 %"), "{}", budget.message);
+        let expense = apply_in(&connection, "app", "save_finance_expense", &json!({ "name": "Coto", "amount": "65000", "category": "supermercado" })).expect("expense");
+        assert_eq!(said(&expense).replace('\u{a0}', " "), "Gasto guardado: Coto · $ 65.000 · Supermercado. Ojo con Supermercado: llevás $ 65.000 de $ 100.000 (65 %).");
+        assert!(apply_in(&connection, "app", "save_finance_setup", &json!({ "kind": "budget", "category": "Inventada", "amount": "1000" })).is_err());
     }
 }

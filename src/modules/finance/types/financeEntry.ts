@@ -1,6 +1,8 @@
 // The forms Rust builds (`finance_forms.rs`) and what applying them returns
 // (`finance_entry.rs`). The screen draws them with one renderer.
 
+import type { BudgetAlert } from './financeScreen'
+
 export type EntryValue = string | string[] | number | boolean | null
 export type EntryValues = Record<string, EntryValue>
 
@@ -76,6 +78,8 @@ export interface ApplyResult {
   savedId: string | null
   undo: Undo | null
   duplicate: boolean
+  /** The budgets the load left in yellow or red: said right away. */
+  budgets: BudgetAlert[]
 }
 
 export interface ManageRow {

@@ -70,6 +70,9 @@ export function HomeFinanceCard({ card, onOpenFinance, onOpenChat }: HomeFinance
               </span>
             </div>
           </div>
+          {finance.budgetAlerts.length > 0 && <ul className="home-finance__budgets" aria-label="Presupuestos en amarillo o en rojo">
+            {finance.budgetAlerts.map((alert) => <li key={alert.budgetId} className={`home-finance__budget home-finance__budget--${alert.status}`}>{alert.text}</li>)}
+          </ul>}
           <div className="home-finance__quotes">
             <div className="home-list-head">
               <span className="home-label">Dólar venta</span>

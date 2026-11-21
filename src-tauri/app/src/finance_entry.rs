@@ -77,6 +77,9 @@ pub struct ApplyResult {
     pub undo: Option<Undo>,
     /// The request had been applied already: nothing was repeated.
     pub duplicate: bool,
+    /// The budgets the load left in yellow or red: said right away.
+    #[serde(default)]
+    pub budgets: Vec<crate::finance_budgets::BudgetAlert>,
 }
 
 /// The Owner's context of `library_id` for the Notia Finanzas app.
@@ -153,7 +156,7 @@ pub fn finance_apply(app: AppHandle, payload: ApplyPayload) -> FinanceCommandRes
         Err(OpError::Rejected { message, errors }) => return Ok(ApplyResult { ok: false, message, errors, ..ApplyResult::default() }),
         Err(OpError::Storage(message)) => return Err(FinanceCommandError::storage(message)),
     };
-    let result = ApplyResult { ok: true, message: applied.message, saved_id: applied.saved_id, undo: applied.undo, ..ApplyResult::default() };
+    let result = ApplyResult { ok: true, message: applied.message, saved_id: applied.saved_id, undo: applied.undo, budgets: applied.budgets, ..ApplyResult::default() };
     if let Some(request_id) = &request_id {
         let json = serde_json::to_string(&result).map_err(|error| FinanceCommandError::storage(error.to_string()))?;
         transaction.execute(
@@ -272,25 +275,40 @@ pub(crate) fn manage_sections(connection: &Connection) -> rusqlite::Result<Vec<M
         })
         .collect();
     let categories = model::list_categories(connection)?;
-    let budget_rows = crate::finance_budgets::budgets_of_month(connection, &month)?
+    let budgets = crate::finance_budgets::budgets_of_month(connection, &month)?;
+    let budgeted = budgets.iter().map(|budget| budget.category_id.clone()).collect::<std::collections::BTreeSet<_>>();
+    let budget_rows = budgets
         .into_iter()
         .map(|budget| {
+            let state = match budget.status {
+                "over" => " · en rojo",
+                "near" => " · en amarillo",
+                _ => "",
+            };
             manage_row(
                 &budget.id,
                 "budget",
                 budget.category_name.clone(),
-                format!("{} de {} por mes", money_text(cents(&budget.spent), &budget.currency), money_text(cents(&budget.budget), &budget.currency)),
+                format!(
+                    "{} de {} por mes{state} · amarillo {} %, rojo {} %",
+                    money_text(cents(&budget.spent), &budget.currency),
+                    money_text(cents(&budget.budget), &budget.currency),
+                    budget.warning_percent,
+                    budget.over_percent,
+                ),
                 false,
             )
         })
-        .collect();
+        .collect::<Vec<_>>();
     let category_rows = |kind: &str| {
         categories
             .iter()
             .filter(|category| category.kind == kind)
             .map(|category| {
                 let count = category_uses.get(&category.id).copied().unwrap_or(0);
-                manage_row(&category.id, "category", category.name.clone(), if count == 0 { "Sin movimientos".into() } else { plural(count, "movimiento", "movimientos") }, count == 0)
+                let uses = if count == 0 { "Sin movimientos".to_string() } else { plural(count, "movimiento", "movimientos") };
+                let subtitle = if budgeted.contains(&category.id) { format!("{uses} · con presupuesto") } else { uses };
+                manage_row(&category.id, "category", category.name.clone(), subtitle, count == 0)
             })
             .collect::<Vec<_>>()
     };

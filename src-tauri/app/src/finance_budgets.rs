@@ -1,22 +1,27 @@
-//! Presupuestos: un tope mensual por categoría de gasto y moneda.
+//! Presupuestos: un tope mensual por categoría de gasto y moneda, con dos
+//! umbrales propios en porcentaje del tope: amarillo al llegar al primero y
+//! rojo al pasar el segundo (80 % y 100 % si no se eligen otros).
 //!
 //! Lo gastado es lo que suman los gastos del mes en esa categoría (una
-//! cuota de tarjeta cuenta el mes en que se paga). Después de cada cambio
-//! en Finanzas se revisan los presupuestos del mes actual: al llegar al
-//! 80 % y al pasar el 100 % se le avisa una vez al Owner por Telegram, si
-//! el bot corre en este equipo.
+//! cuota de tarjeta cuenta el mes en que se paga). Cada escritura de
+//! Finanzas dice, junto con lo que hizo, qué presupuestos quedaron en
+//! amarillo o en rojo por lo que acaba de sumar ([`alerts_since`]): se avisa
+//! en el momento de cargar, en la web, la app o el asistente. El Resumen los
+//! muestra mientras sigan así ([`alerts_of`]).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use rusqlite::{params, Connection};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use crate::finance::{format_cents, money_text, month_range, now, parse_cents, validate_context, FinanceContext};
+use crate::finance::{current_month, format_cents, month_label, money_text, month_range};
 use crate::finance_model::cents;
 
-/// Share of the budget that brings the first notice, and the second.
-const NEAR: i128 = 80;
-const OVER: i128 = 100;
+/// The thresholds a budget starts with, in percent of its limit.
+pub(crate) const DEFAULT_WARNING: u32 = 80;
+pub(crate) const DEFAULT_OVER: u32 = 100;
+/// The highest threshold: ten times the limit.
+pub(crate) const MAX_PERCENT: u32 = 999;
 
 /// A budget against what its category spent in the month.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -28,11 +33,47 @@ pub struct BudgetRow {
     pub currency: String,
     pub budget: String,
     pub spent: String,
-    /// Budget minus spent; negative once it went over.
+    /// Budget minus spent; negative once it went over the limit.
     pub remaining: String,
     pub percent: f64,
-    /// `ok`, `near` (80 % or more) or `over` (more than the budget).
+    /// Yellow from this percent of the limit, reached.
+    pub warning_percent: u32,
+    /// Red past this percent of the limit.
+    pub over_percent: u32,
+    /// `ok`, `near` (yellow) or `over` (red).
     pub status: &'static str,
+}
+
+/// A budget in yellow or red, said for the person.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BudgetAlert {
+    pub budget_id: String,
+    pub category: String,
+    pub month: String,
+    /// `near` (yellow) or `over` (red).
+    pub status: String,
+    /// «Ojo con Supermercado: llevás $ 85.000 de $ 100.000 (85 %).»
+    pub text: String,
+}
+
+/// What each budgeted category spent, by currency and month (`YYYY-MM`).
+pub(crate) type Spending = HashMap<(String, String, String), i128>;
+
+/// What the categories with a budget spent, every month: what a change is
+/// compared with. Without budgets it reads nothing.
+pub(crate) fn budgeted_spending(connection: &Connection) -> rusqlite::Result<Spending> {
+    let mut statement = connection.prepare(
+        "SELECT m.category_id, m.currency, substr(m.date, 1, 7), m.amount FROM finance_movements m
+         JOIN finance_budgets b ON b.category_id = m.category_id AND b.currency = m.currency
+         WHERE m.kind = 'expense'",
+    )?;
+    let mut totals = Spending::new();
+    for row in statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?)))? {
+        let (category, currency, month, amount) = row?;
+        *totals.entry((category, currency, month)).or_insert(0) += cents(&amount);
+    }
+    Ok(totals)
 }
 
 fn spending(connection: &Connection, month: &str) -> rusqlite::Result<HashMap<(String, String), i128>> {
@@ -55,10 +96,12 @@ fn percent(spent: i128, budget: i128) -> f64 {
     ((spent as f64 * 1000.0 / budget as f64).round()) / 10.0
 }
 
-fn status(spent: i128, budget: i128) -> &'static str {
-    if spent > budget {
+/// Yellow when it reached `warning` percent of the limit; red when it went
+/// past `over` percent.
+fn status(spent: i128, budget: i128, warning: u32, over: u32) -> &'static str {
+    if spent * 100 > budget * i128::from(over) {
         "over"
-    } else if spent * 100 >= budget * NEAR {
+    } else if spent * 100 >= budget * i128::from(warning) {
         "near"
     } else {
         "ok"
@@ -69,15 +112,26 @@ fn status(spent: i128, budget: i128) -> &'static str {
 pub(crate) fn budgets_of_month(connection: &Connection, month: &str) -> rusqlite::Result<Vec<BudgetRow>> {
     let spent = spending(connection, month)?;
     let mut statement = connection.prepare(
-        "SELECT b.id,b.category_id,c.name,b.currency,b.amount FROM finance_budgets b JOIN finance_categories c ON c.id=b.category_id
+        "SELECT b.id,b.category_id,c.name,b.currency,b.amount,b.warning_percent,b.over_percent
+         FROM finance_budgets b JOIN finance_categories c ON c.id=b.category_id
          ORDER BY c.name COLLATE NOCASE, b.currency",
     )?;
     let rows = statement
-        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, String>(4)?)))?
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, u32>(5)?,
+                row.get::<_, u32>(6)?,
+            ))
+        })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows
         .into_iter()
-        .map(|(id, category_id, category_name, currency, amount)| {
+        .map(|(id, category_id, category_name, currency, amount, warning_percent, over_percent)| {
             let budget = cents(&amount);
             let used = spent.get(&(category_id.clone(), currency.clone())).copied().unwrap_or(0);
             BudgetRow {
@@ -89,115 +143,89 @@ pub(crate) fn budgets_of_month(connection: &Connection, month: &str) -> rusqlite
                 spent: format_cents(used),
                 remaining: format_cents(budget - used),
                 percent: percent(used, budget),
-                status: status(used, budget),
+                warning_percent,
+                over_percent,
+                status: status(used, budget, warning_percent, over_percent),
             }
         })
         .collect())
 }
 
-fn month_name(month: &str) -> String {
-    crate::finance::month_label(month).split(' ').next().unwrap_or("este mes").to_string()
+/// A percent as the screens show it: «85», «52,5».
+pub(crate) fn percent_text(value: f64) -> String {
+    let rounded = (value * 10.0).round() / 10.0;
+    if rounded.fract() == 0.0 { format!("{rounded:.0}") } else { format!("{rounded:.1}").replace('.', ",") }
 }
 
-/// The notice of a budget that reached `level` (80 or 100) in `month`.
-pub(crate) fn alert_text(row: &BudgetRow, level: i128, month: &str) -> String {
-    let spent = money_text(parse_cents(&row.spent).unwrap_or_default(), &row.currency);
-    let budget = money_text(parse_cents(&row.budget).unwrap_or_default(), &row.currency);
-    let percent = format!("{:.0}", row.percent);
-    if level >= OVER {
-        format!(
-            "Te pasaste del presupuesto de **{}** en {}: llevás {spent} de {budget} ({percent} %).",
-            row.category_name,
-            month_name(month)
-        )
-    } else {
-        format!(
-            "Ojo con **{}**: llevás {spent} de {budget} ({percent} %) del presupuesto de {}.",
-            row.category_name,
-            month_name(month)
-        )
+/// An amount that never breaks between its sign and its figure.
+fn tight(money: String) -> String {
+    money.replacen(' ', "\u{a0}", 1)
+}
+
+/// What a budget in yellow or red says. Amounts and percents keep together
+/// (no-break spaces): the notice wraps on a phone. `month` names the month when the
+/// person is not looking at it already (a past expense, from the form).
+pub(crate) fn alert_text(row: &BudgetRow, month: Option<&str>) -> String {
+    let spent_cents = cents(&row.spent);
+    let budget_cents = cents(&row.budget);
+    let spent = tight(money_text(spent_cents, &row.currency));
+    let budget = tight(money_text(budget_cents, &row.currency));
+    let percent = format!("{}\u{a0}%", percent_text(row.percent));
+    let when = month.map(|month| format!(" en {}", month_label(month))).unwrap_or_default();
+    let category = &row.category_name;
+    match row.status {
+        "over" if spent_cents > budget_cents => {
+            format!("Te pasaste del presupuesto de {category}{when}: llevás {spent} de {budget} ({percent}).")
+        }
+        "over" => format!("{category} está en rojo{when}: llevás {spent} de {budget} ({percent})."),
+        _ => format!("Ojo con {category}{when}: llevás {spent} de {budget} ({percent})."),
     }
 }
 
-/// The level each row reached and has not been told yet, for `month`.
-fn pending_alerts(connection: &Connection, rows: &[BudgetRow], month: &str) -> Result<Vec<(BudgetRow, i128)>, String> {
-    let mut pending = Vec::new();
-    for row in rows {
-        let level = match row.status {
-            "over" => OVER,
-            "near" => NEAR,
-            _ => continue,
-        };
-        let told: bool = connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM finance_budget_alerts WHERE budget_id=?1 AND month=?2 AND level>=?3)",
-                params![row.id, month, level as i64],
-                |result| result.get(0),
-            )
-            .map_err(|error| error.to_string())?;
-        if !told {
-            pending.push((row.clone(), level));
+fn alert(row: &BudgetRow, month: &str, named: Option<&str>) -> BudgetAlert {
+    BudgetAlert {
+        budget_id: row.id.clone(),
+        category: row.category_name.clone(),
+        month: month.to_string(),
+        status: row.status.to_string(),
+        text: alert_text(row, named),
+    }
+}
+
+/// The budgets of `month` in yellow or red, the red ones first and then
+/// the most spent: what the Resumen shows while they stay so.
+pub(crate) fn alerts_of(rows: &[BudgetRow], month: &str) -> Vec<BudgetAlert> {
+    let mut shown = rows.iter().filter(|row| row.status != "ok").collect::<Vec<_>>();
+    shown.sort_by(|a, b| (a.status != "over", -a.percent).partial_cmp(&(b.status != "over", -b.percent)).unwrap_or(std::cmp::Ordering::Equal));
+    shown.into_iter().map(|row| alert(row, month, None)).collect()
+}
+
+/// The budgets a change left in yellow or red: those whose category now
+/// spent more than in `before`, in the month of what changed. A change that
+/// only lowers the spending (a deletion, a smaller amount) says nothing.
+pub(crate) fn alerts_since(connection: &Connection, before: &Spending) -> rusqlite::Result<Vec<BudgetAlert>> {
+    let after = budgeted_spending(connection)?;
+    let grew = |key: &(String, String, String)| after.get(key).copied().unwrap_or(0) > before.get(key).copied().unwrap_or(0);
+    let months = after.keys().filter(|key| grew(key)).map(|(_, _, month)| month.clone()).collect::<BTreeSet<_>>();
+    let current = current_month();
+    let mut alerts = Vec::new();
+    for month in months {
+        let named = (month != current).then_some(month.as_str());
+        for row in budgets_of_month(connection, &month)? {
+            if row.status != "ok" && grew(&(row.category_id.clone(), row.currency.clone(), month.clone())) {
+                alerts.push(alert(&row, &month, named));
+            }
         }
     }
-    Ok(pending)
-}
-
-/// After a change in Finanzas: tells the Owner by Telegram about the
-/// budgets of this month that just reached 80 % or went over. A notice is
-/// kept as sent only when it reached Telegram. Runs on its own thread, so
-/// the change never waits for Telegram.
-pub(crate) fn check_alerts_later(app: &crate::host::AppHandle, context: &FinanceContext) {
-    let (app, context) = (app.clone(), context.clone());
-    let _ = std::thread::Builder::new().name("notia-finance-budgets".into()).spawn(move || {
-        if let Err(error) = check_alerts(&app, &context) {
-            log::error!("[notia:finance] no se pudieron revisar los presupuestos: {error}");
-        }
-    });
-}
-
-fn check_alerts(app: &crate::host::AppHandle, context: &FinanceContext) -> Result<(), String> {
-    let month = chrono::Local::now().format("%Y-%m").to_string();
-    let connection = validate_context(context, app)?;
-    let rows = budgets_of_month(&connection, &month).map_err(|error| error.to_string())?;
-    let pending = pending_alerts(&connection, &rows, &month)?;
-    if pending.is_empty() {
-        return Ok(());
-    }
-    let Some(library) = crate::library_catalog::catalog_libraries(app).into_iter().find(|library| {
-        (!context.library_path.is_empty() && library.path == context.library_path)
-            || (context.android_directory_uri.is_some() && library.android_tree_uri == context.android_directory_uri)
-    }) else {
-        return Ok(());
-    };
-    let database = crate::library_users::LibraryDatabaseContext {
-        library_path: context.library_path.clone(),
-        android_directory_uri: context.android_directory_uri.clone(),
-    };
-    let Ok(Some((_, chat_id))) = crate::library_users::owner_telegram_link(app, &database) else {
-        return Ok(());
-    };
-    for (row, level) in pending {
-        let text = alert_text(&row, level, &month);
-        if crate::telegram_worker::send_task_message(app, &library.id, chat_id, &text, Vec::new()).is_none() {
-            // No bot runs here, or Telegram failed: the next change tries again.
-            return Ok(());
-        }
-        connection
-            .execute(
-                "INSERT INTO finance_budget_alerts (id,budget_id,month,level,sent_at) VALUES (?1,?2,?3,?4,?5)
-                 ON CONFLICT(id) DO NOTHING",
-                params![format!("{}:{month}:{level}", row.id), row.id, month, level as i64, now()],
-            )
-            .map_err(|error| error.to_string())?;
-    }
-    Ok(())
+    Ok(alerts)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::finance::parse_cents;
 
-    fn row(spent: &str, budget: &str) -> BudgetRow {
+    fn row(spent: &str, budget: &str, warning: u32, over: u32) -> BudgetRow {
         let (spent_cents, budget_cents) = (parse_cents(spent).unwrap(), parse_cents(budget).unwrap());
         BudgetRow {
             id: "b".into(),
@@ -208,24 +236,33 @@ mod tests {
             spent: spent.into(),
             remaining: format_cents(budget_cents - spent_cents),
             percent: percent(spent_cents, budget_cents),
-            status: status(spent_cents, budget_cents),
+            warning_percent: warning,
+            over_percent: over,
+            status: status(spent_cents, budget_cents, warning, over),
         }
     }
 
     #[test]
-    fn a_budget_is_near_from_80_percent_and_over_past_its_limit() {
-        assert_eq!(row("79999.99", "100000").status, "ok");
-        assert_eq!(row("80000", "100000").status, "near");
-        assert_eq!(row("100000", "100000").status, "near", "reaching it is not going over");
-        assert_eq!(row("100000.01", "100000").status, "over");
-        assert_eq!(row("85000", "100000").percent, 85.0);
+    fn each_budget_turns_yellow_and_red_where_it_says() {
+        assert_eq!(row("79999.99", "100000", 80, 100).status, "ok");
+        assert_eq!(row("80000", "100000", 80, 100).status, "near", "reaching the yellow line");
+        assert_eq!(row("100000", "100000", 80, 100).status, "near", "reaching the limit is not passing it");
+        assert_eq!(row("100000.01", "100000", 80, 100).status, "over");
+        assert_eq!(row("60000", "100000", 60, 90).status, "near");
+        assert_eq!(row("90000.01", "100000", 60, 90).status, "over", "red before the limit, as chosen");
+        assert_eq!(row("105000", "100000", 90, 110).status, "near", "a margin past the limit");
+        assert_eq!(row("85000", "100000", 80, 100).percent, 85.0);
     }
 
     #[test]
     fn the_notice_says_how_much_of_what() {
-        let near = alert_text(&row("85000", "100000"), NEAR, "2026-11");
-        assert_eq!(near, "Ojo con **Supermercado**: llevás $ 85.000 de $ 100.000 (85 %) del presupuesto de noviembre.");
-        let over = alert_text(&row("120000", "100000"), OVER, "2026-11");
-        assert!(over.starts_with("Te pasaste del presupuesto de **Supermercado** en noviembre"), "{over}");
+        let plain = |text: String| text.replace('\u{a0}', " ");
+        assert_eq!(plain(alert_text(&row("85000", "100000", 80, 100), None)), "Ojo con Supermercado: llevás $ 85.000 de $ 100.000 (85 %).");
+        assert_eq!(
+            plain(alert_text(&row("120000", "100000", 80, 100), Some("2026-10"))),
+            "Te pasaste del presupuesto de Supermercado en octubre 2026: llevás $ 120.000 de $ 100.000 (120 %)."
+        );
+        assert_eq!(plain(alert_text(&row("95000", "100000", 60, 90), None)), "Supermercado está en rojo: llevás $ 95.000 de $ 100.000 (95 %).");
+        assert_eq!(alert_text(&row("85000", "100000", 80, 100), None), "Ojo con Supermercado: llevás $\u{a0}85.000 de $\u{a0}100.000 (85\u{a0}%).", "kept together");
     }
 }

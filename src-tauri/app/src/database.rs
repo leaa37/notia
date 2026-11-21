@@ -12,7 +12,7 @@ use crate::host::{
 
 const NOTIA_DIRECTORY: &str = ".notia";
 const DATABASE_FILE_NAME: &str = "notia.db";
-pub const CURRENT_SCHEMA_VERSION: i64 = 37;
+pub const CURRENT_SCHEMA_VERSION: i64 = 38;
 /// A client's copy that never got its host's database.
 pub(crate) const COPY_WITHOUT_DATABASE: &str =
     "La copia de este equipo no tiene la base de datos de la biblioteca: conectate al host para completarla.";
@@ -1522,6 +1522,34 @@ fn migrate_to(connection: &Connection, target: i64) -> Result<i64, rusqlite::Err
         )?;
         transaction.commit()?;
     }
+    if current_version < 38 && target >= 38 {
+        // Cada presupuesto con sus umbrales (amarillo al llegar, rojo al
+        // pasar, en % del tope; los de antes quedan en 80 y 100). Se avisa al
+        // cargar, no por Telegram: los avisos enviados ya no se guardan. Una
+        // categoría con presupuesto no se borra (RESTRICT, antes CASCADE).
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(
+            "CREATE TABLE finance_budgets_v38 (
+                 id TEXT PRIMARY KEY,
+                 category_id TEXT NOT NULL REFERENCES finance_categories(id) ON DELETE RESTRICT,
+                 currency TEXT NOT NULL CHECK (currency IN ('ARS', 'USD')),
+                 amount TEXT NOT NULL,
+                 warning_percent INTEGER NOT NULL DEFAULT 80 CHECK (warning_percent BETWEEN 1 AND 999),
+                 over_percent INTEGER NOT NULL DEFAULT 100 CHECK (over_percent BETWEEN 1 AND 999),
+                 created_at TEXT NOT NULL,
+                 updated_at TEXT NOT NULL,
+                 UNIQUE (category_id, currency),
+                 CHECK (warning_percent <= over_percent)
+             );
+             INSERT INTO finance_budgets_v38 (id,category_id,currency,amount,created_at,updated_at)
+                 SELECT id,category_id,currency,amount,created_at,updated_at FROM finance_budgets;
+             DROP TABLE IF EXISTS finance_budget_alerts;
+             DROP TABLE finance_budgets;
+             ALTER TABLE finance_budgets_v38 RENAME TO finance_budgets;
+             INSERT INTO notia_schema_migrations (version) VALUES (38);",
+        )?;
+        transaction.commit()?;
+    }
     // Some development builds recorded schema version 18/19 before the
     // association columns were present. Repair the invariant independently
     // of the version marker so existing libraries can load their dashboard.
@@ -2059,6 +2087,32 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM pragma_table_info('finance_movements') WHERE name='service_id'", [], |row| row.get(0))
             .expect("service link column");
         assert_eq!(column_count, 1, "the new Finanzas replaces the incomplete one");
+    }
+
+    #[test]
+    fn version_38_gives_each_budget_its_thresholds_and_keeps_its_category() {
+        let connection = Connection::open_in_memory().expect("in-memory SQLite");
+        connection.execute_batch("PRAGMA foreign_keys = ON;").expect("foreign keys");
+        assert_eq!(migrate_to(&connection, 37).expect("version 37"), 37);
+        connection
+            .execute_batch(
+                "INSERT INTO finance_categories (id,name,kind,created_at,updated_at) VALUES ('super','Supermercado','expense','1','1');
+                 INSERT INTO finance_budgets (id,category_id,currency,amount,created_at,updated_at) VALUES ('b','super','ARS','100000.00','1','1');
+                 INSERT INTO finance_budget_alerts (id,budget_id,month,level,sent_at) VALUES ('b:2026-11:80','b','2026-11',80,'1');",
+            )
+            .expect("a budget of version 37");
+        assert_eq!(migrate(&connection).expect("migration"), CURRENT_SCHEMA_VERSION);
+        let (amount, warning, over): (String, i64, i64) = connection
+            .query_row("SELECT amount,warning_percent,over_percent FROM finance_budgets WHERE id='b'", [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .expect("budget");
+        assert_eq!((amount.as_str(), warning, over), ("100000.00", 80, 100));
+        let alerts: i64 = connection.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name='finance_budget_alerts'", [], |row| row.get(0)).expect("tables");
+        assert_eq!(alerts, 0, "the sent notices are gone");
+        assert!(connection.execute("DELETE FROM finance_categories WHERE id='super'", []).is_err(), "a budgeted category stays");
+        assert!(
+            connection.execute("UPDATE finance_budgets SET warning_percent=120, over_percent=100 WHERE id='b'", []).is_err(),
+            "yellow never after red"
+        );
     }
 
     #[test]

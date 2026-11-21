@@ -5783,7 +5783,7 @@
     }
   },
   "save_finance_setup": {
-    "description": "Mutación: crea o corrige lo que se configura. kind card: name. service: name (solo el nombre: cada mes se paga con lo que costó y va a «Servicios»). loan: name, amount (lo prestado), installments, firstMonth. budget: category, amount, currency (un tope por mes; uno por categoría y moneda). category: name, categoryKind. reserve: name, currency, goal opcional. account: name. Muestra una vista previa y espera la confirmación; afirmá que quedó guardado solo después de ok:true.",
+    "description": "Mutación: crea o corrige lo que se configura. kind card: name. service: name (solo el nombre: cada mes se paga con lo que costó y va a «Servicios»). loan: name, amount (lo prestado), installments, firstMonth. budget: category (una categoría de gastos que ya existe), amount, currency (un tope por mes; uno por categoría y moneda), warningPercent y overPercent opcionales (amarillo al llegar a ese % del tope, rojo al pasarlo; por defecto 80 y 100). category: name, categoryKind. reserve: name, currency, goal opcional. account: name. Muestra una vista previa y espera la confirmación; afirmá que quedó guardado solo después de ok:true.",
     "parameters": {
       "type": "object",
       "required": [
@@ -5847,6 +5847,18 @@
         "goal": {
           "type": "string",
           "description": "Objetivo opcional de una reserva. Texto decimal, por ejemplo \"45000\" o \"1500.50\"; sin símbolo."
+        },
+        "warningPercent": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 999,
+          "description": "Solo budget: amarillo al llegar a este % del tope (por defecto 80; si corregís un presupuesto y no lo pasás, queda el que tenía)."
+        },
+        "overPercent": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 999,
+          "description": "Solo budget: rojo al pasar este % del tope (por defecto 100; igual o mayor que warningPercent)."
         }
       }
     }

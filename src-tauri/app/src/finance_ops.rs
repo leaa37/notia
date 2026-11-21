@@ -20,6 +20,7 @@ use crate::finance::{
     add_months, current_month, day_label, ensure_category, format_cents, money_text, month_label, new_id, now, today, typed_cents,
     valid_currency, valid_iso_date, valid_month, CATEGORY_LOANS, CATEGORY_OTHER, CATEGORY_OTHER_INCOME, CATEGORY_SALARY, CATEGORY_SERVICES,
 };
+use crate::finance_budgets::{self as budgets, BudgetAlert};
 use crate::finance_model::{self as model, cents};
 
 pub(crate) type Values = Map<String, Value>;
@@ -62,6 +63,9 @@ pub struct Applied {
     pub saved_id: Option<String>,
     /// How to take it back, when that is one call.
     pub undo: Option<Undo>,
+    /// The budgets this change left in yellow or red, to say right away.
+    #[serde(default)]
+    pub budgets: Vec<BudgetAlert>,
 }
 
 /// A call to `finance_apply` that takes back what was just done.
@@ -75,7 +79,7 @@ pub struct Undo {
 }
 
 fn applied(message: impl Into<String>, saved_id: Option<String>) -> Applied {
-    Applied { message: message.into(), saved_id, undo: None }
+    Applied { message: message.into(), saved_id, ..Applied::default() }
 }
 
 fn undo_delete(kind: &str, id: &str) -> Option<Undo> {
@@ -253,8 +257,16 @@ fn require_id<'a>(id: Option<&'a str>, what: &str) -> OpResult<&'a str> {
 
 /// Applies `action` (`save` or `delete`) of `kind` to Finanzas, inside the
 /// caller's transaction. `source` is who loads it (`manual`, `android`,
-/// `telegram`…).
+/// `telegram`…). What it did comes with the budgets it left in yellow or
+/// red, whatever it was: an expense, a paid installment, an edit.
 pub(crate) fn apply(connection: &Connection, source: &str, kind: &str, id: Option<&str>, action: &str, values: &Values) -> OpResult<Applied> {
+    let before = budgets::budgeted_spending(connection)?;
+    let mut applied = dispatch(connection, source, kind, id, action, values)?;
+    applied.budgets = budgets::alerts_since(connection, &before)?;
+    Ok(applied)
+}
+
+fn dispatch(connection: &Connection, source: &str, kind: &str, id: Option<&str>, action: &str, values: &Values) -> OpResult<Applied> {
     match (kind, action) {
         ("expense", "save") => save_movement(connection, source, "expense", id, values),
         ("income", "save") => save_movement(connection, source, "income", id, values),
@@ -601,7 +613,7 @@ fn pay_card(connection: &Connection, source: &str, values: &Values) -> OpResult<
         format!("{} cuotas de {card} pagadas: {total}.", ids.len())
     };
     let undo = Undo { kind: "movements".into(), id: None, action: "delete".into(), values: Map::from_iter([("ids".to_string(), json!(ids))]) };
-    Ok(Applied { message, saved_id: ids.first().cloned(), undo: Some(undo) })
+    Ok(Applied { message, saved_id: ids.first().cloned(), undo: Some(undo), ..Applied::default() })
 }
 
 // ---------------------------------------------------------------------------
@@ -817,6 +829,11 @@ fn save_category(connection: &Connection, id: Option<&str>, values: &Values) -> 
 }
 
 fn delete_category(connection: &Connection, id: &str) -> OpResult<Applied> {
+    let budgeted: i64 = connection.query_row("SELECT COUNT(*) FROM finance_budgets WHERE category_id=?1", [id], |row| row.get(0))?;
+    if budgeted > 0 {
+        let name = name_of(connection, "finance_categories", id)?;
+        return Err(refuse(format!("{name} tiene un presupuesto: borrá primero el presupuesto (en Administrar, Presupuestos) y después la categoría.")));
+    }
     let used: i64 = connection.query_row("SELECT COUNT(*) FROM finance_movements WHERE category_id=?1", [id], |row| row.get(0))?;
     connection.execute("UPDATE finance_card_purchases SET category_id=NULL WHERE category_id=?1", [id])?;
     let mut message = "Categoría borrada.".to_string();
@@ -875,14 +892,28 @@ fn save_loan(connection: &Connection, id: Option<&str>, values: &Values) -> OpRe
 
 /// A budget per category and currency: saving one for a category that has
 /// it replaces its amount.
+/// A threshold of a budget, in percent of its limit.
+fn threshold(values: &Values, key: &str, what: &str) -> OpResult<Option<u32>> {
+    let value = integer(values, key)?;
+    if let Some(value) = value {
+        if !(1..=budgets::MAX_PERCENT).contains(&value) {
+            return Err(reject(key, format!("{what} va de 1 a {} %.", budgets::MAX_PERCENT)));
+        }
+    }
+    Ok(value)
+}
+
+/// A limit for a category that exists, with its yellow and red lines. A
+/// threshold left out keeps the one it had (80 and 100 for a new budget).
 fn save_budget(connection: &Connection, id: Option<&str>, values: &Values) -> OpResult<Applied> {
     let category_id = category(connection, values, "expense", None)?;
     let amount = amount(values, "amount")?;
     let currency = currency(values, "currency", "ARS")?;
+    let warning = threshold(values, "warningPercent", "El amarillo")?;
+    let over = threshold(values, "overPercent", "El rojo")?;
     let existing: Option<String> = connection
         .query_row("SELECT id FROM finance_budgets WHERE category_id=?1 AND currency=?2", params![category_id, currency], |row| row.get(0))
         .optional()?;
-    let stamp = now();
     let target = match (id, existing) {
         (Some(id), Some(other)) if other != id => {
             return Err(reject("categoryId", "Esa categoría ya tiene presupuesto en esa moneda: cambialo ahí."));
@@ -890,11 +921,21 @@ fn save_budget(connection: &Connection, id: Option<&str>, values: &Values) -> Op
         (Some(id), _) => Some(id.to_string()),
         (None, existing) => existing,
     };
+    let kept: Option<(u32, u32)> = match &target {
+        Some(id) => connection.query_row("SELECT warning_percent,over_percent FROM finance_budgets WHERE id=?1", [id], |row| Ok((row.get(0)?, row.get(1)?))).optional()?,
+        None => None,
+    };
+    let (kept_warning, kept_over) = kept.unwrap_or((budgets::DEFAULT_WARNING, budgets::DEFAULT_OVER));
+    let (warning, over) = (warning.unwrap_or(kept_warning), over.unwrap_or(kept_over));
+    if warning > over {
+        return Err(reject("overPercent", "El rojo no puede llegar antes que el amarillo: poné un número igual o mayor."));
+    }
+    let stamp = now();
     let saved = match target {
         Some(id) => {
             if connection.execute(
-                "UPDATE finance_budgets SET category_id=?2,currency=?3,amount=?4,updated_at=?5 WHERE id=?1",
-                params![id, category_id, currency, format_cents(amount), stamp],
+                "UPDATE finance_budgets SET category_id=?2,currency=?3,amount=?4,warning_percent=?5,over_percent=?6,updated_at=?7 WHERE id=?1",
+                params![id, category_id, currency, format_cents(amount), warning, over, stamp],
             )? == 0
             {
                 return Err(refuse("El presupuesto ya no existe."));
@@ -904,15 +945,25 @@ fn save_budget(connection: &Connection, id: Option<&str>, values: &Values) -> Op
         None => {
             let id = new_id();
             connection.execute(
-                "INSERT INTO finance_budgets (id,category_id,currency,amount,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?5)",
-                params![id, category_id, currency, format_cents(amount), stamp],
+                "INSERT INTO finance_budgets (id,category_id,currency,amount,warning_percent,over_percent,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?7)",
+                params![id, category_id, currency, format_cents(amount), warning, over, stamp],
             )?;
             id
         }
     };
-    connection.execute("DELETE FROM finance_budget_alerts WHERE budget_id=?1", [&saved])?;
     let category = name_of(connection, "finance_categories", &category_id)?;
-    Ok(applied(format!("Presupuesto de {category}: {} por mes.", money_text(amount, &currency)), Some(saved)))
+    let mut message = format!("Presupuesto de {category}: {} por mes, amarillo al llegar al {warning} % y rojo al pasar el {over} %.", money_text(amount, &currency));
+    // How it stands this month with the new lines.
+    if let Some(row) = budgets::budgets_of_month(connection, &current_month())?.into_iter().find(|row| row.id == saved) {
+        let spent = money_text(cents(&row.spent), &row.currency);
+        let percent = budgets::percent_text(row.percent);
+        message.push_str(&match row.status {
+            "over" => format!(" Este mes llevás {spent} ({percent} %): ya está en rojo."),
+            "near" => format!(" Este mes llevás {spent} ({percent} %): ya está en amarillo."),
+            _ => format!(" Este mes llevás {spent} ({percent} %)."),
+        });
+    }
+    Ok(applied(message, Some(saved)))
 }
 
 fn save_reserve(connection: &Connection, id: Option<&str>, values: &Values) -> OpResult<Applied> {

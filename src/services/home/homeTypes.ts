@@ -1,4 +1,4 @@
-import type { Money } from '../../modules/finance/types/financeScreen'
+import type { BudgetAlert, Money } from '../../modules/finance/types/financeScreen'
 
 /*
  * Home dashboard as `home_dashboard` returns it (`app/src/home.rs`). Rust
@@ -98,6 +98,8 @@ export interface HomeFinance {
   pendingNote: string | null
   pendingCount: number
   saved: Money[]
+  /** The budgets in yellow or red this month, red first. */
+  budgetAlerts: BudgetAlert[]
 }
 
 export interface HomeRoutineDay {

@@ -4,7 +4,7 @@ import type { NotiaLibrary } from '../../../types/notia'
 import { getFinanceOverview } from '../services/financeService'
 import { useFinanceResource } from '../hooks/useFinanceResource'
 import { formatAmount, formatExact, formatMoneyList, formatPercent, formatSignedPercent, plural } from '../engines/financeFormat'
-import type { Balance, CategoryRow, Commitment, FinanceOverview, HistoryPoint } from '../types/financeScreen'
+import type { Balance, BudgetAlert, CategoryRow, Commitment, FinanceOverview, HistoryPoint } from '../types/financeScreen'
 import { useFinanceEntry, type FinanceEntryApi } from './entry/financeEntryContext'
 import { FinanceBar, FinanceCard, FinancePill, FinanceStatus, MoneyText, MovementList, PendingText } from './FinanceParts'
 import type { FinanceTab } from './FinanceScreen'
@@ -27,6 +27,7 @@ export function FinanceOverviewTab({ library, month, onTab }: Props) {
   return <div className="finance-overview">
     {error && <FinanceStatus isLoading={false} error={error} onRetry={reload} />}
     <BalanceCard balance={pesos} others={others} />
+    {data.budgetAlerts.length > 0 && <BudgetAlertsCard alerts={data.budgetAlerts} entry={entry} />}
     <div className="finance-grid">
       <CommitmentsCard view={data} entry={entry} onTab={onTab} />
       <PaceCard view={data} />
@@ -190,6 +191,20 @@ function budgetTone(row: CategoryRow): 'teal' | 'warn' | 'alert' {
   return row.budget.status === 'over' ? 'alert' : row.budget.status === 'near' ? 'warn' : 'teal'
 }
 
+/** The budgets in yellow or red, as Rust says them; touching one opens it. */
+function BudgetAlertsCard({ alerts, entry }: { alerts: BudgetAlert[]; entry: FinanceEntryApi | null }) {
+  return <FinanceCard title="Presupuestos" sub="En amarillo o en rojo este mes." className="finance-budget-alerts">
+    <ul className="finance-budget-alerts__list" role="list">
+      {alerts.map((alert) => <li key={alert.budgetId}>
+        <button type="button" className={`finance-budget-alert finance-budget-alert--${alert.status}`} onClick={() => entry?.openEntry({ kind: 'budget', id: alert.budgetId })}>
+          <span className="finance-budget-alert__state">{alert.status === 'over' ? 'Rojo' : 'Amarillo'}</span>
+          <span className="finance-budget-alert__text">{alert.text}</span>
+        </button>
+      </li>)}
+    </ul>
+  </FinanceCard>
+}
+
 function CategoriesCard({ rows }: { rows: CategoryRow[] }) {
   const entry = useFinanceEntry()
   return <FinanceCard
@@ -208,7 +223,7 @@ function CategoriesCard({ rows }: { rows: CategoryRow[] }) {
           </div>
           <FinanceBar percent={budget ? budget.percent : row.percent} tone={budgetTone(row)} label={budget ? `${formatPercent(budget.percent, 0)} del presupuesto` : `${formatPercent(row.percent, 0)} de los gastos`} />
           {budget && <span className={`finance-category__budget finance-category__budget--${budget.status}`}>
-            {budget.status === 'over'
+            {Number(budget.remaining) < 0
               ? `Te pasaste ${formatAmount(String(-Number(budget.remaining)), budget.currency, 0)} del presupuesto de ${formatAmount(budget.budget, budget.currency, 0)}`
               : `Quedan ${formatAmount(budget.remaining, budget.currency, 0)} de ${formatAmount(budget.budget, budget.currency, 0)}`}
           </span>}

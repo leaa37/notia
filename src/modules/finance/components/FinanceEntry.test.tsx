@@ -82,6 +82,10 @@ describe('Finanzas', () => {
     // A service not paid yet has no amount: what is missing is the cards' and a note.
     expect(screen.getByText('$ 90.000 + 1 servicio')).toBeTruthy()
     expect(screen.getByText(/Te pasaste \$ 30\.000 del presupuesto/)).toBeTruthy()
+    // The budgets in yellow or red, on top, as Rust says them.
+    const alerts = screen.getByRole('heading', { name: 'Presupuestos' }).closest('section') as HTMLElement
+    expect(within(alerts).getByText('Rojo')).toBeTruthy()
+    expect(within(alerts).getByText('Te pasaste del presupuesto de Supermercado: llevás $ 280.000 de $ 250.000 (112 %).')).toBeTruthy()
     expect(screen.getByText(/que el mes pasado/)).toBeTruthy()
     // Paying a service from the overview opens its form with the service.
     entry.getEntryForm.mockResolvedValue(form({ kind: 'service-payment', title: 'Pagar un servicio' }))
@@ -92,7 +96,15 @@ describe('Finanzas', () => {
   })
 
   it('pays a card installment with one touch and can undo it', async () => {
-    entry.applyEntry.mockResolvedValueOnce({ ok: true, message: 'Cuota de Visa pagada: $ 60.000.', errors: {}, savedId: 'm9', undo: { kind: 'movements', id: null, action: 'delete', values: { ids: ['m9'] } }, duplicate: false })
+    entry.applyEntry.mockResolvedValueOnce({
+      ok: true,
+      message: 'Cuota de Visa pagada: $ 60.000.',
+      errors: {},
+      savedId: 'm9',
+      undo: { kind: 'movements', id: null, action: 'delete', values: { ids: ['m9'] } },
+      duplicate: false,
+      budgets: [{ budgetId: 'b2', category: 'Hogar', month: '2026-11', status: 'near', text: 'Ojo con Hogar: llevás $ 85.000 de $ 100.000 (85 %).' }],
+    })
     render(<FinanceScreen library={library} />)
     await flush()
     fireEvent.click(screen.getByRole('tab', { name: 'Pagos' }))
@@ -102,7 +114,10 @@ describe('Finanzas', () => {
     await flush()
     expect(entry.applyEntry).toHaveBeenCalledWith(library, { kind: 'card-payment', id: null, values: { cardId: 'c1', installments: ['p1:3'] }, requestId: 'pedido-1' })
     expect(screen.getByText('Cuota de Visa pagada: $ 60.000.')).toBeTruthy()
-    entry.applyEntry.mockResolvedValueOnce({ ok: true, message: '1 movimientos borrados.', errors: {}, savedId: 'm9', undo: null, duplicate: false })
+    // What the payment did to a budget is said with it, in its color.
+    const alert = screen.getByText('Ojo con Hogar: llevás $ 85.000 de $ 100.000 (85 %).')
+    expect(alert.className).toContain('finance-notice__alert--near')
+    entry.applyEntry.mockResolvedValueOnce({ ok: true, message: '1 movimientos borrados.', errors: {}, savedId: 'm9', undo: null, duplicate: false, budgets: [] })
     fireEvent.click(screen.getByRole('button', { name: 'Deshacer' }))
     await flush()
     expect(entry.applyEntry).toHaveBeenLastCalledWith(library, { kind: 'movements', id: null, action: 'delete', values: { ids: ['m9'] }, requestId: 'pedido-1' })
@@ -114,7 +129,7 @@ describe('Finanzas', () => {
 
   it('loads by hand, names what to fix by field and keeps what was typed', async () => {
     entry.getEntryForm.mockResolvedValue(expenseForm)
-    entry.applyEntry.mockResolvedValueOnce({ ok: false, message: 'Elegí la categoría.', errors: { categoryId: 'Elegí la categoría.' }, savedId: null, undo: null, duplicate: false })
+    entry.applyEntry.mockResolvedValueOnce({ ok: false, message: 'Elegí la categoría.', errors: { categoryId: 'Elegí la categoría.' }, savedId: null, undo: null, duplicate: false, budgets: [] })
     render(<FinanceScreen library={library} />)
     await flush()
     fireEvent.click(screen.getByRole('button', { name: 'Cargar' }))
@@ -165,7 +180,7 @@ describe('Finanzas', () => {
 
   it('edits or deletes what is set up from Administrar', async () => {
     entry.getEntryForm.mockResolvedValue(form({ kind: 'category', id: 'category-supermarket', title: 'Categoría', fields: [{ key: 'name', label: 'Nombre', type: 'text', value: 'Supermercado', required: true }], delete: { label: 'Borrar categoría', confirm: '¿Borrar la categoría?' } }))
-    entry.applyEntry.mockResolvedValueOnce({ ok: true, message: 'Categoría borrada.', errors: {}, savedId: 'category-supermarket', undo: null, duplicate: false })
+    entry.applyEntry.mockResolvedValueOnce({ ok: true, message: 'Categoría borrada.', errors: {}, savedId: 'category-supermarket', undo: null, duplicate: false, budgets: [] })
     render(<FinanceScreen library={library} />)
     await flush()
     fireEvent.click(screen.getByRole('tab', { name: 'Administrar' }))

@@ -152,8 +152,10 @@ fn validate_finance_actor(connection: &Connection, context: &FinanceContext) -> 
 pub const FINANCE_DATA_CHANGED_EVENT: &str = "notia:finance-data-changed";
 
 /// Every finance write ends here: it saves the Android copy back to the
-/// library, tells the open screen that the records changed and checks the
-/// budgets of the month.
+/// library and tells the open screen that the records changed. Budgets are
+/// told with the write itself (`finance_ops::Applied::budgets`).
+// Only Android saves a copy back: elsewhere the context has nothing to do.
+#[cfg_attr(not(target_os = "android"), allow(unused_variables))]
 pub(crate) fn sync_context(context: &FinanceContext, app: &crate::host::AppHandle) -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
@@ -168,7 +170,6 @@ pub(crate) fn sync_context(context: &FinanceContext, app: &crate::host::AppHandl
     if let Err(error) = app.emit(FINANCE_DATA_CHANGED_EVENT, ()) {
         log::warn!("[notia:finance] evento de cambio no emitido: {error}");
     }
-    crate::finance_budgets::check_alerts_later(app, context);
     Ok(())
 }
 
@@ -487,7 +488,6 @@ pub(crate) fn ensure_category(connection: &Connection, (id, name): (&str, &str),
 /// Every table of Finanzas, in the order they are emptied.
 pub(crate) const FINANCE_TABLES: &[&str] = &[
     "finance_applied_requests",
-    "finance_budget_alerts",
     "finance_budgets",
     "finance_savings_movements",
     "finance_reserves",

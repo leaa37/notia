@@ -6,17 +6,30 @@ import { financeErrorMessage } from '../../engines/financeError'
 import { notifyFinanceDataChanged } from '../../services/financeDataEvents'
 import { applyEntry, getEntryForm, getEntryMenu, newRequestId } from '../../services/financeEntryService'
 import type { EntryField, EntryForm, EntryMenuGroup, EntryRequest, EntryValue, EntryValues, Undo } from '../../types/financeEntry'
+import type { BudgetAlert } from '../../types/financeScreen'
 import { FinanceExportDialog } from '../FinanceHistory'
 import { FinanceFormFields } from './FinanceFormFields'
 import { initialValues } from './entryValues'
 import { FinanceEntryContext, type FinanceEntryApi } from './financeEntryContext'
 
 const NOTICE_MS = 6000
+/** A budget in yellow or red stays longer: it is the point of loading it. */
+const ALERT_NOTICE_MS = 12000
 
 interface Notice {
   message: string
   undo: Undo | null
   error?: boolean
+  /** The budgets the load left in yellow or red. */
+  alerts?: BudgetAlert[]
+}
+
+/** The tone of a notice: the worst of its budgets. */
+function noticeTone(notice: Notice): string {
+  if (notice.error) return ' finance-notice__box--error'
+  if (notice.alerts?.some((alert) => alert.status === 'over')) return ' finance-notice__box--over'
+  if (notice.alerts?.length) return ' finance-notice__box--near'
+  return ''
 }
 
 /**
@@ -33,15 +46,15 @@ export function FinanceEntryProvider({ library, phone, children }: { library: No
   const announce = useCallback((next: Notice) => {
     setNotice(next)
     if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current)
-    noticeTimer.current = window.setTimeout(() => setNotice(null), NOTICE_MS)
+    noticeTimer.current = window.setTimeout(() => setNotice(null), next.alerts?.length ? ALERT_NOTICE_MS : NOTICE_MS)
   }, [])
   useEffect(() => () => {
     if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current)
   }, [])
 
-  const done = useCallback((message: string, undo: Undo | null) => {
+  const done = useCallback((message: string, undo: Undo | null, alerts: BudgetAlert[]) => {
     setRequest(null)
-    announce({ message, undo })
+    announce({ message, undo, alerts })
     notifyFinanceDataChanged()
   }, [announce])
 
@@ -66,7 +79,7 @@ export function FinanceEntryProvider({ library, phone, children }: { library: No
     quickApply: async (kind, values) => {
       try {
         const result = await applyEntry(library, { kind, id: null, values, requestId: newRequestId() })
-        announce({ message: result.message, undo: result.ok ? result.undo : null, error: !result.ok })
+        announce({ message: result.message, undo: result.ok ? result.undo : null, error: !result.ok, alerts: result.ok ? result.budgets : [] })
         if (result.ok) notifyFinanceDataChanged()
         return result.ok
       } catch (reason) {
@@ -83,8 +96,11 @@ export function FinanceEntryProvider({ library, phone, children }: { library: No
       {exportMonth && <FinanceExportDialog library={library} month={exportMonth} phone={phone} onClose={() => setExportMonth(null)} />}
       {request && <EntryDialog key={`${request.kind}:${request.id ?? 'new'}`} library={library} request={request} phone={phone} onDone={done} onClose={() => setRequest(null)} />}
       <div className="finance-notice" role="status" aria-live="polite">
-        {notice && <div className={`finance-notice__box${notice.error ? ' finance-notice__box--error' : ''}`}>
-          <span className="finance-notice__text">{notice.message}</span>
+        {notice && <div className={`finance-notice__box${noticeTone(notice)}`}>
+          <span className="finance-notice__body">
+            <span className="finance-notice__text">{notice.message}</span>
+            {notice.alerts?.map((alert) => <span key={`${alert.budgetId}:${alert.month}`} className={`finance-notice__alert finance-notice__alert--${alert.status}`}>{alert.text}</span>)}
+          </span>
           {notice.undo && <button type="button" className="finance-notice__undo" onClick={() => void undo(notice.undo as Undo)}>Deshacer</button>}
         </div>}
       </div>
@@ -135,7 +151,7 @@ function same(a: EntryValue | undefined, b: EntryValue | undefined): boolean {
 
 type Pending = 'delete' | 'discard' | null
 
-function EntryDialog({ library, request, phone, onDone, onClose }: { library: NotiaLibrary; request: EntryRequest; phone: boolean; onDone: (message: string, undo: Undo | null) => void; onClose: () => void }) {
+function EntryDialog({ library, request, phone, onDone, onClose }: { library: NotiaLibrary; request: EntryRequest; phone: boolean; onDone: (message: string, undo: Undo | null, alerts: BudgetAlert[]) => void; onClose: () => void }) {
   const [form, setForm] = useState<EntryForm | null>(null)
   const [values, setValues] = useState<EntryValues>({})
   const [start, setStart] = useState<EntryValues>({})
@@ -199,7 +215,7 @@ function EntryDialog({ library, request, phone, onDone, onClose }: { library: No
     try {
       const result = await applyEntry(library, { kind: form.kind, id: form.id, action, values: action === 'save' ? values : undefined, requestId: requestId.current })
       if (result.ok) {
-        onDone(result.duplicate ? `${result.message} (ya estaba cargado)` : result.message, result.undo)
+        onDone(result.duplicate ? `${result.message} (ya estaba cargado)` : result.message, result.undo, result.budgets)
         return
       }
       setErrors(result.errors)

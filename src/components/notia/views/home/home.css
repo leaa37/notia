@@ -342,6 +342,12 @@ button.home-wx-chip--quiet { cursor: pointer; }
 .home-finance__figure { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .home-finance__value { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .home-finance__value--saved { color: var(--home-low); }
+.home-finance__budgets { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.home-finance__budget { display: flex; gap: 8px; align-items: baseline; font-size: 13px; line-height: 1.4; }
+.home-finance__budget::before { content: ""; flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; transform: translateY(-1px); }
+.home-finance__budget--near::before { background: var(--home-high); }
+.home-finance__budget--over { color: var(--home-urgent); }
+.home-finance__budget--over::before { background: var(--home-urgent); }
 .home-finance__quotes { display: flex; flex-direction: column; gap: 6px; }
 .home-mono-note { font-family: var(--home-mono); font-size: 11px; color: var(--home-muted); }
 .home-fx { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; background: var(--home-line); border: 1px solid var(--home-line); border-radius: 10px; overflow: hidden; }

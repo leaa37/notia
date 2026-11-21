@@ -74,7 +74,8 @@ El acceso **Finanzas**, ubicado debajo de **Transcribir meeting** en el panel iz
 - **Compra con tarjeta**: la tarjeta, qué compraste, el total con intereses y en cuántas cuotas (1 si fue en un pago). La primera cuota es la del mes que viene, salvo que la cambies.
 - **Servicio**: solo el nombre. Cada mes, al pagarlo, cargás lo que costó ese mes, y ese es el importe que se ve en todos lados; antes de pagarlo no muestra ninguno, porque no se sabe. Va a la categoría «Servicios» (se vuelve a crear si la borraste).
 - **Préstamo**: nombre, monto y cantidad de cuotas. Cada cuota se paga con lo que pagaste, porque cambia de un mes a otro (el formulario te recuerda cuánto fue la anterior, pero no la precarga).
-- **Presupuesto** por categoría, **reservas** de ahorro (con un objetivo, si querés), **guardar o sacar** ahorro y **comprar o vender dólares**.
+- **Presupuesto** de una de tus categorías de gastos: el tope por mes y dos umbrales, **amarillo** al llegar a un % del tope (80 % si no elegís otro) y **rojo** al pasar otro % (100 %). Cuando cargás un gasto (o pagás una cuota) que deja un presupuesto en amarillo o en rojo, te avisa **en ese momento**, en el aviso de abajo; el Resumen lo muestra mientras siga así. Una categoría con presupuesto no se puede borrar: primero borrás el presupuesto.
+- **Reservas** de ahorro (con un objetivo, si querés), **guardar o sacar** ahorro y **comprar o vender dólares**.
 - **Tarjetas**, **categorías** y **cuentas** (opcionales: sirven para anotar de dónde sale la plata).
 
 No hay tickets, productos, comercios, recibos con conceptos ni resúmenes de tarjeta para cargar: el resumen de cada tarjeta se arma solo con las cuotas que vencen cada mes.
@@ -89,7 +90,8 @@ La pantalla tiene cinco pestañas; en Resumen, Pagos y Movimientos las flechas j
   - **Te queda**: lo que entró (con el sueldo aparte), lo que gastaste comparado con el mes pasado, lo que ahorraste y lo que queda, con una barra de en qué se fue el ingreso.
   - **Pagos del mes**: cada servicio, tarjeta y préstamo del mes como pagado, pendiente o atrasado, con **Pagar** al lado, y cuánto pagaste y cuánto falta. **Falta pagar** suma solo lo que se sabe exacto (las cuotas de tarjeta) y nombra lo que todavía no tiene importe: «$ 90.000 + 2 servicios».
   - **Ritmo del mes**: gasto por día, en cuánto cierra el mes si seguís así, cuántos gastos cargaste y el más grande.
-  - **En qué se fue**: cada categoría con su porcentaje y su presupuesto (ámbar desde el 80 %, rojo al pasarte). Notia te avisa por Telegram una vez al llegar al 80 % y otra al pasarte.
+  - **Presupuestos**: los que están en amarillo o en rojo este mes, los rojos primero. Tocá uno para cambiarlo.
+  - **En qué se fue**: cada categoría con su porcentaje y su presupuesto, en amarillo o rojo según los umbrales de ese presupuesto.
   - **Últimos 6 meses** de ingresos y gastos, **Lo que debés** en cada tarjeta (con las cuotas de los próximos tres meses) y en préstamos, **Ahorro**, **Mayores gastos** y **Últimos movimientos**.
   - Sin nada cargado, muestra por dónde empezar.
 - **Pagos**, lo de todos los meses:
@@ -100,7 +102,7 @@ La pantalla tiene cinco pestañas; en Resumen, Pagos y Movimientos las flechas j
   - **Todo el historial** busca en todos los meses a la vez.
   - **Exportar** baja los movimientos del mes, del año o de todo el historial a Excel (`.xlsx`, con los importes como números) o a CSV (separado por `;` y con coma decimal, como lo abre Excel en Argentina).
 - **Ahorro**: lo ahorrado en pesos y en dólares (con su valor en pesos al dólar blue), lo de este mes, cada reserva con su objetivo, el dólar oficial, blue y tarjeta, y los movimientos de ahorro. No muestra el sueldo.
-- **Administrar**: tarjetas, compras con tarjeta, servicios, préstamos, presupuestos, categorías de gastos e ingresos, reservas y cuentas. Tocá uno para editarlo o **borrarlo**: nada se «desactiva». Lo ya pagado queda en Movimientos aunque borres la tarjeta, el servicio o el préstamo; una categoría borrada deja sus movimientos «Sin categoría».
+- **Administrar**: tarjetas, compras con tarjeta, servicios, préstamos, presupuestos, categorías de gastos e ingresos, reservas y cuentas. Tocá uno para editarlo o **borrarlo**: nada se «desactiva». Lo ya pagado queda en Movimientos aunque borres la tarjeta, el servicio o el préstamo; una categoría borrada deja sus movimientos «Sin categoría». Una categoría con presupuesto no muestra **Borrar** hasta que borres el presupuesto.
 
 En un espacio angosto (un teléfono, una tableta o con el Explorador abierto) la pantalla se acomoda en una columna, las pestañas se desplazan de costado y los botones de pagar ocupan todo el ancho. La pestaña **Dev** permite inspeccionar las tablas.
 
