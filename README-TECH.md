@@ -14432,3 +14432,62 @@ Las cuentas («Banco», «Efectivo») eran opcionales y no aportaban nada: habí
   - un timestamp en la ronda en streaming que sigue a `list_agenda`: se vuelve a pedir y responde bien;
   - «plan», línea en blanco y la respuesta: la web muestra solo la respuesta.
   - Cada caso deja su línea `notia:turno`. Seis turnos más con el modelo real, sin reemplazos, respondieron normal.
+
+## Finanzas: el préstamo es el total con intereses y cada cuota tiene su importe (2026-12-02)
+
+**Pedido.**
+- El formulario decía «Lo que te prestaron», pero lo que se carga es lo que hay que pagar: lo prestado más los intereses, que se divide en las cuotas.
+- Las cuotas de un préstamo son iguales o difieren por centavos. Que se vean con su importe y que **Pagar** venga con ese importe. Si se pagó otro número, se cambia al pagar.
+- Los servicios quedan como están: sin importe hasta pagarlos, porque cambian mucho de un mes a otro.
+
+**Modelo** (`finance_model.rs`). Sin cambio de esquema: `finance_loans.amount` pasa a significar el total a pagar.
+- `Loan.amount` es el total a pagar.
+- `LoanInstallment.amount` es lo que vale cada cuota. Sale de `installment_amounts(total, cuotas)`, igual que en una compra con tarjeta: el mismo importe en cada cuota y los centavos que no dividen en la primera.
+- `LoanInstallment.paid` sigue siendo lo que se pagó de verdad.
+
+**Pantallas** (`finance_screen.rs`).
+- **Resumen.** En los compromisos del mes, la cuota pendiente o atrasada lleva su importe y suma en «Falta pagar». Pagada, lleva lo que se pagó.
+- **Pagos.** `LoanMonth.installment_amount` lleva el importe de la cuota del mes, y una cuota sin pagar suma en `pending`.
+- **Nota de lo que no tiene importe.** `unknown_note(servicios, impuestos_de_tarjeta)` ya no nombra cuotas de préstamo, que ahora siempre tienen importe.
+- Cambia el texto del sub-renglón: «$ X de $ Y prestados» pasa a «… de $ Y en total».
+
+**Formularios** (`finance_forms.rs`).
+- **Préstamo.**
+  - El campo se llama «Total a pagar», con la ayuda «Lo que te prestaron más los intereses: se divide en las cuotas.».
+  - Al editarlo, la intro empieza con «Cada cuota es de $ X.», que sale de `_installment`.
+  - Al guardarlo, el mensaje dice «… $ T en N cuotas de $ X.».
+- **Pagar una cuota.**
+  - «Lo que pagaste» viene cargado con el importe de la cuota elegida (o el de la próxima).
+  - La ayuda dice «La cuota es de $ X. Si pagaste otro importe, cambialo.».
+  - Ya no muestra «La anterior fue de…».
+
+**Escritura** (`finance_ops::pay_loan`). Sin `amount`, se paga lo que vale la cuota. Con `amount`, lo que se escribió.
+
+**Asistente.**
+- `pay_finance_loan_installment` ya no exige `amount`: sin él paga lo que vale la cuota.
+- `save_finance_setup` describe el `amount` del préstamo como el total a pagar con intereses.
+- `get_finance_setup` suma `nextAmount`, lo que vale la próxima cuota.
+- `prompt_guidance` explica:
+  - el préstamo es el total con intereses dividido en cuotas;
+  - si la persona no dice cuánto pagó la cuota, se paga lo que vale;
+  - una cuota pendiente tiene importe;
+  - para los servicios todo sigue igual: se pregunta el importe y nunca se toma el de otro mes.
+
+**Web y app.**
+- `LoanMonth.installmentAmount` es el tipo nuevo, en TypeScript y en `Models.kt`.
+- La fila del préstamo en Pagos muestra lo pagado si ya se pagó, y si no, el importe de la cuota. Un préstamo terminado no muestra importe.
+- La app Android solo cambia en el código, sin versión nueva ni APK. Las etiquetas de los formularios vienen de Rust.
+
+**Datos existentes.** Un préstamo cargado con lo prestado, sin los intereses, sigue con ese número. Para que las cuotas salgan bien, se edita y se pone el total a pagar. La demo pasa de $ 600.000 a $ 744.000 (12 cuotas de $ 62.000).
+
+**Validaciones.**
+- **Rust.**
+  - `cargo test -p notia-app --lib finance`: 32 pasan. `a_loan_is_its_total_in_installments_paid_with_what_each_cost` reemplaza a la prueba anterior y cubre:
+    - el reparto con centavos;
+    - el importe en el Resumen y en Pagos, sin nota de préstamos;
+    - el formulario cargado y su ayuda;
+    - el pago con otro importe, y el pago sin importe, que usa el de la cuota.
+  - `what_is_missing_names_services_and_card_taxes` se ajusta a la nueva firma.
+  - `cargo test -p notia-backend-core`: 844 pasan.
+- **Web.** Vitest de Finanzas: 20 pasan. La fila del préstamo muestra «$ 62.000» y «… de $ 744.000 en total», y «Falta pagar» suma la cuota.
+- **App.** `./gradlew :app:compileDebugKotlin` compila.

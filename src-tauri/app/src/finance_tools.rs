@@ -402,6 +402,8 @@ fn setup(connection: &Connection) -> ToolResult<Value> {
             "totalPaid": state.total_paid,
             "lastPaid": state.last_paid,
             "nextNumber": state.next_number,
+            // What the next installment costs: its share of the total.
+            "nextAmount": state.next_number.and_then(|number| state.installments.iter().find(|installment| installment.number == number)).map(|installment| installment.amount.clone()),
         }))
         .collect::<Vec<_>>();
     let budgets = crate::finance_budgets::budgets_of_month(connection, &month)?;

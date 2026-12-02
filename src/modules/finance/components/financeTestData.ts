@@ -48,10 +48,10 @@ export const payments: FinancePayments = {
     purchases: [{ id: 'p1', name: 'Heladera', category: 'Hogar', total: '720000.00', currency: 'ARS', count: 12, paidCount: 2, remaining: '600000.00', firstMonth: '2026-09', lastMonth: '2027-08', finished: false }],
     taxes: { paid: null, currency: 'ARS' },
   }],
-  loans: [{ id: 'l1', name: 'Préstamo', currency: 'ARS', amount: '600000.00', count: 12, number: 2, paid: null, nextNumber: 2, paidCount: 1, totalPaid: '62000.00', lateCount: 0, finished: false }],
+  loans: [{ id: 'l1', name: 'Préstamo', currency: 'ARS', amount: '744000.00', count: 12, number: 2, installmentAmount: '62000.00', paid: null, nextNumber: 2, paidCount: 1, totalPaid: '62000.00', lateCount: 0, finished: false }],
   paid: [],
-  pending: [pesos('90000.00')],
-  pendingNote: '1 servicio, 1 cuota de préstamo y los impuestos de 1 tarjeta',
+  pending: [pesos('152000.00')],
+  pendingNote: '1 servicio y los impuestos de 1 tarjeta',
 }
 
 export const movements: FinanceMovements = {

@@ -123,7 +123,11 @@ describe('Finanzas', () => {
     expect(entry.applyEntry).toHaveBeenLastCalledWith(library, { kind: 'movements', id: null, action: 'delete', values: { ids: ['m9'] }, requestId: 'pedido-1' })
     expect(screen.getByText('Listo, lo deshice.')).toBeTruthy()
     expect(screen.getByText(/atrasada/)).toBeTruthy()
-    expect(screen.getByText('$ 90.000 + 1 servicio, 1 cuota de préstamo y los impuestos de 1 tarjeta')).toBeTruthy()
+    expect(screen.getByText('$ 152.000 + 1 servicio y los impuestos de 1 tarjeta')).toBeTruthy()
+    // A loan installment shows its share of the total before it is paid.
+    const loan = screen.getByText('Préstamo', { selector: '.finance-pay-row__name' }).closest('li') as HTMLElement
+    expect(within(loan).getByText('$ 62.000')).toBeTruthy()
+    expect(within(loan).getByText(/de \$ 744\.000 en total/)).toBeTruthy()
     expect(screen.getByRole('button', { name: /Pagar las 2 cuotas/ })).toBeTruthy()
     // The summary's taxes: no amount until paid, and paid with what they cost.
     const taxes = screen.getByText('Impuestos adicionales').closest('li') as HTMLElement

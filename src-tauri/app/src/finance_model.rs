@@ -58,7 +58,8 @@ pub struct Loan {
     pub id: String,
     pub name: String,
     pub currency: String,
-    /// What was lent.
+    /// What is paid in all: what was lent plus its interest. Divided in
+    /// the installments, it is what each one costs.
     pub amount: String,
     pub installment_count: u32,
     /// The month of the first installment (`YYYY-MM`).
@@ -441,6 +442,9 @@ pub(crate) fn card_installments(states: &[PurchaseState], card_id: &str, month: 
 pub struct LoanInstallment {
     pub number: u32,
     pub month: String,
+    /// What it should cost: the total in equal installments (the cents that
+    /// do not divide go to the first). The payment says what it did cost.
+    pub amount: String,
     pub paid: Option<Payment>,
 }
 
@@ -488,10 +492,13 @@ pub(crate) fn loan_states(connection: &Connection) -> ReadResult<Vec<LoanState>>
 }
 
 fn loan_state(loan: Loan, payments: &[Movement]) -> LoanState {
+    let amounts = installment_amounts(cents(&loan.amount), loan.installment_count);
     let installments = (1..=loan.installment_count)
-        .map(|number| LoanInstallment {
+        .zip(amounts)
+        .map(|(number, amount)| LoanInstallment {
             number,
             month: add_months(&loan.first_month, number as i32 - 1),
+            amount: crate::finance::format_cents(amount),
             paid: payments.iter().find(|movement| movement.installment_number == Some(number)).map(Payment::of),
         })
         .collect::<Vec<_>>();

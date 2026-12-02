@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::finance::{
-    add_months, current_month, day_label, ensure_category, format_cents, money_text, month_label, new_id, now, today, typed_cents,
+    add_months, current_month, day_label, ensure_category, format_cents, installment_amounts, money_text, month_label, new_id, now, today, typed_cents,
     valid_currency, valid_iso_date, valid_month, CATEGORY_LOANS, CATEGORY_OTHER, CATEGORY_OTHER_INCOME, CATEGORY_SALARY, CATEGORY_SERVICES, CATEGORY_TAXES,
 };
 use crate::finance_budgets::{self as budgets, BudgetAlert};
@@ -683,11 +683,13 @@ fn pay_loan(connection: &Connection, source: &str, values: &Values) -> OpResult<
     if let Some(paid) = &installment.paid {
         return Err(reject("number", format!("La cuota {number} ya está pagada (el {}).", day_label(&paid.date))));
     }
+    // Without an amount, the installment's share of the total.
+    let paid = optional_amount(values, "amount")?.unwrap_or_else(|| cents(&installment.amount));
     let input = MovementInput {
         kind: "expense",
         name: format!("{} · cuota {number}/{count}", state.loan.name),
         category_id: Some(ensure_category(connection, CATEGORY_LOANS, "expense")?),
-        amount: amount(values, "amount")?,
+        amount: paid,
         currency: state.loan.currency.clone(),
         date: date(values, "date")?,
     };
@@ -936,7 +938,11 @@ fn save_loan(connection: &Connection, id: Option<&str>, values: &Values) -> OpRe
             id
         }
     };
-    Ok(applied(format!("Préstamo guardado: {name} · {} en {count} cuotas.", money_text(amount, &currency)), Some(saved)))
+    let installment = installment_amounts(amount, count).last().copied().unwrap_or(amount);
+    Ok(applied(
+        format!("Préstamo guardado: {name} · {} en {count} cuotas de {}.", money_text(amount, &currency), money_text(installment, &currency)),
+        Some(saved),
+    ))
 }
 
 /// A budget per category and currency: saving one for a category that has

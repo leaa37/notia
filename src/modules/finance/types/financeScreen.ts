@@ -67,7 +67,7 @@ export interface Commitment {
 export interface Commitments {
   items: Commitment[]
   paid: Money[]
-  /** What is still to pay and is known exactly (card installments). */
+  /** What is still to pay with an amount: card and loan installments. */
   pending: Money[]
   /** What is still to pay without an amount yet: «2 servicios». */
   pendingNote: string | null
@@ -136,6 +136,7 @@ export interface LoanProgress {
   id: string
   name: string
   currency: string
+  /** The total to pay, with interest. */
   amount: string
   paidCount: number
   count: number
@@ -226,9 +227,12 @@ export interface LoanMonth {
   id: string
   name: string
   currency: string
+  /** The total to pay, with interest. */
   amount: string
   count: number
   number: number | null
+  /** What the month's installment should cost: its share of the total. */
+  installmentAmount: string | null
   paid: Payment | null
   nextNumber: number | null
   paidCount: number
@@ -242,7 +246,7 @@ export interface FinancePayments extends MonthNav {
   cards: CardMonth[]
   loans: LoanMonth[]
   paid: Money[]
-  /** What is still to pay and is known exactly (card installments). */
+  /** What is still to pay with an amount: card and loan installments. */
   pending: Money[]
   /** What is still to pay without an amount yet. */
   pendingNote: string | null

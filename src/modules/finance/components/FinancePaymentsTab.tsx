@@ -10,7 +10,8 @@ import { FinanceBar, FinanceCard, FinancePill, FinanceStatus, MoneyText, Pending
 
 /**
  * «Pagos»: what is paid each month. A card installment is paid with one
- * touch (and «Deshacer»); a service or a loan installment asks its amount.
+ * touch (and «Deshacer»); a service asks its amount, and a loan installment
+ * starts with its share of the total.
  */
 export function FinancePaymentsTab({ library, month }: { library: NotiaLibrary; month: string }) {
   const load = useCallback(() => getFinancePayments(library, month), [library, month])
@@ -150,13 +151,14 @@ function LoanRow({ loan, entry }: { loan: LoanMonth; entry: FinanceEntryApi | nu
       ? `Próxima: cuota ${loan.nextNumber} de ${loan.count}`
       : `Cuota ${loan.number} de ${loan.count}${loan.paid ? ` · pagada el ${formatShortDate(loan.paid.date)}` : ''}${loan.lateCount > 0 ? ` · ${plural(loan.lateCount, 'atrasada', 'atrasadas')}` : ''}`
   // Only what was paid: the next installment costs what it costs.
-  const amount = loan.paid?.amount
+  // Paid: what it cost. Pending: its share of the total, the same each month.
+  const amount = loan.paid?.amount ?? (loan.finished ? null : loan.installmentAmount)
   return <li className="finance-pay-row finance-pay-row--loan">
     <span className="finance-pay-row__main">
       <span className="finance-pay-row__name">{loan.name}</span>
       <span className={`finance-pay-row__sub${loan.lateCount > 0 ? ' finance-late-text' : ''}`}>{sub}</span>
       <FinanceBar percent={(loan.paidCount * 100) / loan.count} label={`${loan.paidCount} de ${loan.count} cuotas`} />
-      <span className="finance-pay-row__sub">{loan.paidCount}/{loan.count} pagadas · {formatAmount(loan.totalPaid, loan.currency, 0)} de {formatAmount(loan.amount, loan.currency, 0)} prestados</span>
+      <span className="finance-pay-row__sub">{loan.paidCount}/{loan.count} pagadas · {formatAmount(loan.totalPaid, loan.currency, 0)} de {formatAmount(loan.amount, loan.currency, 0)} en total</span>
     </span>
     <span className="finance-pay-row__amount">{amount ? formatExact(amount, loan.currency) : ''}</span>
     {loan.paid || loan.finished

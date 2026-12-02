@@ -5652,12 +5652,11 @@
     }
   },
   "pay_finance_loan_installment": {
-    "description": "Mutación: paga una cuota de un préstamo con el importe pagado (cambia cada mes; si la persona no lo dijo, preguntale). Sin number paga la próxima cuota sin pagar. Queda como gasto de la categoría «Préstamos». Muestra una vista previa y espera la confirmación; afirmá que quedó guardado solo después de ok:true.",
+    "description": "Mutación: paga una cuota de un préstamo. amount es lo que se pagó; sin amount paga lo que vale la cuota (el total del préstamo dividido en sus cuotas). Sin number paga la próxima cuota sin pagar. Queda como gasto de la categoría «Préstamos». Muestra una vista previa y espera la confirmación; afirmá que quedó guardado solo después de ok:true.",
     "parameters": {
       "type": "object",
       "required": [
-        "loan",
-        "amount"
+        "loan"
       ],
       "properties": {
         "loan": {
@@ -5671,7 +5670,7 @@
         },
         "amount": {
           "type": "string",
-          "description": "Lo que se pagó. Texto decimal, por ejemplo \"45000\" o \"1500.50\"; sin símbolo."
+          "description": "Lo que se pagó, si la persona lo dijo; sin él, lo que vale la cuota. Texto decimal, por ejemplo \"45000\" o \"1500.50\"; sin símbolo."
         },
         "date": {
           "type": "string",
@@ -5799,7 +5798,7 @@
     }
   },
   "save_finance_setup": {
-    "description": "Mutación: crea o corrige lo que se configura. kind card: name. service: name (solo el nombre: cada mes se paga con lo que costó y va a «Servicios»). loan: name, amount (lo prestado), installments, firstMonth. budget: category (una categoría de gastos que ya existe), amount, currency (un tope por mes; uno por categoría y moneda), warningPercent y overPercent opcionales (amarillo al llegar a ese % del tope, rojo al pasarlo; por defecto 80 y 100). category: name, categoryKind. reserve: name, currency, goal opcional. Muestra una vista previa y espera la confirmación; afirmá que quedó guardado solo después de ok:true.",
+    "description": "Mutación: crea o corrige lo que se configura. kind card: name. service: name (solo el nombre: cada mes se paga con lo que costó y va a «Servicios»). loan: name, amount (el total a pagar: lo prestado más los intereses; se divide en las cuotas), installments, firstMonth. budget: category (una categoría de gastos que ya existe), amount, currency (un tope por mes; uno por categoría y moneda), warningPercent y overPercent opcionales (amarillo al llegar a ese % del tope, rojo al pasarlo; por defecto 80 y 100). category: name, categoryKind. reserve: name, currency, goal opcional. Muestra una vista previa y espera la confirmación; afirmá que quedó guardado solo después de ok:true.",
     "parameters": {
       "type": "object",
       "required": [
@@ -5827,7 +5826,7 @@
         },
         "amount": {
           "type": "string",
-          "description": "Importe (servicio, préstamo o presupuesto). Texto decimal, por ejemplo \"45000\" o \"1500.50\"; sin símbolo."
+          "description": "Importe (préstamo: el total a pagar con intereses; presupuesto: el tope por mes). Texto decimal, por ejemplo \"45000\" o \"1500.50\"; sin símbolo."
         },
         "currency": {
           "type": "string",

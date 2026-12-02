@@ -216,7 +216,8 @@ pub struct Commitment {
 pub struct Commitments {
     pub items: Vec<Commitment>,
     pub paid: Vec<Money>,
-    /// What is still to pay and is known exactly (card installments).
+    /// What is still to pay with an amount: card installments and loan
+    /// installments (their share of the total).
     pub pending: Vec<Money>,
     /// What is still to pay without an amount yet: «y 2 servicios».
     pub pending_note: Option<String>,
@@ -271,6 +272,7 @@ pub struct LoanProgress {
     pub id: String,
     pub name: String,
     pub currency: String,
+    /// The total to pay, with interest.
     pub amount: String,
     pub paid_count: u32,
     pub count: u32,
@@ -551,11 +553,13 @@ fn commitments(connection: &Connection, month: &str, purchases: &[PurchaseState]
     for state in loans {
         let Some(installment) = state.installment_of(month) else { continue };
         let late = state.unpaid_before(month) > 0;
-        // Each installment costs something else: before paying it, no amount.
+        // Installments are about the same each month: before paying one, its
+        // share of the total; once paid, what it did cost.
         let (amount, status) = match &installment.paid {
-            Some(paid) => (Some(paid.amount.clone()), "paid"),
-            None => (None, if late { "late" } else { "pending" }),
+            Some(paid) => (paid.amount.clone(), "paid"),
+            None => (installment.amount.clone(), if late { "late" } else { "pending" }),
         };
+        let amount = Some(amount);
         items.push(Commitment {
             kind: "loan",
             id: state.loan.id.clone(),
@@ -577,19 +581,18 @@ fn commitments(connection: &Connection, month: &str, purchases: &[PurchaseState]
     Ok(Commitments {
         paid_count: items.iter().filter(|item| item.status == "paid").count(),
         pending_count: items.iter().filter(|item| item.status != "paid").count(),
-        pending_note: unknown_note(unknown("service"), unknown("loan"), unknown("card-taxes")),
+        pending_note: unknown_note(unknown("service"), unknown("card-taxes")),
         paid: money_list(&paid),
         pending: money_list(&pending),
         items,
     })
 }
 
-/// What is still to pay without an amount: «2 servicios», «1 cuota de
-/// préstamo», «los impuestos de 1 tarjeta».
-pub(crate) fn unknown_note(services: usize, loans: usize, card_taxes: usize) -> Option<String> {
+/// What is still to pay without an amount: «2 servicios», «los impuestos
+/// de 1 tarjeta». Loan installments have theirs (see `LoanInstallment`).
+pub(crate) fn unknown_note(services: usize, card_taxes: usize) -> Option<String> {
     let parts = [
         (services > 0).then(|| if services == 1 { "1 servicio".to_string() } else { format!("{services} servicios") }),
-        (loans > 0).then(|| if loans == 1 { "1 cuota de préstamo".to_string() } else { format!("{loans} cuotas de préstamo") }),
         (card_taxes > 0).then(|| if card_taxes == 1 { "los impuestos de 1 tarjeta".to_string() } else { format!("los impuestos de {card_taxes} tarjetas") }),
     ];
     let parts = parts.into_iter().flatten().collect::<Vec<_>>();
@@ -716,10 +719,13 @@ pub struct LoanMonth {
     pub id: String,
     pub name: String,
     pub currency: String,
+    /// The total to pay, with interest.
     pub amount: String,
     pub count: u32,
     /// The installment that falls in the month.
     pub number: Option<u32>,
+    /// What that installment should cost (its share of the total).
+    pub installment_amount: Option<String>,
     pub paid: Option<model::Payment>,
     pub next_number: Option<u32>,
     pub paid_count: u32,
@@ -737,7 +743,8 @@ pub struct Payments {
     pub cards: Vec<CardMonth>,
     pub loans: Vec<LoanMonth>,
     pub paid: Vec<Money>,
-    /// What is still to pay and is known exactly (card installments).
+    /// What is still to pay with an amount: card installments and loan
+    /// installments (their share of the total).
     pub pending: Vec<Money>,
     /// What is still to pay without an amount yet.
     pub pending_note: Option<String>,
@@ -838,8 +845,10 @@ pub(crate) fn payments(connection: &Connection, month: &str) -> FinanceCommandRe
         .filter(|state| !state.finished || state.installments.iter().any(|installment| installment.paid.as_ref().is_some_and(|paid| paid.date.starts_with(month))))
         .map(|state| {
             let installment = state.installment_of(month);
-            if let Some(payment) = installment.and_then(|installment| installment.paid.as_ref()) {
-                *paid.entry(state.loan.currency.clone()).or_insert(0) += cents(&payment.amount);
+            match installment.map(|installment| (installment, installment.paid.as_ref())) {
+                Some((_, Some(payment))) => *paid.entry(state.loan.currency.clone()).or_insert(0) += cents(&payment.amount),
+                Some((installment, None)) => *pending.entry(state.loan.currency.clone()).or_insert(0) += cents(&installment.amount),
+                None => {}
             }
             LoanMonth {
                 id: state.loan.id.clone(),
@@ -848,6 +857,7 @@ pub(crate) fn payments(connection: &Connection, month: &str) -> FinanceCommandRe
                 amount: state.loan.amount.clone(),
                 count: state.loan.installment_count,
                 number: installment.map(|installment| installment.number),
+                installment_amount: installment.map(|installment| installment.amount.clone()),
                 paid: installment.and_then(|installment| installment.paid.clone()),
                 next_number: state.next_number,
                 paid_count: state.paid_count,
@@ -858,11 +868,10 @@ pub(crate) fn payments(connection: &Connection, month: &str) -> FinanceCommandRe
         })
         .collect();
     let services_left = services.iter().filter(|service| service.paid.is_none()).count();
-    let loans_left = loans.iter().filter(|loan| loan.number.is_some() && loan.paid.is_none() && !loan.finished).count();
     let taxes_left = cards.iter().filter(|card| card.taxes.as_ref().is_some_and(|taxes| taxes.paid.is_none())).count();
     Ok(Payments {
         nav: nav(month),
-        pending_note: unknown_note(services_left, loans_left, taxes_left),
+        pending_note: unknown_note(services_left, taxes_left),
         services,
         cards,
         loans,

@@ -469,6 +469,7 @@ fn stored_values(connection: &Connection, catalog: &Catalog, kind: &str, id: &st
                 "firstMonth": loan.first_month,
                 "_paid": state.paid_count,
                 "_totalPaid": state.total_paid,
+                "_installment": state.installments.last().map(|installment| installment.amount.clone()),
             })))
         }),
         "budget" => model::list_budgets(connection)?.into_iter().find(|budget| budget.id == id).map(|budget| {
@@ -682,11 +683,15 @@ fn loan_payment_form(catalog: &Catalog, values: &Values) -> EntryForm {
             .filter(|installment| installment.paid.is_none())
             .map(|installment| choice(installment.number.to_string(), format!("Cuota {} de {} · {}", installment.number, state.loan.installment_count, month_short(&installment.month))))
             .collect::<Vec<_>>();
-        let number = Field::select("number", "Cuota", unpaid).required().default(state.next_number.map(|number| number.to_string()).unwrap_or_default());
-        // Each installment costs something else: typed every time, the last one only as a reminder.
+        let chosen = text(values, "number").and_then(|number| number.parse::<u32>().ok()).or(state.next_number);
+        let number = Field::select("number", "Cuota", unpaid).required().default(chosen.map(|number| number.to_string()).unwrap_or_default());
+        // Installments are about the same each month: it starts with its
+        // share of the total, and what was really paid replaces it.
         let mut amount = Field::locked_money("amount", "Lo que pagaste", &state.loan.currency).required();
-        if let Some(last) = &state.last_paid {
-            amount = amount.help(format!("La anterior fue de {}.", money_text(cents(last), &state.loan.currency)));
+        if let Some(installment) = chosen.and_then(|number| state.installments.iter().find(|installment| installment.number == number)) {
+            amount = amount
+                .default(installment.amount.clone())
+                .help(format!("La cuota es de {}. Si pagaste otro importe, cambialo.", money_text(cents(&installment.amount), &state.loan.currency)));
         }
         fields.push(number);
         fields.push(amount);
@@ -800,7 +805,9 @@ fn service_form(editing: bool) -> EntryForm {
 fn loan_form(values: &Values, editing: bool) -> EntryForm {
     let mut form = form("loan", if editing { "Préstamo" } else { "Nuevo préstamo" }, "Guardar", vec![
         Field::text("name", "Nombre").required().placeholder("Préstamo del banco…"),
-        Field::money("amount", "Monto", "ARS").required().help("Lo que te prestaron."),
+        Field::money("amount", "Total a pagar", "ARS")
+            .required()
+            .help("Lo que te prestaron más los intereses: se divide en las cuotas."),
         Field::integer("installmentCount", "Cuotas").required(),
         Field::month("firstMonth", "Primera cuota").default(add_months(&current_month(), 1)),
     ]);
@@ -808,7 +815,9 @@ fn loan_form(values: &Values, editing: bool) -> EntryForm {
         let paid = values.get("_paid").and_then(Value::as_u64).unwrap_or(0);
         let currency = text(values, "currency").unwrap_or_else(|| "ARS".into());
         let total = text(values, "_totalPaid").map(|total| money_text(cents(&total), &currency)).unwrap_or_default();
-        form.intro = Some(if paid == 0 { "Todavía no pagaste ninguna cuota.".into() } else { format!("Pagaste {paid} cuotas: {total}.") });
+        let installment = text(values, "_installment").map(|amount| format!("Cada cuota es de {}. ", money_text(cents(&amount), &currency))).unwrap_or_default();
+        let paid = if paid == 0 { "Todavía no pagaste ninguna cuota.".into() } else { format!("Pagaste {paid} cuotas: {total}.") };
+        form.intro = Some(format!("{installment}{paid}"));
     }
     form.delete = delete("Borrar préstamo", "¿Borrar el préstamo? Las cuotas ya pagadas quedan en Movimientos.");
     form

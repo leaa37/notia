@@ -149,23 +149,43 @@ fn a_purchase_creates_its_first_card_when_there_is_none() {
 }
 
 #[test]
-fn a_loan_is_paid_with_what_each_installment_cost() {
+fn a_loan_is_its_total_in_installments_paid_with_what_each_cost() {
     let connection = database();
     let month = current_month();
-    let loan = id(apply(&connection, "loan", None, json!({ "name": "Préstamo banco", "amount": "600000", "installmentCount": 3, "firstMonth": month })));
-    let first = apply(&connection, "loan-payment", None, json!({ "loanId": "prestamo banco", "amount": "62.000" }));
-    assert_eq!(first.message, "Cuota 1/3 de Préstamo banco pagada: $ 62.000. Quedan 2.");
-    apply(&connection, "loan-payment", None, json!({ "loanId": loan, "amount": "64500" }));
+    // The total is what is paid in all, interest included: 3 installments of $ 200.000,01.
+    let saved = apply(&connection, "loan", None, json!({ "name": "Préstamo banco", "amount": "600000.03", "installmentCount": 3, "firstMonth": month }));
+    assert_eq!(saved.message, "Préstamo guardado: Préstamo banco · $ 600.000,03 en 3 cuotas de $ 200.000,01.");
+    let loan = id(saved);
     let state = model::loan_state_of(&connection, &loan).unwrap().unwrap();
-    assert_eq!((state.paid_count, state.total_paid.as_str(), state.last_paid.as_deref(), state.next_number), (2, "126500.00", Some("64500.00"), Some(3)));
-    assert_eq!(rejected(&connection, "loan-payment", json!({ "loanId": loan, "amount": "1", "number": 1 })), ["number"]);
+    let amounts = state.installments.iter().map(|installment| installment.amount.as_str()).collect::<Vec<_>>();
+    assert_eq!(amounts, ["200000.01", "200000.01", "200000.01"]);
+
+    // Before paying, the installment counts with its share in the Resumen and in Pagos.
+    let view = screen::overview(&connection, &month).unwrap();
+    let item = view.commitments.items.iter().find(|item| item.kind == "loan").unwrap();
+    assert_eq!((item.amount.as_deref(), item.status), (Some("200000.01"), "pending"));
+    assert_eq!(view.commitments.pending_note, None, "a loan installment has its amount");
+    let payments = screen::payments(&connection, &month).unwrap();
+    assert_eq!(payments.loans[0].installment_amount.as_deref(), Some("200000.01"));
+    assert_eq!(payments.pending.iter().map(|money| money.amount.as_str()).collect::<Vec<_>>(), ["200000.01"]);
+
+    // The form starts with it; what was really paid replaces it.
     let catalog = forms::catalog(&connection).unwrap();
     let form = forms::build(&connection, &catalog, "loan-payment", None, &Values::new()).unwrap().unwrap();
     let amount = form.fields.iter().find(|field| field.key == "amount").unwrap();
-    assert_eq!(amount.value, json!(""), "each installment is typed");
-    assert_eq!(amount.help.as_deref(), Some("La anterior fue de $ 64.500."));
+    assert_eq!(amount.value, json!("200000,01"), "as it is typed");
+    assert_eq!(amount.help.as_deref(), Some("La cuota es de $ 200.000,01. Si pagaste otro importe, cambialo."));
+    let first = apply(&connection, "loan-payment", None, json!({ "loanId": "prestamo banco", "amount": "200.000,50" }));
+    assert_eq!(first.message, "Cuota 1/3 de Préstamo banco pagada: $ 200.000,50. Quedan 2.");
     let view = screen::overview(&connection, &month).unwrap();
-    assert_eq!(view.commitments.items.iter().find(|item| item.kind == "loan").and_then(|item| item.amount.clone()), Some("62000.00".into()), "this month's was paid");
+    assert_eq!(view.commitments.items.iter().find(|item| item.kind == "loan").and_then(|item| item.amount.clone()), Some("200000.50".into()), "once paid, what it cost");
+
+    // Without an amount (the assistant, when the person did not say it), its share.
+    let second = apply(&connection, "loan-payment", None, json!({ "loanId": loan }));
+    assert_eq!(second.message, "Cuota 2/3 de Préstamo banco pagada: $ 200.000,01. Quedan 1.");
+    let state = model::loan_state_of(&connection, &loan).unwrap().unwrap();
+    assert_eq!((state.paid_count, state.total_paid.as_str(), state.next_number), (2, "400000.51", Some(3)));
+    assert_eq!(rejected(&connection, "loan-payment", json!({ "loanId": loan, "amount": "1", "number": 1 })), ["number"]);
     let last = apply(&connection, "loan-payment", None, json!({ "loanId": loan, "amount": "65000" }));
     assert!(last.message.ends_with("Con esta terminaste el préstamo."), "{}", last.message);
     let category: Option<String> = connection.query_row("SELECT category_id FROM finance_movements WHERE loan_id=?1 LIMIT 1", [&loan], |row| row.get(0)).unwrap();
@@ -298,11 +318,11 @@ fn a_card_summary_has_its_taxes_paid_with_what_they_cost() {
 }
 
 #[test]
-fn what_is_missing_names_services_loans_and_card_taxes() {
-    assert_eq!(screen::unknown_note(1, 0, 0).as_deref(), Some("1 servicio"));
-    assert_eq!(screen::unknown_note(2, 1, 0).as_deref(), Some("2 servicios y 1 cuota de préstamo"));
-    assert_eq!(screen::unknown_note(1, 1, 2).as_deref(), Some("1 servicio, 1 cuota de préstamo y los impuestos de 2 tarjetas"));
-    assert_eq!(screen::unknown_note(0, 0, 0), None);
+fn what_is_missing_names_services_and_card_taxes() {
+    assert_eq!(screen::unknown_note(1, 0).as_deref(), Some("1 servicio"));
+    assert_eq!(screen::unknown_note(2, 0).as_deref(), Some("2 servicios"));
+    assert_eq!(screen::unknown_note(1, 2).as_deref(), Some("1 servicio y los impuestos de 2 tarjetas"));
+    assert_eq!(screen::unknown_note(0, 0), None);
 }
 
 #[test]
