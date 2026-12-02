@@ -13824,7 +13824,7 @@ Pedido del usuario, después de usar la carga manual: el modelo del asistente er
 - En la app, los formularios no se cierran deslizando y Atrás vuelve a Resumen.
 
 Decisiones del usuario:
-- las cuentas siguen, pero opcionales;
+- las cuentas siguen, pero opcionales (desde el esquema 40 no hay cuentas: ver «Finanzas: sin cuentas»);
 - una cuota de tarjeta cuenta como gasto el mes en que se paga;
 - el asistente se adapta al modelo nuevo (no lee más tickets, resúmenes ni recibos);
 - aceptó perder los datos cargados.
@@ -13835,13 +13835,13 @@ Decisiones del usuario:
 - Con `foreign_keys` apagado, borra **todas** las tablas `finance_*` y sus entradas en `notia_row_changes` (la copia de un host no pide filas de tablas que ya no existen). Después crea `FINANCE_SCHEMA` y siembra las categorías y reservas iniciales (`finance::seed_defaults`).
 - La conversión de datos de la v26 (`finance_migration`) ya no corre: la v36 los descarta igual.
 - Tablas:
-  - `finance_categories` (`kind` es `expense` o `income`), `finance_accounts`, `finance_cards` y `finance_services` (con moneda e importe hasta el esquema 37, que los borra);
+  - `finance_categories` (`kind` es `expense` o `income`), `finance_accounts` (hasta el esquema 40), `finance_cards` y `finance_services` (con moneda e importe hasta el esquema 37, que los borra);
   - `finance_loans` (moneda, monto, `installment_count` de 1 a 600 y `first_month`);
   - `finance_card_purchases` (tarjeta en cascada, categoría `SET NULL`, moneda, total, de 1 a 72 cuotas y `first_month`);
   - `finance_movements`;
   - `finance_reserves` (con `goal`), `finance_savings_movements` (`deposit` o `withdrawal`, con `pesos` si fue compra o venta de dólares);
   - `finance_budgets` (único por categoría y moneda), `finance_budget_alerts` y `finance_applied_requests`.
-- `finance_movements` lleva `kind`, `name`, categoría y cuenta opcionales (`SET NULL` al borrarlas), importe, moneda y fecha. Si es un pago, también:
+- `finance_movements` lleva `kind`, `name`, categoría y cuenta opcionales (`SET NULL` al borrarlas; la cuenta se va en el esquema 40), importe, moneda y fecha. Si es un pago, también:
   - `service_id` y `service_month`, para un servicio;
   - `card_purchase_id` e `installment_number`, para una cuota de tarjeta;
   - `loan_id` e `installment_number`, para una cuota de préstamo.
@@ -13873,7 +13873,7 @@ Decisiones del usuario:
   - tarjetas: `card-purchase`, `card-payment` (con `installments` `purchaseId:n`, o todas las sin pagar hasta `month`);
   - pagos: `loan-payment` (`number` por defecto la próxima) y `service-payment` (`amount` obligatorio, sin valor por defecto);
   - ahorro: `savings` y `exchange`;
-  - configuración: `category`, `account`, `card`, `service`, `loan`, `budget` (guardar uno existente le cambia el tope) y `reserve`.
+  - configuración: `category`, `account` (hasta el esquema 40), `card`, `service`, `loan`, `budget` (guardar uno existente le cambia el tope) y `reserve`.
 - Referencias por id **o por nombre**, sin acentos ni mayúsculas (`fold`). Si no existe, el mensaje nombra las que hay. Una compra sin tarjetas acepta `newCard` y la crea.
 - Importes como se tipean (`typed_cents`: `1.500`, `1.500,50`, `1500,5`, `US$ 12,99` o un número JSON); se guardan como `1500.50`.
 - Los rechazos son `OpError::Rejected { message, errors }` por campo; `Storage` es lo demás.
@@ -13890,7 +13890,7 @@ Decisiones del usuario:
   - compra con tarjeta: tarjeta, qué, total, cuotas, categoría («Otros») y primera cuota (el mes que viene);
   - servicio: solo el nombre;
   - préstamo: nombre, monto, cuotas y primera cuota.
-- La cuenta solo aparece si hay cuentas.
+- La cuenta solo aparecía si había cuentas; desde el esquema 40 no existe.
 - Un pago guardado se edita con su propio formulario (`payment`, que se aplica como `movement`): dice qué paga, con la moneda bloqueada, y su borrado es «Deshacer el pago».
 
 ### Comandos
@@ -13898,11 +13898,11 @@ Decisiones del usuario:
 - `finance_entry.rs`:
   - `finance_session`, `finance_entry_menu` y `finance_form`;
   - `finance_apply`, idempotente por `requestId`: guarda el resultado en `finance_applied_requests` en la misma transacción, y un rechazo no lo guarda;
-  - `finance_manage`, con las secciones `cards`, `purchases`, `services`, `loans`, `budgets`, `expense-categories`, `income-categories`, `reserves` y `accounts`.
+  - `finance_manage`, con las secciones `cards`, `purchases`, `services`, `loans`, `budgets`, `expense-categories`, `income-categories`, `reserves` y `accounts` (esta última hasta el esquema 40).
 - `finance_screen.rs`:
   - `finance_overview` devuelve `balance` por moneda (ingresos, sueldo, gastos, ahorro, queda, % gastado y ahorrado, variación contra el mes anterior), `pace` (promedio diario, proyección del mes actual y el gasto más grande), `commitments` (cada servicio, tarjeta por moneda y préstamo del mes, `paid`/`pending`/`late`; `pending` suma solo cuotas de tarjeta y `pendingNote` nombra lo que no tiene importe), `categories` con su `budget`, `history` (seis meses en pesos), `debts` (por tarjeta, total, cuotas de los próximos tres meses y préstamos), `savings`, `topExpenses`, `recent` y `empty`;
   - `finance_payments` devuelve los servicios, cada tarjeta (cuotas del mes y atrasadas, total, pendiente, deuda y compras) y cada préstamo, con lo pagado y lo pendiente del mes (`pending` exacto más `pendingNote`);
-  - `finance_movements` y `finance_search` reciben `filter { kind, categoryId, accountId, search }`. La búsqueda también encuentra por importe; el historial va de a 200;
+  - `finance_movements` y `finance_search` reciben `filter { kind, categoryId, search }` (hasta el esquema 40 también `accountId`). La búsqueda también encuentra por importe; el historial va de a 200;
   - `finance_savings` es asíncrono: suma las cotizaciones de DolarApi y el valor en pesos de los dólares al blue (o al oficial).
 - `finance_export` escribe las columnas Fecha, Tipo, Nombre, Categoría, Cuenta, Detalle, Importe y Moneda.
 - Se van `finance_products`, `finance_salary_savings` y `finance_resolve_review`.
@@ -14307,4 +14307,66 @@ El resumen de una tarjeta no son solo las cuotas: suma impuestos (sellos y otros
   - un mes sin cuotas, sin fila;
   - sin errores de página propios: el clima y el dólar no llegan a internet desde el entorno de prueba.
 - App: capturas de Pagos con una tarjeta con los impuestos sin pagar y otra con los impuestos pagados.
+
+## Finanzas: sin cuentas (2026-12-02)
+
+Las cuentas («Banco», «Efectivo») eran opcionales y no aportaban nada: había que elegirlas en cada carga para después filtrar por ellas. Se van del todo. Un movimiento es un ingreso o un gasto general, con su nombre, importe, categoría y fecha.
+
+### Esquema 40 (`database.rs`, `drop_finance_accounts`)
+
+- SQLite no permite `DROP COLUMN` de una columna con clave foránea. Por eso `finance_movements` se copia a `finance_movements_v40`, que tiene las mismas columnas, `CHECK` y referencias, menos `account_id`.
+- La copia se hace con `foreign_keys` apagado, como pide SQLite para reconstruir una tabla. Después se borra la vieja, se renombra la nueva y se recrean los cinco índices:
+  - fecha;
+  - un pago por servicio y mes;
+  - una cuota por compra;
+  - una cuota por préstamo;
+  - un pago de impuestos por tarjeta y mes.
+- Se borran `finance_accounts` y sus entradas de `notia_row_changes`. Las de los movimientos quedan, porque las claves no cambian.
+- Antes de confirmar, `pragma_foreign_key_check('finance_movements')` tiene que dar cero: si no, la migración se deshace.
+- Los triggers de `row_sync` se recrean después de la migración, como en cada versión.
+- El esquema base de la versión 36 (`FINANCE_SCHEMA`) no se toca: una base nueva pasa por la 40 igual que las existentes.
+- Pruebas:
+  - `version_40_keeps_every_movement_without_its_account`: el gasto queda con todos sus datos, sin columna ni tabla de cuentas, sin entradas de cuentas en el registro de cambios, y con los índices y las referencias de siempre;
+  - `migrates_an_existing_v1_database` ahora comprueba que hay movimientos y no hay cuentas.
+
+### Código que se va
+
+- **Escrituras:** `account()`, `optional_reference` (solo la usaban las cuentas), el tipo `account` (guardar y borrar) y `account_id` en `MovementInput` y en el `INSERT`/`UPDATE`.
+- **Modelo:** `Movement.account_id` y `list_accounts`.
+- **Formularios:**
+  - se van el campo «Cuenta» de los formularios de gasto, ingreso, sueldo y todos los pagos, el formulario y el ítem «Cuenta» de «Cargar», y la cuenta del último sueldo;
+  - `named_form` queda como `card_form`;
+  - la intro del sueldo pasa a «Lo que cobraste en mano.».
+- **Administrar:** la sección «Cuentas».
+- **Movimientos:**
+  - `MovementRow.account`;
+  - `MovementFilter.account_id`, con el filtro y su traducción de id a nombre (`resolved`);
+  - `MovementsView.accounts`;
+  - la búsqueda por nombre de cuenta.
+  - Un `accountId` que todavía mande un cliente viejo se ignora, porque serde no rechaza campos desconocidos.
+- **Exportación:** la columna «Cuenta». Quedan siete columnas, con el importe en la F y el autofiltro hasta la G.
+- **Demo:** las cuentas de ejemplo, y `finance_accounts` en `FINANCE_TABLES`.
+- **Asistente:**
+  - el argumento `account` de las herramientas de carga y pago;
+  - `account` en los `kind` de `save_finance_setup` y `delete_finance_record`;
+  - `accounts` en `get_finance_setup`;
+  - la guía ahora dice que no hay cuentas.
+- **Web:**
+  - el filtro «Cuenta» de Movimientos y la cuenta en el texto de cada movimiento;
+  - `MovementRow.account`, `MovementFilter.accountId` y `FinanceMovements.accounts`.
+- **App:** `MovementRow.account`, la cuenta en el texto del movimiento y `accountId` en el filtro.
+- **Compatibilidad:** una carga que una app vieja tenía en cola con `accountId` se guarda igual, sin cuenta (`there_are_no_accounts_only_income_and_expenses`).
+
+### Validaciones
+
+- `cargo test -p notia-app`: 439 aprobados y 2 fallidos, los de siempre (`meeting::…a_meeting_whose_session_is_gone_finishes_with_its_lines` y `telegram_service::…endpoint_accepts_standard_bot_token_shape`). `notia-backend-core`: 839 aprobados. `clippy`: sin avisos en Finanzas.
+  - Finanzas: 32 pruebas, todas pasan, incluidas la exportación y `there_are_no_accounts_only_income_and_expenses`;
+  - base de datos: 17 pruebas, todas pasan.
+- Web: `vitest run` (772 pruebas), `tsc` y `eslint` limpios.
+- En el navegador, contra el servidor headless con datos nuevos:
+  - el menú «Cargar» no ofrece cuentas;
+  - el gasto pide solo «¿En qué?», «Importe», «Categoría» y «Fecha»;
+  - Administrar no tiene «Cuentas» y Movimientos no filtra por cuenta;
+  - la prueba completa de Finanzas (`run.js`, con exportación a Excel) pasa sin errores de página.
+- App: compila; capturas de Movimientos sin cuenta.
 

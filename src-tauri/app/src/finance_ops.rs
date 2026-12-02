@@ -222,13 +222,6 @@ fn reference(connection: &Connection, values: &Values, key: &str, table: &str, e
     }
 }
 
-fn optional_reference(connection: &Connection, values: &Values, key: &str, table: &str, extra: &str, what: &str) -> OpResult<Option<String>> {
-    if text(values, key).is_none() {
-        return Ok(None);
-    }
-    reference(connection, values, key, table, extra, what).map(Some)
-}
-
 fn category(connection: &Connection, values: &Values, kind: &str, default: Option<(&str, &str)>) -> OpResult<String> {
     let extra = format!("AND kind='{kind}'");
     if text(values, "categoryId").is_none() {
@@ -237,10 +230,6 @@ fn category(connection: &Connection, values: &Values, kind: &str, default: Optio
         }
     }
     reference(connection, values, "categoryId", "finance_categories", &extra, "la categoría")
-}
-
-fn account(connection: &Connection, values: &Values) -> OpResult<Option<String>> {
-    optional_reference(connection, values, "accountId", "finance_accounts", "", "la cuenta")
 }
 
 fn name_of(connection: &Connection, table: &str, id: &str) -> OpResult<String> {
@@ -284,8 +273,6 @@ fn dispatch(connection: &Connection, source: &str, kind: &str, id: Option<&str>,
         ("savings" | "exchange", "delete") => delete_row(connection, "finance_savings_movements", require_id(id, "el movimiento de ahorro")?, "Movimiento de ahorro borrado."),
         ("category", "save") => save_category(connection, id, values),
         ("category", "delete") => delete_category(connection, require_id(id, "la categoría")?),
-        ("account", "save") => save_named(connection, "finance_accounts", id, values, "el nombre de la cuenta", "Cuenta"),
-        ("account", "delete") => delete_row(connection, "finance_accounts", require_id(id, "la cuenta")?, "Cuenta borrada. Sus movimientos quedan, sin cuenta."),
         ("card", "save") => save_named(connection, "finance_cards", id, values, "el nombre de la tarjeta", "Tarjeta"),
         ("card", "delete") => delete_row(connection, "finance_cards", require_id(id, "la tarjeta")?, "Tarjeta borrada, con sus compras. Las cuotas ya pagadas quedan en Movimientos."),
         ("service", "save") => save_service(connection, id, values),
@@ -319,7 +306,6 @@ struct MovementInput {
     kind: &'static str,
     name: String,
     category_id: Option<String>,
-    account_id: Option<String>,
     amount: i128,
     currency: String,
     date: String,
@@ -344,14 +330,13 @@ fn insert_movement(connection: &Connection, source: &str, input: &MovementInput,
     let number = pays.purchase.or(pays.loan).map(|(_, number)| number);
     let (card_id, card_month) = pays.card_taxes.unzip();
     connection.execute(
-        "INSERT INTO finance_movements (id,kind,name,category_id,account_id,amount,currency,date,service_id,service_month,card_purchase_id,loan_id,installment_number,source,created_at,updated_at,card_id,card_month)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?15,?16,?17)",
+        "INSERT INTO finance_movements (id,kind,name,category_id,amount,currency,date,service_id,service_month,card_purchase_id,loan_id,installment_number,source,created_at,updated_at,card_id,card_month)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?14,?15,?16)",
         params![
             id,
             input.kind,
             input.name,
             input.category_id,
-            input.account_id,
             format_cents(input.amount),
             input.currency,
             input.date,
@@ -381,7 +366,6 @@ fn save_movement(connection: &Connection, source: &str, kind: &'static str, id: 
         amount: amount(values, "amount")?,
         currency: currency(values, "currency", "ARS")?,
         category_id: Some(category(connection, values, kind, default)?),
-        account_id: account(connection, values)?,
         date: date(values, "date")?,
     };
     let category = name_of(connection, "finance_categories", input.category_id.as_deref().unwrap_or_default())?;
@@ -400,8 +384,8 @@ fn save_movement(connection: &Connection, source: &str, kind: &'static str, id: 
 
 fn update_movement(connection: &Connection, id: &str, input: &MovementInput) -> OpResult<()> {
     let changed = connection.execute(
-        "UPDATE finance_movements SET name=?2,category_id=?3,account_id=?4,amount=?5,currency=?6,date=?7,updated_at=?8 WHERE id=?1",
-        params![id, input.name, input.category_id, input.account_id, format_cents(input.amount), input.currency, input.date, now()],
+        "UPDATE finance_movements SET name=?2,category_id=?3,amount=?4,currency=?5,date=?6,updated_at=?7 WHERE id=?1",
+        params![id, input.name, input.category_id, format_cents(input.amount), input.currency, input.date, now()],
     )?;
     if changed == 0 {
         return Err(refuse("El movimiento ya no existe."));
@@ -416,7 +400,6 @@ fn save_salary(connection: &Connection, source: &str, id: Option<&str>, values: 
         amount: amount(values, "amount")?,
         currency: currency(values, "currency", "ARS")?,
         category_id: Some(ensure_category(connection, CATEGORY_SALARY, "income")?),
-        account_id: account(connection, values)?,
         date: date(values, "date")?,
     };
     let message = format!("Sueldo guardado: {} del {}", money_text(input.amount, &input.currency), day_label(&input.date));
@@ -453,7 +436,6 @@ fn save_stored_movement(connection: &Connection, source: &str, id: &str, values:
             Some(_) => Some(category(connection, values, "expense", None)?),
             None => stored.category_id.clone(),
         },
-        account_id: account(connection, values)?,
         date: date(values, "date")?,
     };
     update_movement(connection, id, &input)?;
@@ -588,7 +570,6 @@ fn pay_card(connection: &Connection, source: &str, values: &Values) -> OpResult<
         Some(_) => Some(amount(values, "taxes").map_err(|error| rename_error(error, "amount", "taxes"))?),
     };
     let date = date(values, "date")?;
-    let account_id = account(connection, values)?;
     let mut created: Vec<(String, u32)> = Vec::new();
     let mut ids = Vec::new();
     let mut totals: BTreeMap<String, i128> = BTreeMap::new();
@@ -607,7 +588,6 @@ fn pay_card(connection: &Connection, source: &str, values: &Values) -> OpResult<
             kind: "expense",
             name,
             category_id: state.purchase.category_id.clone(),
-            account_id: account_id.clone(),
             amount: cents(&installment.amount),
             currency: state.purchase.currency.clone(),
             date: date.clone(),
@@ -674,7 +654,6 @@ fn pay_card_taxes(connection: &Connection, source: &str, values: &Values) -> OpR
         kind: "expense",
         name: format!("Impuestos de {card}"),
         category_id: Some(ensure_category(connection, CATEGORY_TAXES, "expense")?),
-        account_id: account(connection, values)?,
         amount,
         currency: currency.clone(),
         date: date(values, "date")?,
@@ -708,7 +687,6 @@ fn pay_loan(connection: &Connection, source: &str, values: &Values) -> OpResult<
         kind: "expense",
         name: format!("{} · cuota {number}/{count}", state.loan.name),
         category_id: Some(ensure_category(connection, CATEGORY_LOANS, "expense")?),
-        account_id: account(connection, values)?,
         amount: amount(values, "amount")?,
         currency: state.loan.currency.clone(),
         date: date(values, "date")?,
@@ -740,7 +718,6 @@ fn pay_service(connection: &Connection, source: &str, values: &Values) -> OpResu
         kind: "expense",
         name: service.name.clone(),
         category_id: Some(ensure_category(connection, CATEGORY_SERVICES, "expense")?),
-        account_id: account(connection, values)?,
         amount,
         currency: currency.clone(),
         date: date(values, "date")?,

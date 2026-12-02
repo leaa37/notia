@@ -67,7 +67,7 @@ export function MovementList({ rows, empty, showDate = true }: { rows: MovementR
         {showDate && <span className="finance-movement__date">{formatShortDate(row.date)}</span>}
         <span className="finance-movement__main">
           <span className="finance-movement__name">{row.name}</span>
-          <span className="finance-movement__meta">{[movementMeta(row), row.account].filter(Boolean).join(' · ')}</span>
+          <span className="finance-movement__meta">{movementMeta(row)}</span>
         </span>
         <span className={`finance-movement__amount${row.kind === 'income' ? ' finance-movement__amount--income' : ''}`}>
           {row.kind === 'income' ? '+ ' : ''}{formatExact(row.amount, row.currency)}

@@ -34,17 +34,16 @@ pub struct ExportFile {
     pub rows: usize,
 }
 
-const HEADERS: [&str; 8] = ["Fecha", "Tipo", "Nombre", "Categoría", "Cuenta", "Detalle", "Importe", "Moneda"];
+const HEADERS: [&str; 7] = ["Fecha", "Tipo", "Nombre", "Categoría", "Detalle", "Importe", "Moneda"];
 /// Column of the amount, the only number.
-const AMOUNT_COLUMN: usize = 6;
+const AMOUNT_COLUMN: usize = 5;
 
-fn cells(row: &MovementRow) -> [String; 8] {
+fn cells(row: &MovementRow) -> [String; 7] {
     [
         day_text(&row.date),
         (if row.kind == "income" { "Ingreso" } else { "Gasto" }).to_string(),
         row.name.clone(),
         row.category.clone().unwrap_or_default(),
-        row.account.clone().unwrap_or_default(),
         row.detail.clone().unwrap_or_default(),
         row.amount.clone(),
         row.currency.clone(),
@@ -199,7 +198,6 @@ mod tests {
             name: name.into(),
             category_id: Some("c".into()),
             category: Some("Supermercado".into()),
-            account: Some("Banco".into()),
             amount: amount.into(),
             currency: "ARS".into(),
             date: "2026-11-02".into(),
@@ -214,7 +212,7 @@ mod tests {
         assert!(text.starts_with('\u{feff}'), "with a BOM for the accents");
         let lines = text.trim_start_matches('\u{feff}').split("\r\n").collect::<Vec<_>>();
         assert_eq!(lines[0], HEADERS.join(";"));
-        assert_eq!(lines[1], "02/11/2026;Gasto;\"Coto; sucursal \"\"centro\"\"\";Supermercado;Banco;Cuota 1/3 · Visa;15000,50;ARS");
+        assert_eq!(lines[1], "02/11/2026;Gasto;\"Coto; sucursal \"\"centro\"\"\";Supermercado;Cuota 1/3 · Visa;15000,50;ARS");
     }
 
     #[test]
@@ -226,9 +224,9 @@ mod tests {
         }
         let mut sheet = String::new();
         std::io::Read::read_to_string(&mut archive.by_name("xl/worksheets/sheet1.xml").expect("sheet"), &mut sheet).expect("read");
-        assert!(sheet.contains("<c r=\"G2\" s=\"2\"><v>1200.5</v></c>"), "{sheet}");
+        assert!(sheet.contains("<c r=\"F2\" s=\"2\"><v>1200.5</v></c>"), "{sheet}");
         assert!(sheet.contains("Leche &amp; pan &lt;2&gt;"), "text is escaped");
-        assert!(sheet.contains("<autoFilter ref=\"A1:H2\"/>"));
+        assert!(sheet.contains("<autoFilter ref=\"A1:G2\"/>"));
     }
 
     #[test]

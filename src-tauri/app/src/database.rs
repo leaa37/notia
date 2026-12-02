@@ -12,7 +12,7 @@ use crate::host::{
 
 const NOTIA_DIRECTORY: &str = ".notia";
 const DATABASE_FILE_NAME: &str = "notia.db";
-pub const CURRENT_SCHEMA_VERSION: i64 = 39;
+pub const CURRENT_SCHEMA_VERSION: i64 = 40;
 /// A client's copy that never got its host's database.
 pub(crate) const COPY_WITHOUT_DATABASE: &str =
     "La copia de este equipo no tiene la base de datos de la biblioteca: conectate al host para completarla.";
@@ -316,6 +316,75 @@ fn rework_finance(connection: &Connection) -> Result<(), rusqlite::Error> {
         transaction.execute_batch(FINANCE_SCHEMA)?;
         crate::finance::seed_defaults(&transaction)?;
         transaction.execute("INSERT INTO notia_schema_migrations (version) VALUES (36)", [])?;
+        transaction.commit()
+    })();
+    connection.execute_batch("PRAGMA foreign_keys = ON")?;
+    result
+}
+
+/// Version 40: Finanzas without accounts; every movement is just income or an
+/// expense. SQLite cannot drop a column with a foreign key, so the movements
+/// are copied to a table without `account_id` (with foreign keys off, as
+/// SQLite asks for a rebuild) and the accounts go, with their entries in the
+/// change log. Every other column, index and reference stays as it was.
+fn drop_finance_accounts(connection: &Connection) -> Result<(), rusqlite::Error> {
+    connection.execute_batch("PRAGMA foreign_keys = OFF")?;
+    let result = (|| {
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(
+            "CREATE TABLE finance_movements_v40 (
+                 id TEXT PRIMARY KEY,
+                 kind TEXT NOT NULL CHECK (kind IN ('expense', 'income')),
+                 name TEXT NOT NULL,
+                 category_id TEXT REFERENCES finance_categories(id) ON DELETE SET NULL,
+                 amount TEXT NOT NULL,
+                 currency TEXT NOT NULL CHECK (currency IN ('ARS', 'USD')),
+                 date TEXT NOT NULL,
+                 service_id TEXT REFERENCES finance_services(id) ON DELETE SET NULL,
+                 service_month TEXT,
+                 card_purchase_id TEXT REFERENCES finance_card_purchases(id) ON DELETE SET NULL,
+                 loan_id TEXT REFERENCES finance_loans(id) ON DELETE SET NULL,
+                 installment_number INTEGER,
+                 source TEXT NOT NULL,
+                 created_at TEXT NOT NULL,
+                 updated_at TEXT NOT NULL,
+                 card_id TEXT REFERENCES finance_cards(id) ON DELETE SET NULL,
+                 card_month TEXT
+             );
+             INSERT INTO finance_movements_v40
+                 (id,kind,name,category_id,amount,currency,date,service_id,service_month,card_purchase_id,loan_id,installment_number,source,created_at,updated_at,card_id,card_month)
+                 SELECT id,kind,name,category_id,amount,currency,date,service_id,service_month,card_purchase_id,loan_id,installment_number,source,created_at,updated_at,card_id,card_month
+                 FROM finance_movements;
+             DROP TABLE finance_movements;
+             ALTER TABLE finance_movements_v40 RENAME TO finance_movements;
+             CREATE INDEX idx_finance_movements_date ON finance_movements(date);
+             CREATE UNIQUE INDEX idx_finance_movements_service_month
+                 ON finance_movements(service_id, service_month) WHERE service_id IS NOT NULL;
+             CREATE UNIQUE INDEX idx_finance_movements_card_installment
+                 ON finance_movements(card_purchase_id, installment_number) WHERE card_purchase_id IS NOT NULL;
+             CREATE UNIQUE INDEX idx_finance_movements_loan_installment
+                 ON finance_movements(loan_id, installment_number) WHERE loan_id IS NOT NULL;
+             CREATE UNIQUE INDEX idx_finance_movements_card_taxes
+                 ON finance_movements(card_id, card_month) WHERE card_id IS NOT NULL;
+             DROP TABLE finance_accounts;",
+        )?;
+        let has_change_log: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='notia_row_changes')",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_change_log {
+            transaction.execute("DELETE FROM notia_row_changes WHERE table_name='finance_accounts'", [])?;
+        }
+        // The copy keeps every reference it had: nothing points nowhere.
+        let broken: i64 = transaction.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check('finance_movements')", [], |row| row.get(0))?;
+        if broken > 0 {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
+                Some(format!("version 40: {broken} movements point to rows that do not exist")),
+            ));
+        }
+        transaction.execute("INSERT INTO notia_schema_migrations (version) VALUES (40)", [])?;
         transaction.commit()
     })();
     connection.execute_batch("PRAGMA foreign_keys = ON")?;
@@ -1564,6 +1633,9 @@ fn migrate_to(connection: &Connection, target: i64) -> Result<i64, rusqlite::Err
         )?;
         transaction.commit()?;
     }
+    if current_version < 40 && target >= 40 {
+        drop_finance_accounts(connection)?;
+    }
     // Some development builds recorded schema version 18/19 before the
     // association columns were present. Repair the invariant independently
     // of the version marker so existing libraries can load their dashboard.
@@ -1986,14 +2058,15 @@ mod tests {
             )
             .expect("version");
         assert_eq!(version, CURRENT_SCHEMA_VERSION);
-        let accounts: i64 = connection
+        let tables: (i64, i64) = connection
             .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='finance_accounts'",
+                "SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='finance_movements'),
+                        (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='finance_accounts')",
                 [],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
-            .expect("accounts table");
-        assert_eq!(accounts, 1);
+            .expect("finance tables");
+        assert_eq!(tables, (1, 0), "Finanzas has its movements and, since schema 40, no accounts");
     }
 
     #[test]
@@ -2101,6 +2174,55 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM pragma_table_info('finance_movements') WHERE name='service_id'", [], |row| row.get(0))
             .expect("service link column");
         assert_eq!(column_count, 1, "the new Finanzas replaces the incomplete one");
+    }
+
+    #[test]
+    fn version_40_keeps_every_movement_without_its_account() {
+        let connection = Connection::open_in_memory().expect("in-memory SQLite");
+        assert_eq!(migrate_to(&connection, 39).expect("version 39"), 39);
+        connection
+            .execute_batch(
+                "INSERT INTO finance_accounts (id,name,created_at,updated_at) VALUES ('bank','Banco','1','1');
+                 INSERT INTO finance_categories (id,name,kind,created_at,updated_at) VALUES ('super','Supermercado','expense','1','1');
+                 INSERT INTO finance_services (id,name,created_at,updated_at) VALUES ('luz','Luz','1','1');
+                 INSERT INTO finance_movements (id,kind,name,category_id,account_id,amount,currency,date,source,created_at,updated_at)
+                     VALUES ('coto','expense','Coto','super','bank','90000.00','ARS','2026-11-05','manual','1','2');
+                 INSERT INTO finance_movements (id,kind,name,amount,currency,date,service_id,service_month,source,created_at,updated_at)
+                     VALUES ('pago','expense','Luz','25800.00','ARS','2026-11-06','luz','2026-11','manual','1','1');
+                 CREATE TABLE IF NOT EXISTS notia_row_changes (seq INTEGER PRIMARY KEY AUTOINCREMENT, table_name TEXT NOT NULL, row_key TEXT NOT NULL, changed_ms INTEGER NOT NULL, pending INTEGER NOT NULL DEFAULT 1, UNIQUE (table_name, row_key));
+                 INSERT INTO notia_row_changes(table_name,row_key,changed_ms) VALUES ('finance_accounts','[\"bank\"]',1),('finance_movements','[\"coto\"]',1);",
+            )
+            .expect("version 39 data");
+        assert_eq!(migrate(&connection).expect("migration"), CURRENT_SCHEMA_VERSION);
+        let (name, category, amount, updated): (String, String, String, String) = connection
+            .query_row("SELECT name,category_id,amount,updated_at FROM finance_movements WHERE id='coto'", [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
+            .expect("the expense stays");
+        assert_eq!((name.as_str(), category.as_str(), amount.as_str(), updated.as_str()), ("Coto", "super", "90000.00", "2"));
+        let gone: i64 = connection
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM pragma_table_info('finance_movements') WHERE name='account_id')
+                      + (SELECT COUNT(*) FROM sqlite_master WHERE name='finance_accounts')",
+                [],
+                |row| row.get(0),
+            )
+            .expect("schema");
+        assert_eq!(gone, 0, "no account column and no accounts table");
+        let logged: Vec<String> = connection
+            .prepare("SELECT table_name FROM notia_row_changes ORDER BY table_name")
+            .and_then(|mut statement| statement.query_map([], |row| row.get(0))?.collect())
+            .expect("change log");
+        assert!(!logged.contains(&"finance_accounts".to_string()), "{logged:?}");
+        assert!(logged.contains(&"finance_movements".to_string()), "the movements keep their entries");
+        // The indexes and references are the same as before.
+        assert!(
+            connection
+                .execute("INSERT INTO finance_movements (id,kind,name,amount,currency,date,service_id,service_month,source,created_at,updated_at) VALUES ('otro','expense','Luz','1.00','ARS','2026-11-07','luz','2026-11','manual','1','1')", [])
+                .is_err(),
+            "one payment per service and month"
+        );
+        connection.execute("DELETE FROM finance_categories WHERE id='super'", []).expect("a category goes");
+        let category: Option<String> = connection.query_row("SELECT category_id FROM finance_movements WHERE id='coto'", [], |row| row.get(0)).expect("expense");
+        assert_eq!(category, None, "its movements stay without category");
     }
 
     #[test]

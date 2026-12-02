@@ -215,7 +215,6 @@ pub(crate) fn manage_sections(connection: &Connection) -> rusqlite::Result<Vec<M
         Ok(rows.into_iter().map(|(id, count)| (id, count as usize)).collect())
     };
     let category_uses = uses("SELECT category_id,COUNT(*) FROM finance_movements WHERE category_id IS NOT NULL GROUP BY category_id")?;
-    let account_uses = uses("SELECT account_id,COUNT(*) FROM finance_movements WHERE account_id IS NOT NULL GROUP BY account_id")?;
 
     let cards = model::list_cards(connection)?
         .into_iter()
@@ -321,13 +320,6 @@ pub(crate) fn manage_sections(connection: &Connection) -> rusqlite::Result<Vec<M
             manage_row(&reserve.id, "reserve", reserve.name.clone(), format!("{}{goal}", money_text(balance, &reserve.currency)), false)
         })
         .collect();
-    let accounts = model::list_accounts(connection)?
-        .into_iter()
-        .map(|account| {
-            let count = account_uses.get(&account.id).copied().unwrap_or(0);
-            manage_row(&account.id, "account", account.name, if count == 0 { "Sin movimientos".into() } else { plural(count, "movimiento", "movimientos") }, false)
-        })
-        .collect();
     let section = |key, title, add_kind, add_label, empty, rows| ManageSection { key, title, add_kind, add_label, empty, rows };
     Ok(vec![
         section("cards", "Tarjetas", "card", "Nueva tarjeta", "Sin tarjetas. Creá una para cargarle compras en cuotas.", cards),
@@ -338,7 +330,6 @@ pub(crate) fn manage_sections(connection: &Connection) -> rusqlite::Result<Vec<M
         section("expense-categories", "Categorías de gastos", "category", "Nueva categoría", "Sin categorías.", category_rows("expense")),
         section("income-categories", "Categorías de ingresos", "category", "Nueva categoría", "Sin categorías.", category_rows("income")),
         section("reserves", "Reservas de ahorro", "reserve", "Nueva reserva", "Sin reservas.", reserves),
-        section("accounts", "Cuentas", "account", "Nueva cuenta", "Sin cuentas. Son opcionales: sirven para anotar de dónde sale la plata.", accounts),
     ])
 }
 

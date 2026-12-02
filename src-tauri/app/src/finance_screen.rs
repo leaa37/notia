@@ -78,7 +78,6 @@ pub struct MovementRow {
     pub name: String,
     pub category_id: Option<String>,
     pub category: Option<String>,
-    pub account: Option<String>,
     pub amount: String,
     pub currency: String,
     pub date: String,
@@ -91,7 +90,6 @@ pub struct MovementRow {
 /// What rows need from the rest of Finanzas.
 struct Names {
     categories: HashMap<String, String>,
-    accounts: HashMap<String, String>,
     cards: HashMap<String, String>,
     /// The card of each purchase.
     purchases: HashMap<String, String>,
@@ -102,7 +100,6 @@ fn names(connection: &Connection) -> rusqlite::Result<Names> {
     let to_map = |list: Vec<Named>| list.into_iter().map(|item| (item.id, item.name)).collect::<HashMap<_, _>>();
     Ok(Names {
         categories: model::list_categories(connection)?.into_iter().map(|category| (category.id, category.name)).collect(),
-        accounts: to_map(model::list_accounts(connection)?),
         cards: to_map(model::list_cards(connection)?),
         purchases: model::list_purchases(connection)?.into_iter().map(|purchase| (purchase.id, purchase.card_id)).collect(),
         loans: model::list_loans(connection)?.into_iter().map(|loan| loan.id).collect(),
@@ -133,7 +130,6 @@ fn row(movement: &Movement, names: &Names) -> MovementRow {
         name: movement.name.clone(),
         category_id: movement.category_id.clone(),
         category,
-        account: movement.account_id.as_ref().and_then(|id| names.accounts.get(id)).cloned(),
         amount: movement.amount.clone(),
         currency: movement.currency.clone(),
         date: movement.date.clone(),
@@ -888,8 +884,6 @@ pub struct MovementFilter {
     #[serde(default)]
     pub category_id: String,
     #[serde(default)]
-    pub account_id: String,
-    #[serde(default)]
     pub search: String,
 }
 
@@ -898,18 +892,12 @@ impl MovementFilter {
         let folded = crate::finance_ops::fold(&self.search);
         (self.kind.is_empty() || movement.kind == self.kind)
             && (self.category_id.is_empty() || movement.category_id.as_deref() == Some(self.category_id.as_str()) || (self.category_id == "none" && movement.category_id.is_none()))
-            && (self.account_id.is_empty() || self.account_id_matches(movement))
             && (folded.is_empty()
-                || [Some(&movement.name), movement.category.as_ref(), movement.detail.as_ref(), movement.account.as_ref()]
+                || [Some(&movement.name), movement.category.as_ref(), movement.detail.as_ref()]
                     .into_iter()
                     .flatten()
                     .any(|text| crate::finance_ops::fold(text).contains(&folded))
                 || crate::finance::typed_cents(&serde_json::Value::String(self.search.clone())).is_some_and(|wanted| wanted == cents(&movement.amount)))
-    }
-
-    fn account_id_matches(&self, movement: &MovementRow) -> bool {
-        // Rows carry the account's name; the id is matched by the caller.
-        movement.account.as_deref() == Some(self.account_id.as_str())
     }
 }
 
@@ -938,16 +926,6 @@ pub struct MovementsView {
     pub income: Vec<Money>,
     pub expenses: Vec<Money>,
     pub categories: Vec<FilterOption>,
-    pub accounts: Vec<FilterOption>,
-}
-
-/// The filter with the account's name in place of its id.
-fn resolved(filter: &MovementFilter, names: &Names) -> MovementFilter {
-    let mut filter = filter.clone();
-    if let Some(name) = names.accounts.get(&filter.account_id) {
-        filter.account_id = name.clone();
-    }
-    filter
 }
 
 pub fn finance_movements(app: crate::host::AppHandle, payload: MovementsPayload) -> FinanceCommandResult<MovementsView> {
@@ -957,7 +935,6 @@ pub fn finance_movements(app: crate::host::AppHandle, payload: MovementsPayload)
 
 pub(crate) fn movements_view(connection: &Connection, month: &str, filter: &MovementFilter) -> FinanceCommandResult<MovementsView> {
     let names = names(connection)?;
-    let filter = resolved(filter, &names);
     let rows = month_movements(connection, month)?.iter().map(|movement| row(movement, &names)).filter(|row| filter.keeps(row)).collect::<Vec<_>>();
     let sum = |kind: &str| {
         let mut totals = BTreeMap::new();
@@ -971,7 +948,6 @@ pub(crate) fn movements_view(connection: &Connection, month: &str, filter: &Move
         income: sum("income"),
         expenses: sum("expense"),
         categories: model::list_categories(connection)?.into_iter().map(|category| FilterOption { id: category.id, name: category.name }).collect(),
-        accounts: model::list_accounts(connection)?.into_iter().map(|account| FilterOption { id: account.id, name: account.name }).collect(),
         rows,
     })
 }
@@ -1021,7 +997,6 @@ pub fn finance_search(app: crate::host::AppHandle, payload: SearchPayload) -> Fi
 
 pub(crate) fn search(connection: &Connection, filter: &MovementFilter, page: usize) -> FinanceCommandResult<SearchResult> {
     let names = names(connection)?;
-    let filter = resolved(filter, &names);
     let all = model::movements_between(connection, "0000-01-01", "9999-12-31")?
         .iter()
         .map(|movement| row(movement, &names))

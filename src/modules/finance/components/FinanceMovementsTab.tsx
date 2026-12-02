@@ -8,7 +8,7 @@ import { useFinanceEntry } from './entry/financeEntryContext'
 import { FinanceStatus, MoneyText, MovementList } from './FinanceParts'
 import { FinanceHistory } from './FinanceHistory'
 
-const EMPTY_FILTER: MovementFilter = { kind: '', categoryId: '', accountId: '', search: '' }
+const EMPTY_FILTER: MovementFilter = { kind: '', categoryId: '', search: '' }
 
 /** «Movimientos»: the month (or the whole history) with Rust's filters. */
 export function FinanceMovementsTab({ library, month }: { library: NotiaLibrary; month: string }) {
@@ -37,7 +37,6 @@ export function FinanceMovementsTab({ library, month }: { library: NotiaLibrary;
         <input type="search" value={search} placeholder="Buscar por nombre, categoría o importe" onChange={(event) => setSearch(event.target.value)} />
       </label>
       {data && <Picker label="Categoría" value={filter.categoryId} options={[...data.categories, { id: 'none', name: 'Sin categoría' }]} onChange={(categoryId) => setFilter((current) => ({ ...current, categoryId }))} />}
-      {data && data.accounts.length > 0 && <Picker label="Cuenta" value={filter.accountId} options={data.accounts} onChange={(accountId) => setFilter((current) => ({ ...current, accountId }))} />}
       <div className="finance-toolbar__end">
         <button type="button" className="finance-button finance-button--ghost finance-button--small" aria-pressed={history} onClick={() => setHistory((value) => !value)}><History size={14} aria-hidden="true" />{history ? 'Solo este mes' : 'Todo el historial'}</button>
         <button type="button" className="finance-button finance-button--ghost finance-button--small" onClick={() => entry?.openExport(month)}><Download size={14} aria-hidden="true" />Exportar</button>
@@ -51,7 +50,7 @@ export function FinanceMovementsTab({ library, month }: { library: NotiaLibrary;
         <span className="finance-muted">{data.rows.length} {data.rows.length === 1 ? 'movimiento' : 'movimientos'}</span>
       </div>
       <section className="finance-card finance-card--list">
-        <MovementList rows={data.rows} empty={filter.kind || filter.categoryId || filter.accountId || filter.search ? 'Nada coincide con el filtro.' : 'Sin movimientos este mes.'} />
+        <MovementList rows={data.rows} empty={filter.kind || filter.categoryId || filter.search ? 'Nada coincide con el filtro.' : 'Sin movimientos este mes.'} />
       </section>
     </>}
   </div>

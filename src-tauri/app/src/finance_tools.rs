@@ -103,7 +103,7 @@ fn copy(values: &mut Values, arguments: &Value, pairs: &[(&str, &str)]) {
 fn request(connection: &Connection, name: &str, arguments: &Value) -> ToolResult<(String, Option<String>, String, Values)> {
     let mut values = Map::new();
     let id = text(arguments, "id");
-    let common = [("amount", "amount"), ("currency", "currency"), ("date", "date"), ("account", "accountId")];
+    let common = [("amount", "amount"), ("currency", "currency"), ("date", "date")];
     let (kind, action) = match name {
         "save_finance_expense" => {
             copy(&mut values, arguments, &[("name", "name"), ("category", "categoryId")]);
@@ -128,22 +128,22 @@ fn request(connection: &Connection, name: &str, arguments: &Value) -> ToolResult
             ("card-purchase".to_string(), "save")
         }
         "pay_finance_card" => {
-            copy(&mut values, arguments, &[("card", "cardId"), ("month", "month"), ("date", "date"), ("account", "accountId"), ("taxes", "taxes")]);
+            copy(&mut values, arguments, &[("card", "cardId"), ("month", "month"), ("date", "date"), ("taxes", "taxes")]);
             if let Some(chosen) = arguments.get("installments").and_then(Value::as_array) {
                 values.insert("installments".into(), Value::Array(installment_refs(connection, chosen)?));
             }
             ("card-payment".to_string(), "save")
         }
         "pay_finance_card_taxes" => {
-            copy(&mut values, arguments, &[("card", "cardId"), ("month", "month"), ("amount", "amount"), ("currency", "currency"), ("date", "date"), ("account", "accountId")]);
+            copy(&mut values, arguments, &[("card", "cardId"), ("month", "month"), ("amount", "amount"), ("currency", "currency"), ("date", "date")]);
             ("card-taxes".to_string(), "save")
         }
         "pay_finance_loan_installment" => {
-            copy(&mut values, arguments, &[("loan", "loanId"), ("number", "number"), ("amount", "amount"), ("date", "date"), ("account", "accountId")]);
+            copy(&mut values, arguments, &[("loan", "loanId"), ("number", "number"), ("amount", "amount"), ("date", "date")]);
             ("loan-payment".to_string(), "save")
         }
         "pay_finance_service" => {
-            copy(&mut values, arguments, &[("service", "serviceId"), ("month", "month"), ("amount", "amount"), ("date", "date"), ("account", "accountId")]);
+            copy(&mut values, arguments, &[("service", "serviceId"), ("month", "month"), ("amount", "amount"), ("date", "date")]);
             ("service-payment".to_string(), "save")
         }
         "save_finance_savings_movement" => {
@@ -155,9 +155,9 @@ fn request(connection: &Connection, name: &str, arguments: &Value) -> ToolResult
             ("exchange".to_string(), "save")
         }
         "save_finance_setup" => {
-            let kind = text(arguments, "kind").ok_or_else(|| ToolFailure::Invalid("Falta kind: card, service, loan, budget, category, reserve o account.".into()))?;
-            if !["card", "service", "loan", "budget", "category", "reserve", "account"].contains(&kind.as_str()) {
-                return Err(ToolFailure::Invalid("kind tiene que ser card, service, loan, budget, category, reserve o account.".into()));
+            let kind = text(arguments, "kind").ok_or_else(|| ToolFailure::Invalid("Falta kind: card, service, loan, budget, category o reserve.".into()))?;
+            if !["card", "service", "loan", "budget", "category", "reserve"].contains(&kind.as_str()) {
+                return Err(ToolFailure::Invalid("kind tiene que ser card, service, loan, budget, category o reserve.".into()));
             }
             copy(
                 &mut values,
@@ -180,8 +180,8 @@ fn request(connection: &Connection, name: &str, arguments: &Value) -> ToolResult
         "delete_finance_record" => {
             let kind = text(arguments, "kind").ok_or_else(|| ToolFailure::Invalid("Falta kind.".into()))?;
             let kind = match kind.as_str() {
-                "movement" | "card-purchase" | "savings" | "card" | "service" | "loan" | "budget" | "category" | "reserve" | "account" => kind,
-                _ => return Err(ToolFailure::Invalid("kind tiene que ser movement, card-purchase, savings, card, service, loan, budget, category, reserve o account.".into())),
+                "movement" | "card-purchase" | "savings" | "card" | "service" | "loan" | "budget" | "category" | "reserve" => kind,
+                _ => return Err(ToolFailure::Invalid("kind tiene que ser movement, card-purchase, savings, card, service, loan, budget, category o reserve.".into())),
             };
             if id.is_none() {
                 return Err(ToolFailure::Invalid("Falta el id de lo que se borra: leelo antes con las herramientas de lectura.".into()));
@@ -418,7 +418,6 @@ fn setup(connection: &Connection) -> ToolResult<Value> {
     Ok(json!({
         "expenseCategories": names("expense"),
         "incomeCategories": names("income"),
-        "accounts": model::list_accounts(connection)?.into_iter().map(|account| account.name).collect::<Vec<_>>(),
         "cards": cards,
         "services": services,
         "loans": loans,

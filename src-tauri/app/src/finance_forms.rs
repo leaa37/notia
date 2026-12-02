@@ -228,7 +228,6 @@ pub(crate) fn menu() -> Vec<MenuGroup> {
                 item("budget", "Presupuesto", "Un tope por categoría"),
                 item("category", "Categoría", "De gastos o de ingresos"),
                 item("reserve", "Reserva de ahorro", "Con un objetivo, si querés"),
-                item("account", "Cuenta", "Para anotar de dónde sale la plata"),
             ],
         },
     ]
@@ -241,7 +240,6 @@ pub(crate) fn menu() -> Vec<MenuGroup> {
 /// Everything a form may offer to choose from.
 pub(crate) struct Catalog {
     pub categories: Vec<Category>,
-    pub accounts: Vec<Named>,
     pub cards: Vec<Named>,
     pub services: Vec<Service>,
     pub loans: Vec<LoanState>,
@@ -259,7 +257,6 @@ pub(crate) fn catalog(connection: &Connection) -> rusqlite::Result<Catalog> {
     let recent_names = statement.query_map([], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
     Ok(Catalog {
         categories: model::list_categories(connection)?,
-        accounts: model::list_accounts(connection)?,
         cards: model::list_cards(connection)?,
         services: model::list_services(connection)?,
         loans: model::loan_states(connection)?,
@@ -285,16 +282,6 @@ impl Catalog {
             .map(|reserve| choice(&reserve.id, format!("{} ({})", reserve.name, if reserve.currency == "USD" { "US$" } else { "$" })))
             .collect()
     }
-}
-
-/// The optional account of a movement, only when there are accounts.
-fn account_field(catalog: &Catalog) -> Option<Field> {
-    if catalog.accounts.is_empty() {
-        return None;
-    }
-    let mut options = vec![choice("", "Sin cuenta")];
-    options.extend(Catalog::named(&catalog.accounts));
-    Some(Field::select("accountId", "Cuenta", options))
 }
 
 fn date_field() -> Field {
@@ -339,7 +326,7 @@ pub(crate) fn build(connection: &Connection, catalog: &Catalog, kind: &str, id: 
     let form = match kind {
         "expense" => Some(expense_form(catalog, editing)),
         "income" => Some(income_form(catalog, editing)),
-        "salary" => Some(salary_form(connection, catalog, editing)?),
+        "salary" => Some(salary_form(connection, editing)?),
         "payment" => Some(payment_form(connection, catalog, &values)?),
         "card-purchase" => Some(purchase_form(catalog, &values, editing)),
         "card-payment" => Some(card_payment_form(connection, catalog, &values)?),
@@ -349,8 +336,7 @@ pub(crate) fn build(connection: &Connection, catalog: &Catalog, kind: &str, id: 
         "savings" => Some(savings_form(catalog, &values)),
         "exchange" => Some(exchange_form(catalog, &values)),
         "category" => Some(category_form(editing, budget_of_category(connection, id)?)),
-        "account" => Some(named_form("account", "Cuenta", "Banco, efectivo, billetera…", editing)),
-        "card" => Some(named_form("card", "Tarjeta", "Visa, Mastercard…", editing)),
+        "card" => Some(card_form(editing)),
         "service" => Some(service_form(editing)),
         "loan" => Some(loan_form(&values, editing)),
         "budget" => Some(budget_form(catalog, editing)),
@@ -429,7 +415,6 @@ fn stored_values(connection: &Connection, catalog: &Catalog, kind: &str, id: &st
                 "amount": movement.amount,
                 "currency": movement.currency,
                 "categoryId": movement.category_id.unwrap_or_default(),
-                "accountId": movement.account_id.unwrap_or_default(),
                 "date": movement.date,
                 "_movement": movement.id,
             }));
@@ -472,7 +457,6 @@ fn stored_values(connection: &Connection, catalog: &Catalog, kind: &str, id: &st
         "category" => catalog.categories.iter().find(|category| category.id == id).map(|category| {
             ("category".into(), object(json!({ "name": category.name, "kind": category.kind })))
         }),
-        "account" => catalog.accounts.iter().find(|account| account.id == id).map(|account| ("account".into(), object(json!({ "name": account.name })))),
         "card" => catalog.cards.iter().find(|card| card.id == id).map(|card| ("card".into(), object(json!({ "name": card.name })))),
         "service" => catalog.services.iter().find(|service| service.id == id).map(|service| ("service".into(), object(json!({ "name": service.name })))),
         "loan" => catalog.loans.iter().find(|state| state.loan.id == id).map(|state| {
@@ -512,62 +496,43 @@ fn with_intro(mut form: EntryForm, intro: impl Into<String>) -> EntryForm {
     form
 }
 
-fn push_account(fields: &mut Vec<Field>, catalog: &Catalog) {
-    if let Some(field) = account_field(catalog) {
-        fields.push(field);
-    }
-}
-
 fn expense_form(catalog: &Catalog, editing: bool) -> EntryForm {
-    let mut fields = vec![
+    let fields = vec![
         Field::text("name", "¿En qué?").required().placeholder("Nafta, almuerzo, farmacia…").suggestions(catalog.recent_names.clone()),
         Field::money("amount", "Importe", "ARS").required(),
         Field::select("categoryId", "Categoría", catalog.categories("expense")).required(),
         date_field(),
     ];
-    push_account(&mut fields, catalog);
     let mut form = form("expense", if editing { "Gasto" } else { "Nuevo gasto" }, "Guardar", fields);
     form.delete = delete("Borrar gasto", "¿Borrar este gasto?");
     form
 }
 
 fn income_form(catalog: &Catalog, editing: bool) -> EntryForm {
-    let mut fields = vec![
+    let fields = vec![
         Field::text("name", "¿De qué?").required().placeholder("Venta, regalo, changa…"),
         Field::money("amount", "Importe", "ARS").required(),
         Field::select("categoryId", "Categoría", catalog.categories("income")).default(CATEGORY_OTHER_INCOME.0),
         date_field(),
     ];
-    push_account(&mut fields, catalog);
     let mut form = form("income", if editing { "Ingreso" } else { "Nuevo ingreso" }, "Guardar", fields);
     form.delete = delete("Borrar ingreso", "¿Borrar este ingreso?");
     form
 }
 
-fn salary_form(connection: &Connection, catalog: &Catalog, editing: bool) -> rusqlite::Result<EntryForm> {
-    let last: Option<(String, String, Option<String>)> = connection
+fn salary_form(connection: &Connection, editing: bool) -> rusqlite::Result<EntryForm> {
+    let last: Option<(String, String)> = connection
         .query_row(
-            "SELECT amount,currency,account_id FROM finance_movements WHERE kind='income' AND category_id=?1 ORDER BY date DESC, created_at DESC LIMIT 1",
+            "SELECT amount,currency FROM finance_movements WHERE kind='income' AND category_id=?1 ORDER BY date DESC, created_at DESC LIMIT 1",
             [CATEGORY_SALARY.0],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .ok();
     let mut amount = Field::money("amount", "Lo que cobraste", "ARS").required();
-    let mut fields = Vec::new();
-    if let (Some((last_amount, currency, account)), false) = (&last, editing) {
+    if let (Some((last_amount, currency)), false) = (&last, editing) {
         amount = amount.default(last_amount.clone()).currency_value(currency).help(format!("El último fue de {}.", money_text(cents(last_amount), currency)));
-        if let Some(account) = account {
-            fields.push(("accountId", account.clone()));
-        }
     }
-    let mut list = vec![amount, date_field()];
-    push_account(&mut list, catalog);
-    for (key, value) in fields {
-        if let Some(field) = list.iter_mut().find(|field| field.key == key) {
-            field.value = Value::String(value);
-        }
-    }
-    let mut form = with_intro(form("salary", "Sueldo", "Guardar", list), "En mano, lo que entró a la cuenta.");
+    let mut form = with_intro(form("salary", "Sueldo", "Guardar", vec![amount, date_field()]), "Lo que cobraste en mano.");
     form.delete = delete("Borrar sueldo", "¿Borrar este sueldo?");
     Ok(form)
 }
@@ -601,7 +566,6 @@ fn payment_form(connection: &Connection, catalog: &Catalog, values: &Values) -> 
         fields.push(Field::select("categoryId", "Categoría", catalog.categories("expense")));
     }
     fields.push(date_field());
-    push_account(&mut fields, catalog);
     let mut form = form("payment", "Pago", "Guardar", fields);
     form.delete = delete("Deshacer el pago", "¿Deshacer este pago? Vuelve a quedar pendiente.");
     Ok(form)
@@ -670,7 +634,6 @@ fn card_payment_form(connection: &Connection, catalog: &Catalog, values: &Values
         fields.push(Field::money("taxes", "Impuestos adicionales", &card_taxes.currency).help(taxes_help(connection, &card_id, "Si todavía no los sabés, los pagás después desde Pagos.")?));
     }
     fields.push(date_field());
-    push_account(&mut fields, catalog);
     let form = form("card-payment", "Pagar la tarjeta", "Pagar", fields);
     if catalog.cards.is_empty() {
         return Ok(with_intro(form, "Todavía no tenés tarjetas. Creá una desde Cargar → Tarjeta."));
@@ -691,13 +654,12 @@ fn card_taxes_form(connection: &Connection, catalog: &Catalog, values: &Values) 
     let card_id = text(values, "cardId").or_else(|| catalog.cards.first().map(|card| card.id.clone())).unwrap_or_default();
     let month = text(values, "month").filter(|month| crate::finance::valid_month(month)).unwrap_or_else(current_month);
     let currency = model::last_card_taxes(connection, &card_id)?.map(|(_, currency)| currency).unwrap_or_else(|| "ARS".into());
-    let mut fields = vec![
+    let fields = vec![
         Field::select("cardId", "Tarjeta", Catalog::named(&catalog.cards)).required().default(card_id.clone()).reload(),
         Field::month("month", "Resumen de").default(month),
         Field::money("amount", "Lo que pagaste de impuestos", &currency).required().help(taxes_help(connection, &card_id, "")?),
         date_field(),
     ];
-    push_account(&mut fields, catalog);
     let form = form("card-taxes", "Impuestos de la tarjeta", "Pagar", fields);
     if catalog.cards.is_empty() {
         return Ok(with_intro(form, "Todavía no tenés tarjetas. Creá una desde Cargar → Tarjeta."));
@@ -730,7 +692,6 @@ fn loan_payment_form(catalog: &Catalog, values: &Values) -> EntryForm {
         fields.push(amount);
     }
     fields.push(date_field());
-    push_account(&mut fields, catalog);
     let form = form("loan-payment", "Pagar una cuota", "Pagar", fields);
     if open.is_empty() {
         return with_intro(form, "No tenés préstamos con cuotas por pagar. Creá uno desde Cargar → Préstamo.");
@@ -756,7 +717,6 @@ fn service_payment_form(connection: &Connection, catalog: &Catalog, values: &Val
     }
     fields.push(amount);
     fields.push(date_field());
-    push_account(&mut fields, catalog);
     let form = form("service-payment", "Pagar un servicio", "Pagar", fields);
     if catalog.services.is_empty() {
         return Ok(with_intro(form, "Todavía no tenés servicios. Creá uno desde Cargar → Servicio."));
@@ -818,14 +778,11 @@ fn category_form(editing: bool, budgeted: bool) -> EntryForm {
     form
 }
 
-fn named_form(kind: &str, title: &str, placeholder: &str, editing: bool) -> EntryForm {
-    let mut form = form(kind, &if editing { title.to_string() } else { format!("Nueva {}", title.to_lowercase()) }, "Guardar", vec![
-        Field::text("name", "Nombre").required().placeholder(placeholder),
+fn card_form(editing: bool) -> EntryForm {
+    let mut form = form("card", if editing { "Tarjeta" } else { "Nueva tarjeta" }, "Guardar", vec![
+        Field::text("name", "Nombre").required().placeholder("Visa, Mastercard…"),
     ]);
-    form.delete = match kind {
-        "card" => delete("Borrar tarjeta", "¿Borrar la tarjeta y sus compras? Las cuotas que faltan desaparecen; las ya pagadas quedan en Movimientos."),
-        _ => delete("Borrar cuenta", "¿Borrar la cuenta? Sus movimientos quedan, sin cuenta."),
-    };
+    form.delete = delete("Borrar tarjeta", "¿Borrar la tarjeta y sus compras? Las cuotas que faltan desaparecen; las ya pagadas quedan en Movimientos.");
     form
 }
 

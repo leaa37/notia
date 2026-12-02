@@ -26,7 +26,7 @@ export const overview: FinanceOverview = {
   history: ['06', '07', '08', '09', '10', '11'].map((month) => ({ month: `2026-${month}`, label: `${month}`, income: '1500000.00', expenses: '400000.00', saved: '0.00' })),
   debts: { cards: [{ id: 'c1', name: 'Visa', remaining: [pesos('540000.00')], installmentsLeft: 9, lastMonth: 'agosto 2027' }], cardTotal: [pesos('540000.00')], upcoming: [], loans: [] },
   savings: [{ currency: 'ARS', balance: '300000.00', savedThisMonth: '100000.00' }],
-  topExpenses: [{ id: 'm1', kind: 'expense', name: 'Coto', categoryId: 'category-supermarket', category: 'Supermercado', account: null, amount: '90000.00', currency: 'ARS', date: '2026-11-05', detail: null, tag: null }],
+  topExpenses: [{ id: 'm1', kind: 'expense', name: 'Coto', categoryId: 'category-supermarket', category: 'Supermercado', amount: '90000.00', currency: 'ARS', date: '2026-11-05', detail: null, tag: null }],
   recent: [],
   empty: false,
 }
@@ -60,7 +60,6 @@ export const movements: FinanceMovements = {
   income: [],
   expenses: [pesos('90000.00')],
   categories: [{ id: 'category-supermarket', name: 'Supermercado' }],
-  accounts: [],
 }
 
 export const savings: FinanceSavings = {

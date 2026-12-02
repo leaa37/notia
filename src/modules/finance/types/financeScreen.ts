@@ -20,7 +20,6 @@ export interface MovementRow {
   name: string
   categoryId: string | null
   category: string | null
-  account: string | null
   amount: string
   currency: string
   date: string
@@ -252,7 +251,6 @@ export interface FinancePayments extends MonthNav {
 export interface MovementFilter {
   kind: '' | 'expense' | 'income'
   categoryId: string
-  accountId: string
   search: string
 }
 
@@ -266,7 +264,6 @@ export interface FinanceMovements extends MonthNav {
   income: Money[]
   expenses: Money[]
   categories: FilterOption[]
-  accounts: FilterOption[]
 }
 
 export interface SearchMonth {

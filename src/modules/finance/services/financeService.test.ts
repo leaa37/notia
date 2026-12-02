@@ -12,7 +12,7 @@ describe('financeService', () => {
     vi.mocked(callBackend).mockResolvedValue({})
     const library: NotiaLibrary = { id: 'library-1', name: 'Personal', path: 'C:/personal', androidTreeUri: 'content://personal' }
     const context = { libraryPath: library.path, androidDirectoryUri: library.androidTreeUri, actorLibraryUserId: 'user-owner', source: 'app' }
-    const filter = { kind: 'expense' as const, categoryId: '', accountId: '', search: 'nafta' }
+    const filter = { kind: 'expense' as const, categoryId: '', search: 'nafta' }
 
     await getFinanceOverview(library, '2026-11')
     await getFinancePayments(library, '2026-11')

@@ -69,7 +69,7 @@ Las respuestas en vivo, Notas IA, **Pasar por IA** y las preguntas envían la tr
 El acceso **Finanzas**, ubicado debajo de **Transcribir meeting** en el panel izquierdo, abre el módulo de finanzas personales: cuánto entra, en qué se va, qué falta pagar y cuánto ahorrás, mes a mes. Todo se carga a mano o pidiéndoselo al asistente en el chat o por Telegram: **Cargar** abre la lista de cargas y **Con el asistente** abre el chat. Los importes usan centavos exactos y ARS/USD se muestran siempre por separado.
 
 **Qué se carga, y nada más que eso:**
-- **Gasto**: nombre, importe y categoría. La fecha es hoy y la moneda pesos, salvo que las cambies; la cuenta es opcional.
+- **Gasto**: nombre, importe y categoría. La fecha es hoy y la moneda pesos, salvo que las cambies. No hay cuentas: todo es ingreso o gasto general.
 - **Ingreso** y **Sueldo**: el sueldo es solo lo que cobraste en mano (arranca con el último). Cuenta en el mes en que lo cobrás.
 - **Compra con tarjeta**: la tarjeta, qué compraste, el total con intereses y en cuántas cuotas (1 si fue en un pago). La primera cuota es la del mes que viene, salvo que la cambies.
 - **Impuestos de la tarjeta**: los sellos y otros cargos que el resumen suma a las cuotas. Cada mes en que la tarjeta tiene cuotas, su resumen trae una fila **Impuestos adicionales**: sin pagar no tiene importe (cambia cada mes); al pagarla cargás lo que costaron y queda como gasto de «Impuestos». Se paga desde esa fila, desde **Cargar → Pagar los impuestos de la tarjeta** o junto con las cuotas en **Pagar la tarjeta** (un campo opcional). Un mes sin cuotas no tiene impuestos y no muestra nada.
@@ -77,7 +77,7 @@ El acceso **Finanzas**, ubicado debajo de **Transcribir meeting** en el panel iz
 - **Préstamo**: nombre, monto y cantidad de cuotas. Cada cuota se paga con lo que pagaste, porque cambia de un mes a otro (el formulario te recuerda cuánto fue la anterior, pero no la precarga).
 - **Presupuesto** de una de tus categorías de gastos: el tope por mes y dos umbrales, **amarillo** al llegar a un % del tope (80 % si no elegís otro) y **rojo** al pasar otro % (100 %). Cuando cargás un gasto (o pagás una cuota) que deja un presupuesto en amarillo o en rojo, te avisa **en ese momento**, en el aviso de abajo; el Resumen lo muestra mientras siga así. Una categoría con presupuesto no se puede borrar: primero borrás el presupuesto.
 - **Reservas** de ahorro (con un objetivo, si querés), **guardar o sacar** ahorro y **comprar o vender dólares**.
-- **Tarjetas**, **categorías** y **cuentas** (opcionales: sirven para anotar de dónde sale la plata).
+- **Tarjetas** y **categorías**.
 
 No hay tickets, productos, comercios, recibos con conceptos ni resúmenes de tarjeta para cargar: el resumen de cada tarjeta se arma solo con las cuotas que vencen cada mes.
 
@@ -99,11 +99,11 @@ La pantalla tiene cinco pestañas; en Resumen, Pagos y Movimientos las flechas j
   - los **servicios**, con **Pagar**, que pide lo que costó ese mes (te recuerda lo de la vez anterior). Pagado, muestra ese importe;
   - cada **tarjeta** con las cuotas que vencen en el mes y las atrasadas, y sus **Impuestos adicionales** con **Pagar** (con lo que costaron). **Pagar** paga una cuota con un toque y **Pagar las N cuotas** paga todas. Abajo están sus compras en curso, con cuánto resta y hasta cuándo;
   - cada **préstamo** con la cuota del mes y **Pagar cuota**, que pide lo que pagaste.
-- **Movimientos**: los del mes, con filtros por tipo, categoría y cuenta y búsqueda por nombre, categoría o importe. Tocar uno lo abre para editarlo o borrarlo; en un pago, **Deshacer el pago** lo deja pendiente otra vez.
+- **Movimientos**: los del mes, con filtros por tipo y categoría y búsqueda por nombre, categoría o importe. Tocar uno lo abre para editarlo o borrarlo; en un pago, **Deshacer el pago** lo deja pendiente otra vez.
   - **Todo el historial** busca en todos los meses a la vez.
   - **Exportar** baja los movimientos del mes, del año o de todo el historial a Excel (`.xlsx`, con los importes como números) o a CSV (separado por `;` y con coma decimal, como lo abre Excel en Argentina).
 - **Ahorro**: lo ahorrado en pesos y en dólares (con su valor en pesos al dólar blue), lo de este mes, cada reserva con su objetivo, el dólar oficial, blue y tarjeta, y los movimientos de ahorro. No muestra el sueldo.
-- **Administrar**: tarjetas, compras con tarjeta, servicios, préstamos, presupuestos, categorías de gastos e ingresos, reservas y cuentas. Tocá uno para editarlo o **borrarlo**: nada se «desactiva». Lo ya pagado queda en Movimientos aunque borres la tarjeta, el servicio o el préstamo; una categoría borrada deja sus movimientos «Sin categoría». Una categoría con presupuesto no muestra **Borrar** hasta que borres el presupuesto.
+- **Administrar**: tarjetas, compras con tarjeta, servicios, préstamos, presupuestos, categorías de gastos e ingresos y reservas. Tocá uno para editarlo o **borrarlo**: nada se «desactiva». Lo ya pagado queda en Movimientos aunque borres la tarjeta, el servicio o el préstamo; una categoría borrada deja sus movimientos «Sin categoría». Una categoría con presupuesto no muestra **Borrar** hasta que borres el presupuesto.
 
 En un espacio angosto (un teléfono, una tableta o con el Explorador abierto) la pantalla se acomoda en una columna, las pestañas se desplazan de costado y los botones de pagar ocupan todo el ancho. La pestaña **Dev** permite inspeccionar las tablas.
 

@@ -88,7 +88,6 @@ pub struct Movement {
     pub kind: String,
     pub name: String,
     pub category_id: Option<String>,
-    pub account_id: Option<String>,
     pub amount: String,
     pub currency: String,
     pub date: String,
@@ -156,9 +155,6 @@ fn list_named(connection: &Connection, table: &str) -> ReadResult<Vec<Named>> {
     rows(connection, &format!("SELECT id,name FROM {table} ORDER BY name COLLATE NOCASE"), [], |row| Ok(Named { id: row.get(0)?, name: row.get(1)? }))
 }
 
-pub(crate) fn list_accounts(connection: &Connection) -> ReadResult<Vec<Named>> {
-    list_named(connection, "finance_accounts")
-}
 
 pub(crate) fn list_cards(connection: &Connection) -> ReadResult<Vec<Named>> {
     list_named(connection, "finance_cards")
@@ -215,7 +211,7 @@ pub(crate) fn list_purchases(connection: &Connection) -> ReadResult<Vec<CardPurc
 }
 
 const MOVEMENT_COLUMNS: &str =
-    "id,kind,name,category_id,account_id,amount,currency,date,service_id,service_month,card_purchase_id,loan_id,installment_number,source,created_at,card_id,card_month";
+    "id,kind,name,category_id,amount,currency,date,service_id,service_month,card_purchase_id,loan_id,installment_number,source,created_at,card_id,card_month";
 
 fn movement_from(row: &Row<'_>) -> rusqlite::Result<Movement> {
     Ok(Movement {
@@ -223,19 +219,18 @@ fn movement_from(row: &Row<'_>) -> rusqlite::Result<Movement> {
         kind: row.get(1)?,
         name: row.get(2)?,
         category_id: row.get(3)?,
-        account_id: row.get(4)?,
-        amount: row.get(5)?,
-        currency: row.get(6)?,
-        date: row.get(7)?,
-        service_id: row.get(8)?,
-        service_month: row.get(9)?,
-        card_purchase_id: row.get(10)?,
-        loan_id: row.get(11)?,
-        installment_number: row.get(12)?,
-        source: row.get(13)?,
-        created_at: row.get(14)?,
-        card_id: row.get(15)?,
-        card_month: row.get(16)?,
+        amount: row.get(4)?,
+        currency: row.get(5)?,
+        date: row.get(6)?,
+        service_id: row.get(7)?,
+        service_month: row.get(8)?,
+        card_purchase_id: row.get(9)?,
+        loan_id: row.get(10)?,
+        installment_number: row.get(11)?,
+        source: row.get(12)?,
+        created_at: row.get(13)?,
+        card_id: row.get(14)?,
+        card_month: row.get(15)?,
     })
 }
 

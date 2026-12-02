@@ -498,7 +498,6 @@ pub(crate) const FINANCE_TABLES: &[&str] = &[
     "finance_cards",
     "finance_loans",
     "finance_services",
-    "finance_accounts",
     "finance_categories",
 ];
 const DEV_PAGE_SIZE: u32 = 50;
@@ -625,8 +624,8 @@ pub fn finance_clear_all_data(app: crate::host::AppHandle, context: FinanceConte
     write(&app, &context, |connection| Ok(clear_finance_data(connection)?))
 }
 
-/// A month of example data, to try the screen: accounts, a card with
-/// purchases in installments, services, a loan, a budget and savings.
+/// A month of example data, to try the screen: a card with purchases in
+/// installments, services, a loan, a budget and savings.
 pub(crate) fn seed_demo_data(connection: &Connection) -> rusqlite::Result<()> {
     seed_defaults(connection)?;
     let month = current_month();
@@ -635,10 +634,7 @@ pub(crate) fn seed_demo_data(connection: &Connection) -> rusqlite::Result<()> {
     let stamp = now();
     let date = |month: &str, day: u32| format!("{month}-{day:02}");
     connection.execute_batch(&format!(
-        "INSERT OR IGNORE INTO finance_accounts (id,name,created_at,updated_at) VALUES
-            ('dev-account-bank','Banco demo','{stamp}','{stamp}'),
-            ('dev-account-cash','Efectivo demo','{stamp}','{stamp}');
-         INSERT OR IGNORE INTO finance_cards (id,name,created_at,updated_at) VALUES
+        "INSERT OR IGNORE INTO finance_cards (id,name,created_at,updated_at) VALUES
             ('dev-card-visa','Visa demo','{stamp}','{stamp}');
          INSERT OR IGNORE INTO finance_services (id,name,created_at,updated_at) VALUES
             ('dev-service-internet','Internet demo','{stamp}','{stamp}'),
@@ -651,15 +647,15 @@ pub(crate) fn seed_demo_data(connection: &Connection) -> rusqlite::Result<()> {
             ('dev-purchase-app','dev-card-visa','Suscripción demo','category-leisure','USD','12.00',1,'{next}','{stamp}','{stamp}');
          INSERT OR IGNORE INTO finance_budgets (id,category_id,currency,amount,created_at,updated_at) VALUES
             ('dev-budget-market','category-supermarket','ARS','300000.00','{stamp}','{stamp}');
-         INSERT OR IGNORE INTO finance_movements (id,kind,name,category_id,account_id,amount,currency,date,service_id,service_month,card_purchase_id,loan_id,installment_number,source,created_at,updated_at) VALUES
-            ('dev-move-salary','income','Sueldo','category-salary','dev-account-bank','1500000.00','ARS','{d1}',NULL,NULL,NULL,NULL,NULL,'app','{stamp}','{stamp}'),
-            ('dev-move-salary-prev','income','Sueldo','category-salary','dev-account-bank','1450000.00','ARS','{p1}',NULL,NULL,NULL,NULL,NULL,'app','{stamp}','{stamp}'),
-            ('dev-move-market','expense','Supermercado demo','category-supermarket','dev-account-bank','185000.00','ARS','{d5}',NULL,NULL,NULL,NULL,NULL,'app','{stamp}','{stamp}'),
-            ('dev-move-market-prev','expense','Supermercado demo','category-supermarket','dev-account-bank','210000.00','ARS','{p5}',NULL,NULL,NULL,NULL,NULL,'app','{stamp}','{stamp}'),
-            ('dev-move-fuel','expense','Nafta demo','category-transport','dev-account-cash','45000.00','ARS','{d3}',NULL,NULL,NULL,NULL,NULL,'app','{stamp}','{stamp}'),
-            ('dev-move-internet','expense','Internet demo','category-services','dev-account-bank','25500.00','ARS','{d1}','dev-service-internet','{month}',NULL,NULL,NULL,'app','{stamp}','{stamp}'),
-            ('dev-move-fridge-1','expense','Heladera demo · cuota 1/12','category-home','dev-account-bank','60000.00','ARS','{p1}',NULL,NULL,'dev-purchase-fridge',NULL,1,'app','{stamp}','{stamp}'),
-            ('dev-move-loan-1','expense','Préstamo demo · cuota 1/12','category-loans','dev-account-bank','62000.00','ARS','{p1}',NULL,NULL,NULL,'dev-loan-bank',1,'app','{stamp}','{stamp}');
+         INSERT OR IGNORE INTO finance_movements (id,kind,name,category_id,amount,currency,date,service_id,service_month,card_purchase_id,loan_id,installment_number,source,created_at,updated_at) VALUES
+            ('dev-move-salary','income','Sueldo','category-salary','1500000.00','ARS','{d1}',NULL,NULL,NULL,NULL,NULL,'app','{stamp}','{stamp}'),
+            ('dev-move-salary-prev','income','Sueldo','category-salary','1450000.00','ARS','{p1}',NULL,NULL,NULL,NULL,NULL,'app','{stamp}','{stamp}'),
+            ('dev-move-market','expense','Supermercado demo','category-supermarket','185000.00','ARS','{d5}',NULL,NULL,NULL,NULL,NULL,'app','{stamp}','{stamp}'),
+            ('dev-move-market-prev','expense','Supermercado demo','category-supermarket','210000.00','ARS','{p5}',NULL,NULL,NULL,NULL,NULL,'app','{stamp}','{stamp}'),
+            ('dev-move-fuel','expense','Nafta demo','category-transport','45000.00','ARS','{d3}',NULL,NULL,NULL,NULL,NULL,'app','{stamp}','{stamp}'),
+            ('dev-move-internet','expense','Internet demo','category-services','25500.00','ARS','{d1}','dev-service-internet','{month}',NULL,NULL,NULL,'app','{stamp}','{stamp}'),
+            ('dev-move-fridge-1','expense','Heladera demo · cuota 1/12','category-home','60000.00','ARS','{p1}',NULL,NULL,'dev-purchase-fridge',NULL,1,'app','{stamp}','{stamp}'),
+            ('dev-move-loan-1','expense','Préstamo demo · cuota 1/12','category-loans','62000.00','ARS','{p1}',NULL,NULL,NULL,'dev-loan-bank',1,'app','{stamp}','{stamp}');
          INSERT OR IGNORE INTO finance_savings_movements (id,reserve_id,kind,amount,pesos,date,note,source,created_at,updated_at) VALUES
             ('dev-saving-pesos','reserve-pesos','deposit','100000.00',NULL,'{d1}','','app','{stamp}','{stamp}'),
             ('dev-saving-dollars','reserve-dollars','deposit','100.00','120000.00','{d3}','','app','{stamp}','{stamp}');",

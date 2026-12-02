@@ -5397,7 +5397,7 @@
     }
   },
   "get_finance_setup": {
-    "description": "Lectura: lo configurado en Finanzas, con ids y nombres: categorías de gastos e ingresos, cuentas, tarjetas con sus compras en cuotas en curso, servicios (si se pagó este mes y con cuánto, y el último pago), préstamos (cuotas pagadas, último importe, próxima cuota), presupuestos del mes y reservas de ahorro con su saldo. Leela antes de cargar algo si no conocés los nombres.",
+    "description": "Lectura: lo configurado en Finanzas, con ids y nombres: categorías de gastos e ingresos, tarjetas con sus compras en cuotas en curso, servicios (si se pagó este mes y con cuánto, y el último pago), préstamos (cuotas pagadas, último importe, próxima cuota), presupuestos del mes y reservas de ahorro con su saldo. Leela antes de cargar algo si no conocés los nombres.",
     "parameters": {
       "type": "object",
       "properties": {}
@@ -5440,10 +5440,6 @@
         "date": {
           "type": "string",
           "description": "Fecha YYYY-MM-DD; por defecto hoy."
-        },
-        "account": {
-          "type": "string",
-          "description": "Cuenta (opcional), por nombre. Las cuentas son opcionales: no la pidas si la persona no la menciona."
         }
       }
     }
@@ -5484,10 +5480,6 @@
         "date": {
           "type": "string",
           "description": "Fecha YYYY-MM-DD; por defecto hoy."
-        },
-        "account": {
-          "type": "string",
-          "description": "Cuenta (opcional), por nombre. Las cuentas son opcionales: no la pidas si la persona no la menciona."
         }
       }
     }
@@ -5519,10 +5511,6 @@
         "date": {
           "type": "string",
           "description": "Fecha YYYY-MM-DD; por defecto hoy."
-        },
-        "account": {
-          "type": "string",
-          "description": "Cuenta (opcional), por nombre. Las cuentas son opcionales: no la pidas si la persona no la menciona."
         }
       }
     }
@@ -5623,10 +5611,6 @@
         "date": {
           "type": "string",
           "description": "Fecha YYYY-MM-DD; por defecto hoy."
-        },
-        "account": {
-          "type": "string",
-          "description": "Cuenta (opcional), por nombre. Las cuentas son opcionales: no la pidas si la persona no la menciona."
         }
       }
     }
@@ -5663,10 +5647,6 @@
         "date": {
           "type": "string",
           "description": "Fecha YYYY-MM-DD; por defecto hoy."
-        },
-        "account": {
-          "type": "string",
-          "description": "Cuenta (opcional), por nombre. Las cuentas son opcionales: no la pidas si la persona no la menciona."
         }
       }
     }
@@ -5696,10 +5676,6 @@
         "date": {
           "type": "string",
           "description": "Fecha YYYY-MM-DD; por defecto hoy."
-        },
-        "account": {
-          "type": "string",
-          "description": "Cuenta (opcional), por nombre. Las cuentas son opcionales: no la pidas si la persona no la menciona."
         }
       }
     }
@@ -5736,10 +5712,6 @@
         "date": {
           "type": "string",
           "description": "Fecha YYYY-MM-DD; por defecto hoy."
-        },
-        "account": {
-          "type": "string",
-          "description": "Cuenta (opcional), por nombre."
         }
       }
     }
@@ -5827,7 +5799,7 @@
     }
   },
   "save_finance_setup": {
-    "description": "Mutación: crea o corrige lo que se configura. kind card: name. service: name (solo el nombre: cada mes se paga con lo que costó y va a «Servicios»). loan: name, amount (lo prestado), installments, firstMonth. budget: category (una categoría de gastos que ya existe), amount, currency (un tope por mes; uno por categoría y moneda), warningPercent y overPercent opcionales (amarillo al llegar a ese % del tope, rojo al pasarlo; por defecto 80 y 100). category: name, categoryKind. reserve: name, currency, goal opcional. account: name. Muestra una vista previa y espera la confirmación; afirmá que quedó guardado solo después de ok:true.",
+    "description": "Mutación: crea o corrige lo que se configura. kind card: name. service: name (solo el nombre: cada mes se paga con lo que costó y va a «Servicios»). loan: name, amount (lo prestado), installments, firstMonth. budget: category (una categoría de gastos que ya existe), amount, currency (un tope por mes; uno por categoría y moneda), warningPercent y overPercent opcionales (amarillo al llegar a ese % del tope, rojo al pasarlo; por defecto 80 y 100). category: name, categoryKind. reserve: name, currency, goal opcional. Muestra una vista previa y espera la confirmación; afirmá que quedó guardado solo después de ok:true.",
     "parameters": {
       "type": "object",
       "required": [
@@ -5842,8 +5814,7 @@
             "loan",
             "budget",
             "category",
-            "reserve",
-            "account"
+            "reserve"
           ]
         },
         "id": {
@@ -5927,8 +5898,7 @@
             "loan",
             "budget",
             "category",
-            "reserve",
-            "account"
+            "reserve"
           ]
         },
         "id": {

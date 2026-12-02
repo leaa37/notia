@@ -49,7 +49,6 @@ fn an_expense_is_a_name_an_amount_and_a_category() {
     assert_eq!(saved.message, "Gasto guardado: Nafta · $ 45.000 · Transporte");
     let movement = model::load_movement(&connection, saved.saved_id.as_deref().unwrap()).unwrap().unwrap();
     assert_eq!((movement.amount.as_str(), movement.currency.as_str(), movement.date), ("45000.00", "ARS", today()));
-    assert_eq!(movement.account_id, None, "accounts are optional");
     assert!(saved.undo.is_some_and(|undo| undo.action == "delete"));
 
     let mut missing = rejected(&connection, "expense", json!({ "amount": "100" }));
@@ -307,6 +306,24 @@ fn what_is_missing_names_services_loans_and_card_taxes() {
 }
 
 #[test]
+fn there_are_no_accounts_only_income_and_expenses() {
+    let connection = database();
+    // A load an older app kept in its queue may still say an account: it is saved without it.
+    let saved = apply(&connection, "expense", None, json!({ "name": "Nafta", "amount": "45000", "categoryId": "Transporte", "accountId": "banco" }));
+    assert_eq!(saved.message, "Gasto guardado: Nafta · $ 45.000 · Transporte");
+    match ops::apply(&connection, "manual", "account", None, "save", &values(json!({ "name": "Banco" }))) {
+        Err(OpError::Rejected { message, .. }) => assert_eq!(message, "Esa operación de Finanzas no existe."),
+        other => panic!("accounts are gone: {other:?}"),
+    }
+    let catalog = forms::catalog(&connection).unwrap();
+    for kind in ["expense", "income", "salary", "service-payment", "card-payment", "loan-payment", "card-taxes"] {
+        let form = forms::build(&connection, &catalog, kind, None, &Values::new()).unwrap().unwrap();
+        assert!(form.fields.iter().all(|field| field.key != "accountId"), "{kind} asks for an account");
+    }
+    assert!(forms::build(&connection, &catalog, "account", None, &Values::new()).unwrap().is_none());
+}
+
+#[test]
 fn categories_are_deleted_not_deactivated() {
     let connection = database();
     let fuel = id(apply(&connection, "category", None, json!({ "name": "Nafta" })));
@@ -462,8 +479,7 @@ fn the_overview_says_how_the_month_goes() {
         "budgets",
         "expense-categories",
         "income-categories",
-        "reserves",
-        "accounts"
+        "reserves"
     ]);
 }
 
