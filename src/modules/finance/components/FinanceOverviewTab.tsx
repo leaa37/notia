@@ -133,12 +133,15 @@ function Kpi({ label, value, note, tone }: { label: string; value: string; note:
 
 const STATUS_TEXT: Record<Commitment['status'], string> = { paid: 'Pagado', pending: 'Pendiente', late: 'Atrasado' }
 
+const KIND_TEXT: Record<Commitment['kind'], string> = { service: 'Servicio', card: 'Tarjeta', 'card-taxes': 'Impuestos', loan: 'Préstamo' }
+
 function CommitmentsCard({ view, entry, onTab }: { view: FinanceOverview; entry: FinanceEntryApi | null; onTab: (tab: FinanceTab) => void }) {
   const { commitments } = view
   const total = commitments.paidCount + commitments.pendingCount
   const pay = (item: Commitment) => {
     if (item.kind === 'service') entry?.openEntry({ kind: 'service-payment', prefill: { serviceId: item.id, month: view.month } })
     else if (item.kind === 'card') entry?.openEntry({ kind: 'card-payment', prefill: { cardId: item.id, month: view.month } })
+    else if (item.kind === 'card-taxes') entry?.openEntry({ kind: 'card-taxes', prefill: { cardId: item.id, month: view.month } })
     else entry?.openEntry({ kind: 'loan-payment', prefill: { loanId: item.id } })
   }
   return <FinanceCard
@@ -157,7 +160,7 @@ function CommitmentsCard({ view, entry, onTab }: { view: FinanceOverview; entry:
         {commitments.items.map((item) => <li key={`${item.kind}:${item.id}:${item.currency}`} className="finance-commitment">
           <span className="finance-commitment__main">
             <span className="finance-commitment__title">{item.title}</span>
-            <span className="finance-commitment__sub">{item.kind === 'service' ? 'Servicio' : item.kind === 'card' ? 'Tarjeta' : 'Préstamo'} · {item.subtitle}</span>
+            <span className="finance-commitment__sub">{KIND_TEXT[item.kind]} · {item.subtitle}</span>
           </span>
           <span className="finance-commitment__amount">{item.amount ? formatExact(item.amount, item.currency) : ''}</span>
           {item.status === 'paid'

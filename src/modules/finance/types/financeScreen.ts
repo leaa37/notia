@@ -55,7 +55,8 @@ export interface Pace {
 export type CommitmentStatus = 'paid' | 'pending' | 'late'
 
 export interface Commitment {
-  kind: 'service' | 'card' | 'loan'
+  /** `card-taxes`: the taxes of a card's summary, paid with what they cost. */
+  kind: 'service' | 'card' | 'card-taxes' | 'loan'
   id: string
   title: string
   subtitle: string
@@ -213,6 +214,13 @@ export interface CardMonth {
   pendingCount: number
   debt: Money[]
   purchases: PurchaseRow[]
+  /** The taxes of the month's summary (stamps and other charges): only when it has installments. */
+  taxes: CardTaxes | null
+}
+
+export interface CardTaxes {
+  paid: Payment | null
+  currency: string
 }
 
 export interface LoanMonth {

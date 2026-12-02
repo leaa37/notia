@@ -4,7 +4,7 @@ import type { NotiaLibrary } from '../../../types/notia'
 import { getFinancePayments } from '../services/financeService'
 import { useFinanceResource } from '../hooks/useFinanceResource'
 import { formatAmount, formatExact, formatMoneyList, formatShortDate, formatShortMonthYear, plural } from '../engines/financeFormat'
-import type { CardMonth, FinancePayments, LoanMonth, ServicePayment } from '../types/financeScreen'
+import type { CardMonth, CardTaxes, FinancePayments, LoanMonth, ServicePayment } from '../types/financeScreen'
 import { useFinanceEntry, type FinanceEntryApi } from './entry/financeEntryContext'
 import { FinanceBar, FinanceCard, FinancePill, FinanceStatus, MoneyText, PendingText } from './FinanceParts'
 
@@ -74,7 +74,7 @@ function CardSection({ card, month, entry }: { card: CardMonth; month: string; e
     sub={card.installments.length === 0 ? `Nada que pagar en ${formatShortMonthYear(month)}` : `Resumen de ${formatShortMonthYear(month)}: ${formatMoneyList(card.total, 0)}${card.debt.length > 0 ? ` · debe en total ${formatMoneyList(card.debt, 0)}` : ''}`}
     action={<AddButton label="Compra" onClick={() => entry?.openEntry({ kind: 'card-purchase', prefill: { cardId: card.id } })} />}
   >
-    {card.installments.length > 0 && <ul className="finance-pay-list" role="list">
+    {(card.installments.length > 0 || card.taxes) && <ul className="finance-pay-list" role="list">
       {card.installments.map((installment) => {
         const key = `${installment.purchaseId}:${installment.number}`
         return <li key={key} className="finance-pay-row">
@@ -92,6 +92,7 @@ function CardSection({ card, month, entry }: { card: CardMonth; month: string; e
             : <button type="button" className="finance-button finance-button--outline finance-button--small" disabled={busy !== null} onClick={() => void quick(key, { cardId: card.id, installments: [key] })}>{busy === key ? '…' : 'Pagar'}</button>}
         </li>
       })}
+      {card.taxes && <CardTaxesRow card={card} taxes={card.taxes} month={month} entry={entry} />}
     </ul>}
     {card.pendingCount > 1 && <button type="button" className="finance-button finance-button--primary" disabled={busy !== null} onClick={() => void quick('all', { cardId: card.id, month })}>
       {busy === 'all' ? 'Pagando…' : `Pagar las ${card.pendingCount} cuotas · ${formatMoneyList(card.pending, 0)}`}
@@ -118,6 +119,20 @@ function CardSection({ card, month, entry }: { card: CardMonth; month: string; e
       </ul>}
     </div>}
   </FinanceCard>
+}
+
+/** The taxes of the summary: paid with what they cost, as a service. */
+function CardTaxesRow({ card, taxes, month, entry }: { card: CardMonth; taxes: CardTaxes; month: string; entry: FinanceEntryApi | null }) {
+  return <li className="finance-pay-row finance-pay-row--taxes">
+    <span className="finance-pay-row__main">
+      <span className="finance-pay-row__name">Impuestos adicionales</span>
+      <span className="finance-pay-row__sub">{taxes.paid ? `Pagados el ${formatShortDate(taxes.paid.date)}` : 'Sellos y cargos del resumen · sin pagar'}</span>
+    </span>
+    <span className="finance-pay-row__amount">{taxes.paid ? formatExact(taxes.paid.amount, taxes.currency) : ''}</span>
+    {taxes.paid
+      ? <button type="button" className="finance-pill-button" onClick={() => entry?.openEntry({ kind: 'movement', id: taxes.paid?.movementId })}><FinancePill tone="paid">Pagados</FinancePill></button>
+      : <button type="button" className="finance-button finance-button--outline finance-button--small" onClick={() => entry?.openEntry({ kind: 'card-taxes', prefill: { cardId: card.id, month } })}>Pagar</button>}
+  </li>
 }
 
 function Loans({ data, entry }: { data: FinancePayments; entry: FinanceEntryApi | null }) {

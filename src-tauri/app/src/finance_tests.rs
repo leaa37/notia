@@ -240,6 +240,73 @@ fn a_service_is_a_name_and_each_payment_says_what_it_cost() {
 }
 
 #[test]
+fn a_card_summary_has_its_taxes_paid_with_what_they_cost() {
+    let connection = database();
+    let month = current_month();
+    let next = add_months(&month, 1);
+    let visa = id(apply(&connection, "card", None, json!({ "name": "Visa" })));
+    apply(&connection, "card-purchase", None, json!({ "cardId": "Visa", "name": "Heladera", "total": "90000", "installmentCount": "3", "categoryId": "Hogar", "firstMonth": month }));
+
+    // A month with installments: the taxes show, without an amount until paid.
+    let view = screen::payments(&connection, &month).unwrap();
+    let taxes = view.cards[0].taxes.clone().expect("the summary's taxes");
+    assert_eq!((taxes.paid, taxes.currency.as_str()), (None, "ARS"));
+    assert_eq!(view.pending_note.as_deref(), Some("los impuestos de 1 tarjeta"));
+    let overview = screen::overview(&connection, &month).unwrap();
+    let item = overview.commitments.items.iter().find(|item| item.kind == "card-taxes").expect("in the month's payments");
+    assert_eq!((item.title.as_str(), item.amount.as_deref(), item.status), ("Impuestos de Visa", None, "pending"));
+    // A month without installments: nothing to pay, nothing shown.
+    let later = add_months(&month, 5);
+    assert!(screen::payments(&connection, &later).unwrap().cards[0].taxes.is_none());
+    assert_eq!(rejected(&connection, "card-taxes", json!({ "cardId": "Visa", "month": later, "amount": "3500" })), ["month"]);
+
+    // Paid with what they cost, as an expense of «Impuestos».
+    assert_eq!(rejected(&connection, "card-taxes", json!({ "cardId": "Visa", "month": month })), ["amount"]);
+    let paid = apply(&connection, "card-taxes", None, json!({ "cardId": "Visa", "month": month, "amount": "3.500" }));
+    assert_eq!(paid.message, format!("Impuestos de Visa de {} pagados: $ 3.500.", crate::finance::month_label(&month)));
+    let movement = model::load_movement(&connection, paid.saved_id.as_deref().unwrap()).unwrap().unwrap();
+    assert_eq!((movement.name.as_str(), movement.category_id.as_deref(), movement.amount.as_str()), ("Impuestos de Visa", Some("category-taxes"), "3500.00"));
+    assert_eq!(rejected(&connection, "card-taxes", json!({ "cardId": "Visa", "month": month, "amount": "100" })), ["month"], "once a month");
+    let view = screen::payments(&connection, &month).unwrap();
+    assert_eq!(view.cards[0].taxes.as_ref().and_then(|taxes| taxes.paid.as_ref()).map(|paid| paid.amount.as_str()), Some("3500.00"));
+    assert_eq!(view.cards[0].total[0].amount, "33500.00", "the summary adds them");
+    assert_eq!(view.pending_note, None);
+    let rows = screen::overview(&connection, &month).unwrap().recent;
+    assert_eq!(rows.iter().find(|row| row.name == "Impuestos de Visa").and_then(|row| row.detail.clone()), Some(format!("Visa · resumen de {}", crate::finance::month_label(&month))));
+    // Its form says what it pays; undoing it leaves them to pay again.
+    let catalog = forms::catalog(&connection).unwrap();
+    let edit = forms::build(&connection, &catalog, "movement", paid.saved_id.as_deref(), &Values::new()).unwrap().unwrap();
+    assert_eq!((edit.kind.as_str(), edit.title.as_str()), ("movement", "Pago"), "edited as a payment");
+    assert!(edit.fields[0].value.as_str().unwrap_or_default().starts_with("Impuestos de Visa · resumen de"));
+    delete(&connection, "movement", paid.saved_id.as_deref().unwrap());
+    assert!(screen::payments(&connection, &month).unwrap().cards[0].taxes.as_ref().is_some_and(|taxes| taxes.paid.is_none()));
+
+    // With the installments, in one payment: the card's form offers them while unpaid.
+    let form = forms::build(&connection, &catalog, "card-payment", None, &values(json!({ "cardId": visa, "month": next }))).unwrap().unwrap();
+    assert!(form.fields.iter().any(|field| field.key == "taxes" && !field.required), "optional");
+    let both = apply(&connection, "card-payment", None, json!({ "cardId": "Visa", "month": next, "taxes": "2000" }));
+    assert!(both.message.ends_with("Impuestos: $ 2.000."), "{}", both.message);
+    let ids = both.undo.as_ref().and_then(|undo| undo.values.get("ids")).and_then(|ids| ids.as_array()).map(Vec::len);
+    assert_eq!(ids, Some(3), "two installments and the taxes, undone together");
+    let form = forms::build(&connection, &catalog, "card-payment", None, &values(json!({ "cardId": visa, "month": next }))).unwrap().unwrap();
+    assert!(!form.fields.iter().any(|field| field.key == "taxes"), "paid already");
+    // The taxes of a card are rejected in their field when the card's form sends them twice.
+    apply(&connection, "card-purchase", None, json!({ "cardId": "Visa", "name": "Silla", "total": "1000", "installmentCount": "1", "firstMonth": next }));
+    match ops::apply(&connection, "manual", "card-payment", None, "save", &values(json!({ "cardId": "Visa", "month": next, "taxes": "100" }))) {
+        Err(OpError::Rejected { errors, .. }) => assert_eq!(errors.into_keys().collect::<Vec<_>>(), ["month"]),
+        other => panic!("taxes paid twice: {other:?}"),
+    }
+}
+
+#[test]
+fn what_is_missing_names_services_loans_and_card_taxes() {
+    assert_eq!(screen::unknown_note(1, 0, 0).as_deref(), Some("1 servicio"));
+    assert_eq!(screen::unknown_note(2, 1, 0).as_deref(), Some("2 servicios y 1 cuota de préstamo"));
+    assert_eq!(screen::unknown_note(1, 1, 2).as_deref(), Some("1 servicio, 1 cuota de préstamo y los impuestos de 2 tarjetas"));
+    assert_eq!(screen::unknown_note(0, 0, 0), None);
+}
+
+#[test]
 fn categories_are_deleted_not_deactivated() {
     let connection = database();
     let fuel = id(apply(&connection, "category", None, json!({ "name": "Nafta" })));

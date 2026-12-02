@@ -5579,7 +5579,7 @@
     }
   },
   "pay_finance_card": {
-    "description": "Mutación: paga cuotas de una tarjeta. Sin installments paga todas las cuotas sin pagar que vencen hasta month (incluidas las atrasadas); con installments, solo esas. Cada cuota queda como gasto de la categoría de su compra, con la fecha del pago. Muestra una vista previa y espera la confirmación; afirmá que quedó guardado solo después de ok:true.",
+    "description": "Mutación: paga cuotas de una tarjeta. Sin installments paga todas las cuotas sin pagar que vencen hasta month (incluidas las atrasadas); con installments, solo esas. Cada cuota queda como gasto de la categoría de su compra, con la fecha del pago. Si la persona dice cuánto pagó de impuestos del resumen (sellos y otros cargos), pasalo en taxes y se pagan junto con las cuotas. Muestra una vista previa y espera la confirmación; afirmá que quedó guardado solo después de ok:true.",
     "parameters": {
       "type": "object",
       "required": [
@@ -5615,6 +5615,50 @@
               }
             }
           }
+        },
+        "taxes": {
+          "type": "string",
+          "description": "Opcional: lo que se pagó de impuestos del resumen ese mes (sellos y otros cargos que se suman a las cuotas), texto decimal sin símbolo. Solo si la persona lo dijo; nunca lo inventes ni uses el de otro mes."
+        },
+        "date": {
+          "type": "string",
+          "description": "Fecha YYYY-MM-DD; por defecto hoy."
+        },
+        "account": {
+          "type": "string",
+          "description": "Cuenta (opcional), por nombre. Las cuentas son opcionales: no la pidas si la persona no la menciona."
+        }
+      }
+    }
+  },
+  "pay_finance_card_taxes": {
+    "description": "Mutación: paga los impuestos del resumen de una tarjeta (sellos y otros cargos que se suman a las cuotas) con lo que costaron ese mes, como un servicio. Solo existen si ese mes el resumen de la tarjeta tiene cuotas; se pagan una vez por tarjeta y mes y quedan como gasto de «Impuestos». Si la persona no dijo el importe, preguntalo (nunca uses el de otro mes). Muestra una vista previa y espera la confirmación; afirmá que quedó guardado solo después de ok:true.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "card",
+        "amount"
+      ],
+      "properties": {
+        "card": {
+          "type": "string",
+          "description": "Tarjeta por nombre."
+        },
+        "month": {
+          "type": "string",
+          "description": "Mes YYYY-MM del resumen; por defecto el actual."
+        },
+        "amount": {
+          "type": "string",
+          "description": "Lo que se pagó de impuestos ese mes. Texto decimal, por ejemplo \"3500\" o \"3500.50\"; sin símbolo."
+        },
+        "currency": {
+          "type": "string",
+          "enum": [
+            "ARS",
+            "USD"
+          ],
+          "description": "Moneda; por defecto la de la vez anterior o ARS. Nunca conviertas monedas."
         },
         "date": {
           "type": "string",

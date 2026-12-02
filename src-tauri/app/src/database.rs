@@ -12,7 +12,7 @@ use crate::host::{
 
 const NOTIA_DIRECTORY: &str = ".notia";
 const DATABASE_FILE_NAME: &str = "notia.db";
-pub const CURRENT_SCHEMA_VERSION: i64 = 38;
+pub const CURRENT_SCHEMA_VERSION: i64 = 39;
 /// A client's copy that never got its host's database.
 pub(crate) const COPY_WITHOUT_DATABASE: &str =
     "La copia de este equipo no tiene la base de datos de la biblioteca: conectate al host para completarla.";
@@ -1550,6 +1550,20 @@ fn migrate_to(connection: &Connection, target: i64) -> Result<i64, rusqlite::Err
         )?;
         transaction.commit()?;
     }
+    if current_version < 39 && target >= 39 {
+        // Los impuestos del resumen de una tarjeta (sellos y otros cargos que
+        // se suman a las cuotas): un pago por tarjeta y mes, con el importe
+        // que tuvo, como el de un servicio.
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(
+            "ALTER TABLE finance_movements ADD COLUMN card_id TEXT REFERENCES finance_cards(id) ON DELETE SET NULL;
+             ALTER TABLE finance_movements ADD COLUMN card_month TEXT;
+             CREATE UNIQUE INDEX IF NOT EXISTS idx_finance_movements_card_taxes
+                 ON finance_movements(card_id, card_month) WHERE card_id IS NOT NULL;
+             INSERT INTO notia_schema_migrations (version) VALUES (39);",
+        )?;
+        transaction.commit()?;
+    }
     // Some development builds recorded schema version 18/19 before the
     // association columns were present. Repair the invariant independently
     // of the version marker so existing libraries can load their dashboard.
@@ -2087,6 +2101,32 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM pragma_table_info('finance_movements') WHERE name='service_id'", [], |row| row.get(0))
             .expect("service link column");
         assert_eq!(column_count, 1, "the new Finanzas replaces the incomplete one");
+    }
+
+    #[test]
+    fn version_39_pays_the_taxes_of_a_card_once_a_month() {
+        let connection = Connection::open_in_memory().expect("in-memory SQLite");
+        connection.execute_batch("PRAGMA foreign_keys = ON;").expect("foreign keys");
+        assert_eq!(migrate_to(&connection, 38).expect("version 38"), 38);
+        connection
+            .execute_batch(
+                "INSERT INTO finance_cards (id,name,created_at,updated_at) VALUES ('visa','Visa','1','1');
+                 INSERT INTO finance_movements (id,kind,name,amount,currency,date,source,created_at,updated_at) VALUES ('m','expense','Coto','100.00','ARS','2026-11-02','manual','1','1');",
+            )
+            .expect("version 38 data");
+        assert_eq!(migrate(&connection).expect("migration"), CURRENT_SCHEMA_VERSION);
+        let insert = |id: &str| {
+            connection.execute(
+                "INSERT INTO finance_movements (id,kind,name,amount,currency,date,card_id,card_month,source,created_at,updated_at)
+                 VALUES (?1,'expense','Impuestos de Visa','3500.00','ARS','2026-11-05','visa','2026-11','manual','1','1')",
+                [id],
+            )
+        };
+        insert("t1").expect("the taxes of November");
+        assert!(insert("t2").is_err(), "one payment per card and month");
+        connection.execute("DELETE FROM finance_cards WHERE id='visa'", []).expect("the card goes");
+        let card: Option<String> = connection.query_row("SELECT card_id FROM finance_movements WHERE id='t1'", [], |row| row.get(0)).expect("payment");
+        assert_eq!(card, None, "what was paid stays, as an expense");
     }
 
     #[test]

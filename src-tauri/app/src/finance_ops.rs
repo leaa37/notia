@@ -18,7 +18,7 @@ use serde_json::{json, Map, Value};
 
 use crate::finance::{
     add_months, current_month, day_label, ensure_category, format_cents, money_text, month_label, new_id, now, today, typed_cents,
-    valid_currency, valid_iso_date, valid_month, CATEGORY_LOANS, CATEGORY_OTHER, CATEGORY_OTHER_INCOME, CATEGORY_SALARY, CATEGORY_SERVICES,
+    valid_currency, valid_iso_date, valid_month, CATEGORY_LOANS, CATEGORY_OTHER, CATEGORY_OTHER_INCOME, CATEGORY_SALARY, CATEGORY_SERVICES, CATEGORY_TAXES,
 };
 use crate::finance_budgets::{self as budgets, BudgetAlert};
 use crate::finance_model::{self as model, cents};
@@ -277,6 +277,7 @@ fn dispatch(connection: &Connection, source: &str, kind: &str, id: Option<&str>,
         ("card-purchase", "save") => save_purchase(connection, id, values),
         ("card-purchase", "delete") => delete_row(connection, "finance_card_purchases", require_id(id, "la compra")?, "Compra borrada. Las cuotas ya pagadas quedan en Movimientos."),
         ("card-payment", "save") => pay_card(connection, source, values),
+        ("card-taxes", "save") => pay_card_taxes(connection, source, values).map(|(applied, _)| applied),
         ("loan-payment", "save") => pay_loan(connection, source, values),
         ("service-payment", "save") => pay_service(connection, source, values),
         ("savings" | "exchange", "save") => save_savings(connection, source, kind, id, values),
@@ -324,13 +325,14 @@ struct MovementInput {
     date: String,
 }
 
-/// What a movement pays, if anything: a month of a service, or an
-/// installment of a card purchase or of a loan.
+/// What a movement pays, if anything: a month of a service, an installment
+/// of a card purchase or of a loan, or the taxes of a card's month.
 #[derive(Default)]
 struct PaysFor<'a> {
     service: Option<(&'a str, &'a str)>,
     purchase: Option<(&'a str, u32)>,
     loan: Option<(&'a str, u32)>,
+    card_taxes: Option<(&'a str, &'a str)>,
 }
 
 fn insert_movement(connection: &Connection, source: &str, input: &MovementInput, pays: PaysFor<'_>) -> OpResult<String> {
@@ -340,9 +342,10 @@ fn insert_movement(connection: &Connection, source: &str, input: &MovementInput,
     let purchase_id = pays.purchase.map(|(id, _)| id);
     let loan_id = pays.loan.map(|(id, _)| id);
     let number = pays.purchase.or(pays.loan).map(|(_, number)| number);
+    let (card_id, card_month) = pays.card_taxes.unzip();
     connection.execute(
-        "INSERT INTO finance_movements (id,kind,name,category_id,account_id,amount,currency,date,service_id,service_month,card_purchase_id,loan_id,installment_number,source,created_at,updated_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?15)",
+        "INSERT INTO finance_movements (id,kind,name,category_id,account_id,amount,currency,date,service_id,service_month,card_purchase_id,loan_id,installment_number,source,created_at,updated_at,card_id,card_month)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?15,?16,?17)",
         params![
             id,
             input.kind,
@@ -358,7 +361,9 @@ fn insert_movement(connection: &Connection, source: &str, input: &MovementInput,
             loan_id,
             number,
             source,
-            stamp
+            stamp,
+            card_id,
+            card_month
         ],
     )?;
     Ok(id)
@@ -431,7 +436,7 @@ fn save_salary(connection: &Connection, source: &str, id: Option<&str>, values: 
 /// the rest changes as in any movement.
 fn save_stored_movement(connection: &Connection, source: &str, id: &str, values: &Values) -> OpResult<Applied> {
     let stored = model::load_movement(connection, id)?.ok_or_else(|| refuse("El movimiento ya no existe."))?;
-    let is_payment = stored.card_purchase_id.is_some() || stored.loan_id.is_some() || stored.service_id.is_some();
+    let is_payment = stored.is_payment();
     if !is_payment {
         if stored.kind == "income" && stored.category_id.as_deref() == Some(CATEGORY_SALARY.0) && text(values, "categoryId").is_none() {
             return save_salary(connection, source, Some(id), values);
@@ -576,6 +581,12 @@ fn pay_card(connection: &Connection, source: &str, values: &Values) -> OpResult<
     if wanted.is_empty() {
         return Err(refuse(format!("{card} no tiene cuotas para pagar hasta {}.", month_label(&until))));
     }
+    // The taxes of the summary, when they come with the installments.
+    let taxes = match values.get("taxes") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) if text.trim().is_empty() => None,
+        Some(_) => Some(amount(values, "taxes").map_err(|error| rename_error(error, "amount", "taxes"))?),
+    };
     let date = date(values, "date")?;
     let account_id = account(connection, values)?;
     let mut created: Vec<(String, u32)> = Vec::new();
@@ -607,13 +618,74 @@ fn pay_card(connection: &Connection, source: &str, values: &Values) -> OpResult<
         ids.push(id);
     }
     let total = totals.iter().map(|(currency, cents)| money_text(*cents, currency)).collect::<Vec<_>>().join(" + ");
-    let message = if ids.len() == 1 {
+    let mut message = if ids.len() == 1 {
         format!("Cuota de {card} pagada: {total}.")
     } else {
         format!("{} cuotas de {card} pagadas: {total}.", ids.len())
     };
+    if let Some(taxes) = taxes {
+        let mut paying = values.clone();
+        paying.insert("cardId".into(), json!(card_id));
+        paying.insert("month".into(), json!(until));
+        paying.insert("amount".into(), json!(format_cents(taxes)));
+        let (_, (id, text)) = pay_card_taxes(connection, source, &paying).map_err(|error| rename_error(error, "amount", "taxes"))?;
+        message.push_str(&format!(" Impuestos: {text}."));
+        ids.push(id);
+    }
     let undo = Undo { kind: "movements".into(), id: None, action: "delete".into(), values: Map::from_iter([("ids".to_string(), json!(ids))]) };
     Ok(Applied { message, saved_id: ids.first().cloned(), undo: Some(undo), ..Applied::default() })
+}
+
+/// The same rejection, on another field: the taxes typed in the card's
+/// form are its `taxes`, not an `amount`.
+fn rename_error(error: OpError, from: &str, to: &str) -> OpError {
+    match error {
+        OpError::Rejected { message, mut errors } => {
+            if let Some(text) = errors.remove(from) {
+                errors.insert(to.to_string(), text);
+            }
+            OpError::Rejected { message, errors }
+        }
+        other => other,
+    }
+}
+
+/// The taxes of a card's summary (stamps and other charges added to the
+/// installments): once per card and month, with what they cost, only when
+/// that month's summary has installments of the card. Returns what was
+/// applied and, for the card's payment, the movement and its amount.
+fn pay_card_taxes(connection: &Connection, source: &str, values: &Values) -> OpResult<(Applied, (String, String))> {
+    let card_id = reference(connection, values, "cardId", "finance_cards", "", "la tarjeta")?;
+    let card = name_of(connection, "finance_cards", &card_id)?;
+    let month = month(values, "month", current_month())?;
+    let states = model::purchase_states(connection)?;
+    let taxes = model::card_taxes_payments(connection)?;
+    let Some(state) = model::card_taxes_of(&states, &taxes, &card_id, &month) else {
+        return Err(reject("month", format!("{card} no tiene cuotas en el resumen de {}: ese mes no hay impuestos para pagar.", month_label(&month))));
+    };
+    if let Some(paid) = state.paid {
+        return Err(reject("month", format!("Los impuestos de {card} de {} ya están pagados (el {}).", month_label(&month), day_label(&paid.date))));
+    }
+    // What they cost this month: nothing is guessed from other months.
+    let amount = amount(values, "amount")?;
+    let last_currency = model::last_card_taxes(connection, &card_id)?.map(|(_, currency)| currency).unwrap_or_else(|| "ARS".into());
+    let currency = currency(values, "currency", &last_currency)?;
+    let input = MovementInput {
+        kind: "expense",
+        name: format!("Impuestos de {card}"),
+        category_id: Some(ensure_category(connection, CATEGORY_TAXES, "expense")?),
+        account_id: account(connection, values)?,
+        amount,
+        currency: currency.clone(),
+        date: date(values, "date")?,
+    };
+    let id = insert_movement(connection, source, &input, PaysFor { card_taxes: Some((&card_id, &month)), ..PaysFor::default() })?;
+    let text = money_text(amount, &currency);
+    let applied = Applied {
+        undo: undo_delete("movement", &id),
+        ..applied(format!("Impuestos de {card} de {} pagados: {text}.", month_label(&month)), Some(id.clone()))
+    };
+    Ok((applied, (id, text)))
 }
 
 // ---------------------------------------------------------------------------

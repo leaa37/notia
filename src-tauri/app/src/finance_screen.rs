@@ -119,6 +119,9 @@ fn row(movement: &Movement, names: &Names) -> MovementRow {
         (Some("Préstamo".to_string()), Some("loan"))
     } else if movement.service_id.is_some() {
         (movement.service_month.as_deref().map(|month| format!("Servicio de {}", month_label(month))), Some("service"))
+    } else if let (Some(card_id), Some(month)) = (&movement.card_id, &movement.card_month) {
+        let card = names.cards.get(card_id).cloned().unwrap_or_default();
+        (Some(format!("{card} · resumen de {}", month_label(month))), Some("card"))
     } else if movement.kind == "income" && movement.category_id.as_deref() == Some(CATEGORY_SALARY.0) {
         (None, Some("salary"))
     } else {
@@ -201,7 +204,7 @@ pub struct Pace {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Commitment {
-    /// `service`, `card` or `loan`.
+    /// `service`, `card`, `card-taxes` (the taxes of a card's summary) or `loan`.
     pub kind: &'static str,
     pub id: String,
     pub title: String,
@@ -489,6 +492,7 @@ fn saved_in_reserves(connection: &Connection, from: &str, to: &str, currency: &s
 
 fn commitments(connection: &Connection, month: &str, purchases: &[PurchaseState], loans: &[model::LoanState]) -> FinanceCommandResult<Commitments> {
     let mut items = Vec::new();
+    let taxes = model::card_taxes_payments(connection)?;
     for service in model::services_of_month(connection, month)? {
         // A service costs what its payment says: before paying it, nothing.
         let (amount, status, subtitle) = match &service.paid {
@@ -531,6 +535,22 @@ fn commitments(connection: &Connection, month: &str, purchases: &[PurchaseState]
                 status,
             });
         }
+        // The summary's taxes cost what their payment says: before paying them, nothing.
+        if let Some(card_taxes) = model::card_taxes_of(purchases, &taxes, &card.id, month) {
+            let (amount, status, subtitle) = match &card_taxes.paid {
+                Some(paid) => (Some(paid.amount.clone()), "paid", format!("Pagados el {}", day_label(&paid.date))),
+                None => (None, "pending", "Sin pagar".to_string()),
+            };
+            items.push(Commitment {
+                kind: "card-taxes",
+                id: card.id.clone(),
+                title: format!("Impuestos de {}", card.name),
+                subtitle,
+                amount,
+                currency: card_taxes.currency,
+                status,
+            });
+        }
     }
     for state in loans {
         let Some(installment) = state.installment_of(month) else { continue };
@@ -561,21 +581,27 @@ fn commitments(connection: &Connection, month: &str, purchases: &[PurchaseState]
     Ok(Commitments {
         paid_count: items.iter().filter(|item| item.status == "paid").count(),
         pending_count: items.iter().filter(|item| item.status != "paid").count(),
-        pending_note: unknown_note(unknown("service"), unknown("loan")),
+        pending_note: unknown_note(unknown("service"), unknown("loan"), unknown("card-taxes")),
         paid: money_list(&paid),
         pending: money_list(&pending),
         items,
     })
 }
 
-/// What is still to pay without an amount: «2 servicios», «1 cuota de préstamo».
-pub(crate) fn unknown_note(services: usize, loans: usize) -> Option<String> {
+/// What is still to pay without an amount: «2 servicios», «1 cuota de
+/// préstamo», «los impuestos de 1 tarjeta».
+pub(crate) fn unknown_note(services: usize, loans: usize, card_taxes: usize) -> Option<String> {
     let parts = [
         (services > 0).then(|| if services == 1 { "1 servicio".to_string() } else { format!("{services} servicios") }),
         (loans > 0).then(|| if loans == 1 { "1 cuota de préstamo".to_string() } else { format!("{loans} cuotas de préstamo") }),
+        (card_taxes > 0).then(|| if card_taxes == 1 { "los impuestos de 1 tarjeta".to_string() } else { format!("los impuestos de {card_taxes} tarjetas") }),
     ];
     let parts = parts.into_iter().flatten().collect::<Vec<_>>();
-    (!parts.is_empty()).then(|| parts.join(" y "))
+    match parts.split_last() {
+        None => None,
+        Some((last, [])) => Some(last.clone()),
+        Some((last, rest)) => Some(format!("{} y {last}", rest.join(", "))),
+    }
 }
 
 fn debts(connection: &Connection, month: &str, purchases: &[PurchaseState], loans: &[model::LoanState]) -> FinanceCommandResult<Debts> {
@@ -684,6 +710,8 @@ pub struct CardMonth {
     /// Everything the card still owes.
     pub debt: Vec<Money>,
     pub purchases: Vec<PurchaseRow>,
+    /// The taxes of the month's summary: only when it has installments.
+    pub taxes: Option<model::CardTaxes>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -728,6 +756,7 @@ pub(crate) fn payments(connection: &Connection, month: &str) -> FinanceCommandRe
     let categories = model::list_categories(connection)?.into_iter().map(|category: Category| (category.id, category.name)).collect::<HashMap<_, _>>();
     let purchases = model::purchase_states(connection)?;
     let loans = model::loan_states(connection)?;
+    let taxes = model::card_taxes_payments(connection)?;
     let mut paid = BTreeMap::new();
     let mut pending = BTreeMap::new();
     let services = model::services_of_month(connection, month)?
@@ -766,6 +795,11 @@ pub(crate) fn payments(connection: &Connection, month: &str) -> FinanceCommandRe
                     *card_pending.entry(installment.currency.clone()).or_insert(0) += cents(&installment.amount);
                 }
             }
+            let card_taxes = model::card_taxes_of(&purchases, &taxes, &card.id, month);
+            if let Some(payment) = card_taxes.as_ref().and_then(|card_taxes| card_taxes.paid.as_ref().map(|paid| (paid, &card_taxes.currency))) {
+                *total.entry(payment.1.clone()).or_insert(0) += cents(&payment.0.amount);
+                *paid.entry(payment.1.clone()).or_insert(0) += cents(&payment.0.amount);
+            }
             let mut debt = BTreeMap::new();
             let mut rows = Vec::new();
             for state in purchases.iter().filter(|state| state.purchase.card_id == card.id) {
@@ -799,9 +833,10 @@ pub(crate) fn payments(connection: &Connection, month: &str) -> FinanceCommandRe
                 pending: money_list(&card_pending),
                 debt: money_list(&debt),
                 purchases: rows,
+                taxes: card_taxes,
             }
         })
-        .collect();
+        .collect::<Vec<_>>();
     let loans: Vec<LoanMonth> = loans
         .iter()
         .filter(|state| !state.finished || state.installments.iter().any(|installment| installment.paid.as_ref().is_some_and(|paid| paid.date.starts_with(month))))
@@ -828,9 +863,10 @@ pub(crate) fn payments(connection: &Connection, month: &str) -> FinanceCommandRe
         .collect();
     let services_left = services.iter().filter(|service| service.paid.is_none()).count();
     let loans_left = loans.iter().filter(|loan| loan.number.is_some() && loan.paid.is_none() && !loan.finished).count();
+    let taxes_left = cards.iter().filter(|card| card.taxes.as_ref().is_some_and(|taxes| taxes.paid.is_none())).count();
     Ok(Payments {
         nav: nav(month),
-        pending_note: unknown_note(services_left, loans_left),
+        pending_note: unknown_note(services_left, loans_left, taxes_left),
         services,
         cards,
         loans,

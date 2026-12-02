@@ -25,12 +25,13 @@ pub const FINANCE_READ_TOOLS: [&str; 7] = [
     "get_finance_historical_dollar_quotes",
 ];
 
-pub const FINANCE_WRITE_TOOLS: [&str; 11] = [
+pub const FINANCE_WRITE_TOOLS: [&str; 12] = [
     "save_finance_expense",
     "save_finance_income",
     "save_finance_salary",
     "save_finance_card_purchase",
     "pay_finance_card",
+    "pay_finance_card_taxes",
     "pay_finance_loan_installment",
     "pay_finance_service",
     "save_finance_savings_movement",
@@ -127,11 +128,15 @@ fn request(connection: &Connection, name: &str, arguments: &Value) -> ToolResult
             ("card-purchase".to_string(), "save")
         }
         "pay_finance_card" => {
-            copy(&mut values, arguments, &[("card", "cardId"), ("month", "month"), ("date", "date"), ("account", "accountId")]);
+            copy(&mut values, arguments, &[("card", "cardId"), ("month", "month"), ("date", "date"), ("account", "accountId"), ("taxes", "taxes")]);
             if let Some(chosen) = arguments.get("installments").and_then(Value::as_array) {
                 values.insert("installments".into(), Value::Array(installment_refs(connection, chosen)?));
             }
             ("card-payment".to_string(), "save")
+        }
+        "pay_finance_card_taxes" => {
+            copy(&mut values, arguments, &[("card", "cardId"), ("month", "month"), ("amount", "amount"), ("currency", "currency"), ("date", "date"), ("account", "accountId")]);
+            ("card-taxes".to_string(), "save")
         }
         "pay_finance_loan_installment" => {
             copy(&mut values, arguments, &[("loan", "loanId"), ("number", "number"), ("amount", "amount"), ("date", "date"), ("account", "accountId")]);
@@ -188,7 +193,7 @@ fn request(connection: &Connection, name: &str, arguments: &Value) -> ToolResult
     // Editing a movement goes through the form of what it is.
     let kind = if action == "save" && id.is_some() && ["expense", "income", "salary"].contains(&kind.as_str()) {
         let stored = model::load_movement(connection, id.as_deref().unwrap_or_default())?.ok_or_else(|| ToolFailure::Invalid("Ese movimiento no existe.".into()))?;
-        let is_payment = stored.card_purchase_id.is_some() || stored.loan_id.is_some() || stored.service_id.is_some();
+        let is_payment = stored.is_payment();
         if is_payment { "movement".to_string() } else { kind }
     } else {
         kind
@@ -439,6 +444,22 @@ mod tests {
         assert!(purchase.contains("12 cuotas de $ 60.000"), "{purchase}");
         assert!(preview("save_finance_setup", json!({ "kind": "service", "name": "Luz" })).expect("service").contains("Luz"));
         assert!(matches!(preview("delete_finance_record", json!({ "kind": "movement" })), Err(ToolFailure::Invalid(_))));
+    }
+
+    #[test]
+    fn the_assistant_pays_the_taxes_of_a_card_with_or_without_its_installments() {
+        let connection = crate::finance::tests::database();
+        let month = crate::finance::current_month();
+        connection.execute_batch("INSERT INTO finance_cards (id,name,created_at,updated_at) VALUES ('card','Visa','x','x');").expect("card");
+        apply_in(&connection, "app", "save_finance_card_purchase", &json!({ "card": "visa", "name": "Heladera", "total": "90000", "installments": 3, "firstMonth": month }))
+            .expect("purchase");
+        let alone = apply_in(&connection, "app", "pay_finance_card_taxes", &json!({ "card": "visa", "amount": "3500" })).expect("taxes");
+        assert!(alone.message.starts_with("Impuestos de Visa de "), "{}", alone.message);
+        let next = crate::finance::add_months(&month, 1);
+        let both = apply_in(&connection, "app", "pay_finance_card", &json!({ "card": "visa", "month": next, "taxes": "2800" })).expect("card and taxes");
+        assert!(both.message.ends_with("Impuestos: $ 2.800."), "{}", both.message);
+        let later = crate::finance::add_months(&month, 6);
+        assert!(apply_in(&connection, "app", "pay_finance_card_taxes", &json!({ "card": "visa", "month": later, "amount": "100" })).is_err(), "no summary, no taxes");
     }
 
     #[test]

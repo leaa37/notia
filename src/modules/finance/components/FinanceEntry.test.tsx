@@ -123,8 +123,15 @@ describe('Finanzas', () => {
     expect(entry.applyEntry).toHaveBeenLastCalledWith(library, { kind: 'movements', id: null, action: 'delete', values: { ids: ['m9'] }, requestId: 'pedido-1' })
     expect(screen.getByText('Listo, lo deshice.')).toBeTruthy()
     expect(screen.getByText(/atrasada/)).toBeTruthy()
-    expect(screen.getByText('$ 90.000 + 1 servicio y 1 cuota de préstamo')).toBeTruthy()
+    expect(screen.getByText('$ 90.000 + 1 servicio, 1 cuota de préstamo y los impuestos de 1 tarjeta')).toBeTruthy()
     expect(screen.getByRole('button', { name: /Pagar las 2 cuotas/ })).toBeTruthy()
+    // The summary's taxes: no amount until paid, and paid with what they cost.
+    const taxes = screen.getByText('Impuestos adicionales').closest('li') as HTMLElement
+    expect(within(taxes).getByText('Sellos y cargos del resumen · sin pagar')).toBeTruthy()
+    entry.getEntryForm.mockResolvedValue(form({ kind: 'card-taxes', title: 'Impuestos de la tarjeta' }))
+    fireEvent.click(within(taxes).getByRole('button', { name: 'Pagar' }))
+    await flush()
+    expect(entry.getEntryForm).toHaveBeenLastCalledWith(library, { kind: 'card-taxes', prefill: { cardId: 'c1', month: '2026-11' } })
   })
 
   it('loads by hand, names what to fix by field and keeps what was typed', async () => {

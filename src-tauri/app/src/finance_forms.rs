@@ -208,6 +208,7 @@ pub(crate) fn menu() -> Vec<MenuGroup> {
             items: vec![
                 item("service-payment", "Pagar un servicio", "Luz, internet, alquiler…"),
                 item("card-payment", "Pagar la tarjeta", "Las cuotas que vencen"),
+                item("card-taxes", "Pagar los impuestos de la tarjeta", "Sellos y cargos que el resumen suma a las cuotas"),
                 item("loan-payment", "Pagar una cuota de préstamo", "Con lo que pagaste"),
             ],
         },
@@ -252,7 +253,7 @@ pub(crate) struct Catalog {
 
 pub(crate) fn catalog(connection: &Connection) -> rusqlite::Result<Catalog> {
     let mut statement = connection.prepare(
-        "SELECT name FROM finance_movements WHERE kind='expense' AND card_purchase_id IS NULL AND loan_id IS NULL AND service_id IS NULL
+        "SELECT name FROM finance_movements WHERE kind='expense' AND card_purchase_id IS NULL AND loan_id IS NULL AND service_id IS NULL AND card_id IS NULL
          GROUP BY name ORDER BY MAX(date) DESC LIMIT 40",
     )?;
     let recent_names = statement.query_map([], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
@@ -324,7 +325,8 @@ pub(crate) fn build(connection: &Connection, catalog: &Catalog, kind: &str, id: 
     let stale: &[&str] = match changed.as_deref() {
         Some("serviceId") => &["amount", "currency"],
         Some("loanId") => &["amount", "number"],
-        Some("cardId") | Some("month") if kind == "card-payment" => &["installments"],
+        Some("cardId") | Some("month") if kind == "card-payment" => &["installments", "taxes", "currency"],
+        Some("cardId") if kind == "card-taxes" => &["amount", "currency"],
         _ => &[],
     };
     let mut values = stored_values;
@@ -340,7 +342,8 @@ pub(crate) fn build(connection: &Connection, catalog: &Catalog, kind: &str, id: 
         "salary" => Some(salary_form(connection, catalog, editing)?),
         "payment" => Some(payment_form(connection, catalog, &values)?),
         "card-purchase" => Some(purchase_form(catalog, &values, editing)),
-        "card-payment" => Some(card_payment_form(catalog, &values)),
+        "card-payment" => Some(card_payment_form(connection, catalog, &values)?),
+        "card-taxes" => Some(card_taxes_form(connection, catalog, &values)?),
         "loan-payment" => Some(loan_payment_form(catalog, &values)),
         "service-payment" => Some(service_payment_form(connection, catalog, &values)?),
         "savings" => Some(savings_form(catalog, &values)),
@@ -412,7 +415,7 @@ fn stored_values(connection: &Connection, catalog: &Catalog, kind: &str, id: &st
     let object = |value: Value| value.as_object().cloned().unwrap_or_default();
     Ok(match kind {
         "movement" | "expense" | "income" | "salary" => model::load_movement(connection, id)?.map(|movement| {
-            let form = if movement.card_purchase_id.is_some() || movement.loan_id.is_some() || movement.service_id.is_some() {
+            let form = if movement.is_payment() {
                 "payment"
             } else if movement.kind == "income" && movement.category_id.as_deref() == Some(CATEGORY_SALARY.0) {
                 "salary"
@@ -584,6 +587,8 @@ fn payment_form(connection: &Connection, catalog: &Catalog, values: &Values) -> 
             what = format!("Cuota {}/{} de {}", movement.installment_number.unwrap_or(1), loan.loan.installment_count, loan.loan.name);
         } else if let Some(service) = movement.service_id.as_deref().and_then(|id| catalog.services.iter().find(|service| service.id == id)) {
             what = format!("{} de {}", service.name, movement.service_month.as_deref().map(month_label).unwrap_or_default());
+        } else if let Some(card) = movement.card_id.as_deref().and_then(|id| catalog.cards.iter().find(|card| card.id == id)) {
+            what = format!("Impuestos de {} · resumen de {}", card.name, movement.card_month.as_deref().map(month_label).unwrap_or_default());
         }
     }
     let currency = movement.as_ref().map(|movement| movement.currency.clone()).unwrap_or_else(|| "ARS".into());
@@ -629,7 +634,7 @@ fn purchase_form(catalog: &Catalog, values: &Values, editing: bool) -> EntryForm
     form
 }
 
-fn card_payment_form(catalog: &Catalog, values: &Values) -> EntryForm {
+fn card_payment_form(connection: &Connection, catalog: &Catalog, values: &Values) -> rusqlite::Result<EntryForm> {
     let card_id = text(values, "cardId").or_else(|| catalog.cards.first().map(|card| card.id.clone())).unwrap_or_default();
     let month = text(values, "month").filter(|month| crate::finance::valid_month(month)).unwrap_or_else(current_month);
     let due = model::card_installments(&catalog.purchases, &card_id, &month).into_iter().filter(|installment| installment.paid.is_none()).collect::<Vec<_>>();
@@ -659,13 +664,45 @@ fn card_payment_form(catalog: &Catalog, values: &Values) -> EntryForm {
         let total = totals.iter().map(|(currency, amount)| money_text(*amount, currency)).collect::<Vec<_>>().join(" + ");
         fields.push(Field::checks("installments", "Cuotas a pagar", options).required().help(format!("Todas: {total}.")));
     }
+    // The summary's taxes, when they are still to pay: optional, they can go later.
+    let taxes = model::card_taxes_payments(connection)?;
+    if let Some(card_taxes) = model::card_taxes_of(&catalog.purchases, &taxes, &card_id, &month).filter(|card_taxes| card_taxes.paid.is_none()) {
+        fields.push(Field::money("taxes", "Impuestos adicionales", &card_taxes.currency).help(taxes_help(connection, &card_id, "Si todavía no los sabés, los pagás después desde Pagos.")?));
+    }
     fields.push(date_field());
     push_account(&mut fields, catalog);
     let form = form("card-payment", "Pagar la tarjeta", "Pagar", fields);
     if catalog.cards.is_empty() {
-        return with_intro(form, "Todavía no tenés tarjetas. Creá una desde Cargar → Tarjeta.");
+        return Ok(with_intro(form, "Todavía no tenés tarjetas. Creá una desde Cargar → Tarjeta."));
     }
-    form
+    Ok(form)
+}
+
+/// What the taxes of a card are, and what they were the last time: only a reminder.
+fn taxes_help(connection: &Connection, card_id: &str, tail: &str) -> rusqlite::Result<String> {
+    let last = model::last_card_taxes(connection, card_id)?
+        .map(|(amount, currency)| format!(" La vez anterior pagaste {}.", money_text(cents(&amount), &currency)))
+        .unwrap_or_default();
+    Ok(format!("Sellos y otros cargos que el resumen suma a las cuotas.{last} {tail}").trim_end().to_string())
+}
+
+/// The taxes of a card's summary, paid with what they cost that month.
+fn card_taxes_form(connection: &Connection, catalog: &Catalog, values: &Values) -> rusqlite::Result<EntryForm> {
+    let card_id = text(values, "cardId").or_else(|| catalog.cards.first().map(|card| card.id.clone())).unwrap_or_default();
+    let month = text(values, "month").filter(|month| crate::finance::valid_month(month)).unwrap_or_else(current_month);
+    let currency = model::last_card_taxes(connection, &card_id)?.map(|(_, currency)| currency).unwrap_or_else(|| "ARS".into());
+    let mut fields = vec![
+        Field::select("cardId", "Tarjeta", Catalog::named(&catalog.cards)).required().default(card_id.clone()).reload(),
+        Field::month("month", "Resumen de").default(month),
+        Field::money("amount", "Lo que pagaste de impuestos", &currency).required().help(taxes_help(connection, &card_id, "")?),
+        date_field(),
+    ];
+    push_account(&mut fields, catalog);
+    let form = form("card-taxes", "Impuestos de la tarjeta", "Pagar", fields);
+    if catalog.cards.is_empty() {
+        return Ok(with_intro(form, "Todavía no tenés tarjetas. Creá una desde Cargar → Tarjeta."));
+    }
+    Ok(form)
 }
 
 fn loan_payment_form(catalog: &Catalog, values: &Values) -> EntryForm {

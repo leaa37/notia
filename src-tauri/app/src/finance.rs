@@ -427,6 +427,8 @@ pub(crate) fn day_label(date: &str) -> String {
 pub(crate) const CATEGORY_SERVICES: (&str, &str) = ("category-services", "Servicios");
 /// The category of every loan installment.
 pub(crate) const CATEGORY_LOANS: (&str, &str) = ("category-loans", "Préstamos");
+/// The category of the taxes of a card's summary.
+pub(crate) const CATEGORY_TAXES: (&str, &str) = ("category-taxes", "Impuestos");
 /// The income category of the salary.
 pub(crate) const CATEGORY_SALARY: (&str, &str) = ("category-salary", "Sueldo");
 pub(crate) const CATEGORY_OTHER: (&str, &str) = ("category-other", "Otros");
@@ -441,7 +443,7 @@ const DEFAULT_EXPENSE_CATEGORIES: [(&str, &str); 12] = [
     ("category-leisure", "Salidas y ocio"),
     ("category-clothing", "Ropa"),
     ("category-education", "Educación"),
-    ("category-taxes", "Impuestos"),
+    CATEGORY_TAXES,
     CATEGORY_SERVICES,
     CATEGORY_LOANS,
     CATEGORY_OTHER,

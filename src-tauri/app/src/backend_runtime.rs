@@ -1299,6 +1299,7 @@ impl TauriBackendToolExecutor {
             "save_finance_salary",
             "save_finance_card_purchase",
             "pay_finance_card",
+            "pay_finance_card_taxes",
             "pay_finance_loan_installment",
             "pay_finance_service",
             "save_finance_savings_movement",

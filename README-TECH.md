@@ -14237,3 +14237,74 @@ Antes, los porcentajes del presupuesto estaban fijos en el código (80 % y 100 %
   - Los únicos errores de la página fueron el clima y la cotización del dólar, que no llegan a internet desde el entorno de prueba.
 - App: capturas con Paparazzi del Resumen con la tarjeta, el aviso en amarillo y en rojo (oscuro y claro) y el formulario con los umbrales.
 
+## Finanzas: impuestos del resumen de una tarjeta (2026-12-02)
+
+El resumen de una tarjeta no son solo las cuotas: suma impuestos (sellos y otros cargos) que cambian cada mes. Ahora se pagan como un servicio: sin importe hasta pagarlos, y con lo que costaron ese mes. Solo existen cuando ese mes el resumen de la tarjeta tiene cuotas.
+
+### Esquema 39 (`database.rs`)
+
+- `finance_movements` agrega:
+  - `card_id`, con `REFERENCES finance_cards(id) ON DELETE SET NULL`;
+  - `card_month` (`YYYY-MM`);
+  - el índice único parcial `idx_finance_movements_card_taxes (card_id, card_month) WHERE card_id IS NOT NULL`, para que haya un pago de impuestos por tarjeta y mes.
+- Borrar la tarjeta deja el pago como gasto suelto, igual que las cuotas ya pagadas.
+- `row_sync` no se toca: sus triggers solo nombran la clave.
+- La prueba `version_39_pays_the_taxes_of_a_card_once_a_month` cubre que no haya dos pagos del mismo mes y que el pago quede al borrar la tarjeta.
+
+### Modelo y escrituras
+
+- `Movement` agrega `card_id`/`card_month` y `is_payment()`, que ahora también cuenta los impuestos. Ese método reemplaza las tres comprobaciones repetidas en ops, formularios y herramientas.
+- `model::card_taxes_of(states, taxes, card, month)` devuelve `Some(CardTaxes { paid, currency })` en dos casos:
+  - alguna compra de la tarjeta tiene una cuota **de ese mes**, pagada o no;
+  - los impuestos ya se pagaron.
+  Las cuotas atrasadas de otros meses no abren impuestos nuevos: los suyos son los del resumen de su mes.
+- `card-taxes` (`pay_card_taxes`):
+  - recibe la tarjeta, el mes (por defecto el actual), `amount` obligatorio, la moneda (la del pago anterior o ARS), la fecha y la cuenta;
+  - rechaza en `month` si no hay resumen ese mes o si ya se pagó («… ya están pagados (el 05/11)»);
+  - guarda «Impuestos de Visa» en la categoría «Impuestos» (`CATEGORY_TAXES`, `category-taxes`, creada de nuevo si se borró);
+  - permite deshacer.
+- `card-payment` acepta un `taxes` opcional: después de las cuotas paga los impuestos del mismo resumen con `pay_card_taxes`. El mensaje suma «Impuestos: $ 2.800.» y el `Deshacer` borra todo junto. Un error de impuestos vuelve en `taxes` (`rename_error`) o en `month`.
+- Editar el pago usa el formulario «Pago». En `what` dice «Impuestos de Visa · resumen de noviembre 2026», y «Deshacer el pago» los deja pendientes de nuevo.
+
+### Lo que se muestra
+
+- `CardMonth.taxes`, en `finance_payments`:
+  - `null` si ese mes no hay resumen;
+  - si están pagados, su importe suma al `total` de la tarjeta y al `paid` del mes.
+- `Commitments`: cada tarjeta con resumen agrega una fila `card-taxes`, «Impuestos de Visa», sin importe hasta pagarla.
+- `unknown_note(services, loans, card_taxes)` nombra lo que no tiene importe: «1 servicio, 1 cuota de préstamo y los impuestos de 1 tarjeta». Eso llega a «Falta pagar» en Pagos, en el Resumen y en el inicio.
+- El movimiento lleva como detalle «Visa · resumen de noviembre 2026».
+- Web y app:
+  - fila «Impuestos adicionales» al final de las cuotas de la tarjeta, con «Pagar» (abre `card-taxes` con la tarjeta y el mes) o «Pagados» con su importe (abre el pago);
+  - en el Resumen, «Impuestos · Sin pagar» con «Pagar».
+- Formularios:
+  - «Pagar los impuestos de la tarjeta» en el menú «Cargar»;
+  - en «Pagar la tarjeta», el campo «Impuestos adicionales», solo mientras falten pagar;
+  - la ayuda recuerda lo pagado la vez anterior, solo como recordatorio.
+  - Al cambiar la tarjeta o el mes, la recarga descarta los impuestos escritos.
+
+### Asistente
+
+- Nueva herramienta `pay_finance_card_taxes` (`card`, `amount`, `month`, `currency`, `date`, `account`), registrada en:
+  - `FINANCE_WRITE_TOOLS`;
+  - `catalog.rs`;
+  - `backend_runtime.rs`;
+  - `tool_schemas.json`.
+- `pay_finance_card` acepta `taxes`.
+- La guía distingue «pagué la Visa» (cuotas, y los impuestos si dijo cuánto) de «pagué los impuestos de la Visa». Si no dijo el importe, el asistente lo pregunta.
+
+### Validaciones
+
+- `cargo test -p notia-app`: 437 aprobados y 2 fallidos, los de siempre (`meeting::…a_meeting_whose_session_is_gone_finishes_with_its_lines` y `telegram_service::…endpoint_accepts_standard_bot_token_shape`). `notia-backend-core`: 839 aprobados. `clippy`: sin avisos en Finanzas.
+  - Finanzas: 30 pruebas, todas pasan; incluye `a_card_summary_has_its_taxes_paid_with_what_they_cost`, `what_is_missing_names_services_loans_and_card_taxes` y `the_assistant_pays_the_taxes_of_a_card_with_or_without_its_installments`;
+  - base de datos: 16 pruebas, todas pasan.
+- Web: `vitest run` (772 pruebas), `tsc` y `eslint` limpios. La prueba de Pagos cubre la fila sin pagar, «Falta pagar» con los impuestos y que «Pagar» abra `card-taxes` con la tarjeta y el mes.
+- En el navegador, contra el servidor headless con datos nuevos:
+  - una compra en 3 cuotas;
+  - la fila sin importe y «Falta pagar» con «los impuestos de 1 tarjeta»;
+  - el pago con $ 3.500 y la fila «Pagados»;
+  - el mes siguiente, cuotas e impuestos juntos desde el Resumen: «2 cuotas de Visa pagadas: $ 60.000. Impuestos: $ 2.800.»;
+  - un mes sin cuotas, sin fila;
+  - sin errores de página propios: el clima y el dólar no llegan a internet desde el entorno de prueba.
+- App: capturas de Pagos con una tarjeta con los impuestos sin pagar y otra con los impuestos pagados.
+

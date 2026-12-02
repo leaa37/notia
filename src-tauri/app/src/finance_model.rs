@@ -97,8 +97,18 @@ pub struct Movement {
     pub card_purchase_id: Option<String>,
     pub loan_id: Option<String>,
     pub installment_number: Option<u32>,
+    /// The taxes of a card's summary: the card and the month (`YYYY-MM`).
+    pub card_id: Option<String>,
+    pub card_month: Option<String>,
     pub source: String,
     pub created_at: String,
+}
+
+impl Movement {
+    /// It pays something: an installment, a service's month or a card's taxes.
+    pub fn is_payment(&self) -> bool {
+        self.card_purchase_id.is_some() || self.loan_id.is_some() || self.service_id.is_some() || self.card_id.is_some()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -204,7 +214,8 @@ pub(crate) fn list_purchases(connection: &Connection) -> ReadResult<Vec<CardPurc
     )
 }
 
-const MOVEMENT_COLUMNS: &str = "id,kind,name,category_id,account_id,amount,currency,date,service_id,service_month,card_purchase_id,loan_id,installment_number,source,created_at";
+const MOVEMENT_COLUMNS: &str =
+    "id,kind,name,category_id,account_id,amount,currency,date,service_id,service_month,card_purchase_id,loan_id,installment_number,source,created_at,card_id,card_month";
 
 fn movement_from(row: &Row<'_>) -> rusqlite::Result<Movement> {
     Ok(Movement {
@@ -223,6 +234,8 @@ fn movement_from(row: &Row<'_>) -> rusqlite::Result<Movement> {
         installment_number: row.get(12)?,
         source: row.get(13)?,
         created_at: row.get(14)?,
+        card_id: row.get(15)?,
+        card_month: row.get(16)?,
     })
 }
 
@@ -550,6 +563,41 @@ pub(crate) fn services_of_month(connection: &Connection, month: &str) -> ReadRes
             })
         })
         .collect())
+}
+
+/// The taxes of a card's summary in a month (stamps and other charges added
+/// to the installments): paid with what they cost, as a service.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CardTaxes {
+    pub paid: Option<Payment>,
+    /// The payment's, or pesos before paying.
+    pub currency: String,
+}
+
+/// Every payment of a card's taxes.
+pub(crate) fn card_taxes_payments(connection: &Connection) -> ReadResult<Vec<Movement>> {
+    payments(connection, "card_id")
+}
+
+/// What a card asks of taxes in `month`: only when that month's summary has
+/// installments of the card (or the taxes were paid already). Without a
+/// summary there is nothing to pay, and nothing shows.
+pub(crate) fn card_taxes_of(states: &[PurchaseState], taxes: &[Movement], card_id: &str, month: &str) -> Option<CardTaxes> {
+    let paid = taxes.iter().find(|movement| movement.card_id.as_deref() == Some(card_id) && movement.card_month.as_deref() == Some(month));
+    let summary = states.iter().filter(|state| state.purchase.card_id == card_id).any(|state| state.installments.iter().any(|installment| installment.month == month));
+    (summary || paid.is_some()).then(|| CardTaxes { paid: paid.map(Payment::of), currency: paid.map_or_else(|| "ARS".to_string(), |movement| movement.currency.clone()) })
+}
+
+/// The last taxes paid of a card, to remind what they were (never as what they will be).
+pub(crate) fn last_card_taxes(connection: &Connection, card_id: &str) -> ReadResult<Option<(String, String)>> {
+    connection
+        .query_row(
+            "SELECT amount,currency FROM finance_movements WHERE card_id=?1 ORDER BY card_month DESC, date DESC, created_at DESC LIMIT 1",
+            [card_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
 }
 
 /// The last payment of a service, to remind what it was (never as what it will be).
