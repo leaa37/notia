@@ -2465,7 +2465,10 @@ impl Worker {
             let stopped = run.cancelled.load(Ordering::SeqCst);
             match response {
                 // The run finished before the cancel reached it.
-                BackendResponse::Result { response } => return Ok(response),
+                BackendResponse::Result { response } => {
+                    crate::backend_runtime::log_request_done(runtime, "telegram", &run.context, response.rounds);
+                    return Ok(response);
+                }
                 BackendResponse::Operation { status } | BackendResponse::Resumed { status, .. } if stopped => {
                     if let Some(operation) = status.operation {
                         self.cancel_operation(&run.context, &run.idempotency_key, operation);

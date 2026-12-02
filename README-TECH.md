@@ -14370,3 +14370,65 @@ Las cuentas («Banco», «Efectivo») eran opcionales y no aportaban nada: habí
   - la prueba completa de Finanzas (`run.js`, con exportación a Excel) pasa sin errores de página.
 - App: compila; capturas de Movimientos sin cuenta.
 
+
+## Agente: respuestas que son solo un dato suelto (2026-12-02)
+
+**Reporte.** En Telegram, a una pregunta el bot respondió «mappings» y a otra «2026-12-02T02:34:26.700Z». Al escribirle «reintentá», respondió bien.
+
+**Investigación.**
+- **Formato y envío.** El texto no lo arma Notia:
+  - los parsers del stream y de la respuesta entera de Ollama leen solo `message.content`;
+  - `clean_answer_text` solo quita `<think>` y llamadas escritas como texto;
+  - `markdown_to_telegram_html` escapa todo el HTML, así que un marcado filtrado se vería entero y no como una palabra suelta.
+- **No es metadata de Ollama.** `created_at` de Ollama Cloud trae nanosegundos («…46.65683468Z»), no milisegundos. Ninguna herramienta tiene un parámetro `mappings`, y Rust no formatea fechas con milisegundos.
+- **Reproducción.** Se usó la configuración de la persona (`deepseek-v4-pro:0813`, Thinking apagado):
+  - 30 reenvíos de la primera ronda del pedido real (saludo, gastos, agenda, dólar, recordatorio y pagos);
+  - 18 turnos completos con el servidor headless, datos de Finanzas y un proxy que registró cada pedido y respuesta (finanzas, presupuesto, dólar, agenda, salud, gimnasio y un gasto con confirmación), incluidas las rondas que siguen a una herramienta.
+  - Ninguna respuesta fue solo un fragmento. En la prueba del arreglo, el modelo real sí escribió **«plan»**, una línea en blanco y la respuesta buena. Fue la ronda siguiente a un timestamp inyectado por el proxy.
+- **Conclusión.** Es el modelo:
+  - con Thinking apagado, a veces arranca la respuesta con una palabra técnica suelta: «plan» acá, «article» el 2026-11-16 (mismo modelo y Thinking apagado);
+  - cuando además corta ahí, o escribe solo un pedazo de dato, la persona recibe nada más que eso;
+  - reintentar lo resuelve, como mostró «reintentá».
+- **Sin registro del turno.** Telegram solo registraba los turnos que fallaban, así que no había forma de ver qué pasó en esos turnos.
+
+**Arreglo** (`backend-core/src/answer_fragment.rs`, `agent::run_agent_inner`).
+- **Qué es un fragmento.** `answer_fragment(texto)` da `Timestamp`, `Word` o nada, para un texto de hasta 64 caracteres. No cuenta comillas, backticks, negrita ni el punto final.
+  - **Es fragmento:**
+    - una fecha y hora ISO, con zona o sin ella (`2026-12-02T02:34:26.700Z`, `2026-12-02 02:34`);
+    - una sola palabra que empieza en minúscula y tiene solo letras ASCII, dígitos y `_ . -` («mappings», «created_at», «data.items»).
+  - **No es fragmento:**
+    - una respuesta en castellano, con mayúscula, signos de apertura, emojis, tildes o espacios;
+    - un número suelto, una fecha sin hora o un enlace;
+    - lo que pase de 64 caracteres.
+- **Palabra delante de la respuesta.** `without_stray_lead` quita una primera línea que es una palabra técnica (`Word`) cuando le sigue una respuesta: de «plan», línea en blanco, «Para mañana…» queda «Para mañana…».
+  - Se aplica al mensaje del modelo antes de todo lo demás: la respuesta, la nota y el historial del turno.
+  - Un timestamp o un enlace en la primera línea no se quitan, porque pueden ser parte de la respuesta.
+  - Si la palabra ya se transmitió en streaming, la web muestra igual la respuesta limpia al terminar (verificado).
+- **Solo un fragmento.** Una ronda sin herramientas que responde solo un fragmento no cierra el turno:
+  - Se agrega la corrección `fragment_correction`: «Tu respuesta fue solo «…», un dato suelto que no responde el pedido. Respondé ahora el último mensaje de la persona con oraciones completas…; si ese dato era justo la respuesta, decilo en una oración». Después se vuelve a pedir la ronda.
+  - Se pide hasta dos veces (`MAX_FRAGMENT_RETRIES`); la tercera respuesta va como venga.
+  - Con notas del agente, el fragmento no es la respuesta del turno (`answers_with_notes`): las notas se guardan y el turno sigue.
+  - Con otras herramientas, el fragmento no se publica como nota (`AssistantNote`).
+- **Alcance.** Vale para todo lo que usa el agente: Telegram, el chat de la app, Tareas IA y Acciones IA.
+- **Costo de una falsa alarma.** Una respuesta real que es una sola palabra técnica, como un nombre de archivo, cuesta una ronda más, en la que el modelo la dice en una oración.
+- **Registro**, sin el texto. Todo se ve con `docker logs <contenedor> 2>&1 | grep notia:`.
+  - `[notia:turno] <request> la ronda N empezó con una palabra suelta: se quitó`.
+  - `[notia:turno] <request> la ronda N respondió solo una palabra suelta|una fecha y hora suelta (X caracteres): se vuelve a pedir`.
+  - `backend-core` suma la dependencia `log` para estas líneas.
+  - El turno terminado de Telegram ahora deja `[notia:telegram] la solicitud … terminó en N rondas; herramientas: …` (`log_request_done`), como el chat.
+
+**Contratos.** No cambian los tipos del protocolo ni la web. El módulo público nuevo es `answer_fragment`, con `AnswerFragment`, `answer_fragment`, `without_stray_lead` y `fragment_correction`.
+
+**Validaciones.**
+- `cargo test -p notia-backend-core`: 844 pasan. Pruebas nuevas:
+  - `answer_fragment::tests`: fragmentos, respuestas que no lo son, la palabra delante de la respuesta y que la corrección cita el dato;
+  - `agent::tests::a_stray_fragment_is_asked_again`: se vuelve a pedir dos veces y la tercera va como venga; con una nota, el fragmento no es respuesta ni nota; «plan» delante de la respuesta se va en la misma ronda.
+- Cuatro pruebas del agente respondían «respuesta», «hecho» o «recovered». Ahora responden con mayúscula y punto, porque esas palabras sueltas cuentan como fragmento.
+- `cargo test -p notia-app`: 439 pasan y 2 fallan, ajenas a este cambio:
+  - `endpoint_accepts_standard_bot_token_shape` comparte estado global con otra prueba y pasa sola;
+  - `a_meeting_whose_session_is_gone_finishes_with_its_lines` falla siempre en Linux, porque `release_lost_session` solo existe en Windows y Android.
+- De punta a punta, con el servidor headless, el modelo real y un proxy que reemplaza una respuesta:
+  - «mappings» en la primera ronda: se vuelve a pedir, el turno consulta Finanzas y responde bien;
+  - un timestamp en la ronda en streaming que sigue a `list_agenda`: se vuelve a pedir y responde bien;
+  - «plan», línea en blanco y la respuesta: la web muestra solo la respuesta.
+  - Cada caso deja su línea `notia:turno`. Seis turnos más con el modelo real, sin reemplazos, respondieron normal.

@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+use super::answer_fragment::{answer_fragment, fragment_correction, without_stray_lead};
 use super::catalog::{
     authorize_tool_call, project_tool_catalog, tool_policy, AuthorizationPrincipal, ToolCatalogProjection, ToolPolicy,
 };
@@ -289,6 +290,9 @@ impl Default for AgentRuntimeOptions {
 /// Consecutive rounds that only repeat calls already made before the run is
 /// asked for its answer without tools.
 const MAX_STALLED_ROUNDS: u32 = 3;
+/// Times a turn is asked again after answering only a stray fragment (see
+/// `answer_fragment`); the answer after them goes as it is.
+const MAX_FRAGMENT_RETRIES: u32 = 2;
 /// Waits before each new attempt of a provider call that failed and may
 /// pass (the last one repeats); see `max_provider_retries`.
 const PROVIDER_RETRY_PAUSES: [std::time::Duration; 2] =
@@ -521,6 +525,7 @@ fn run_agent_inner(
     let mut empty_responses = 0;
     let mut pending_action_corrections = 0;
     let mut finance_corrections = 0;
+    let mut fragment_retries = 0;
     let mut had_tool_result = false;
     let mut streamed_in_turn = false;
     let mut stalled_rounds = 0;
@@ -758,7 +763,16 @@ fn run_agent_inner(
             )?;
         }
         streamed_in_turn |= streamed_content;
-        let provider_message = provider_response.message;
+        let mut provider_message = provider_response.message;
+        // A stray word on its own line before the answer («plan») goes.
+        if let Some(answer) = without_stray_lead(&provider_message.content).map(str::to_string) {
+            log::info!(
+                target: "notia_turn",
+                "[notia:turno] {} la ronda {rounds} empezó con una palabra suelta: se quitó",
+                request.context.request_id,
+            );
+            provider_message.content = answer;
+        }
         let mut content = provider_message.content.trim().to_string();
         let calls = provider_message
             .tool_calls
@@ -809,6 +823,22 @@ fn run_agent_inner(
                         false,
                     ),
                 );
+            }
+            // A stray word or timestamp instead of the answer is asked
+            // again, as the person would with «reintentá».
+            if !summarized && fragment_retries < MAX_FRAGMENT_RETRIES && has_rounds_left(rounds, options) {
+                if let Some(fragment) = answer_fragment(&content) {
+                    fragment_retries += 1;
+                    log::info!(
+                        target: "notia_turn",
+                        "[notia:turno] {} la ronda {rounds} respondió solo {} ({} caracteres): se vuelve a pedir",
+                        request.context.request_id,
+                        fragment.label(),
+                        content.chars().count(),
+                    );
+                    messages.push(system_correction(&fragment_correction(&content)));
+                    continue;
+                }
             }
             let can_continue = pending_action_corrections < options.max_pending_action_corrections
                 && has_rounds_left(rounds, options);
@@ -881,13 +911,16 @@ fn run_agent_inner(
         // are saved and the run ends with it. Asking another round made the
         // model answer again, and the person got the same answer twice. An
         // answer that only announces a step, or a turn that may write
-        // Finanzas (its answer is checked), keeps going as before.
+        // Finanzas (its answer is checked), keeps going as before. A stray
+        // fragment is neither an answer nor a note: the run goes on.
+        let fragment = answer_fragment(&content).is_some();
         let answers_with_notes = !content.is_empty()
+            && !fragment
             && !answer_only
             && calls.iter().all(|call| tool_policy(&call.name) == ToolPolicy::Memory)
             && !offers_finance_writes(request, &tools)
             && !announces_pending_step(request, options, control, &content, tool_results.len(), true);
-        if !content.is_empty() && !answers_with_notes {
+        if !content.is_empty() && !fragment && !answers_with_notes {
             emit(
                 events,
                 options,
@@ -2168,7 +2201,7 @@ mod tests {
             responses: Mutex::new(vec![ProviderResponse {
                 message: ProviderMessage {
                     role: ProviderMessageRole::Assistant,
-                    content: "respuesta".into(),
+                    content: "Respuesta lista.".into(),
                     images: Vec::new(),
                     tool_calls: Vec::new(),
                     tool_name: None,
@@ -2187,7 +2220,7 @@ mod tests {
             &AgentRuntimeOptions::default(),
         )
         .expect("published turn completes");
-        assert_eq!(response.response.markdown, "respuesta");
+        assert_eq!(response.response.markdown, "Respuesta lista.");
     }
 
     #[test]
@@ -2559,6 +2592,79 @@ mod tests {
         assert_eq!(*provider.calls.lock().expect("calls"), 2);
     }
 
+    fn run_with(provider: &Provider, events: &VecEventSink) -> AgentResponse {
+        run_agent_inner(
+            provider,
+            &read_executor(),
+            &NoopAgentState,
+            events,
+            &request(vec![tool("add_agent_talk", false), tool("read_library_documents", true)]),
+            &principal(),
+            &RequestControl::new(None),
+            &AgentRuntimeOptions::default(),
+            None,
+            None,
+            None,
+        )
+        .expect("answered")
+    }
+
+    /// Seen on Telegram: the turn answered «mappings» or a bare timestamp,
+    /// and «reintentá» got the real answer. The round is asked again.
+    #[test]
+    fn a_stray_fragment_is_asked_again() {
+        let provider = Provider {
+            responses: Mutex::new(vec![
+                assistant("mappings", Vec::new()),
+                assistant("2026-12-02T02:34:26.700Z", Vec::new()),
+                assistant("Este mes llevás $ 161.300 gastados.", Vec::new()),
+            ]),
+            calls: Mutex::new(0),
+        };
+        let response = run_with(&provider, &VecEventSink::default());
+        assert_eq!(response.response.markdown, "Este mes llevás $ 161.300 gastados.");
+        assert_eq!(*provider.calls.lock().expect("calls"), 3);
+
+        // With a note of its own, a fragment is no answer and no note.
+        let note = ProviderToolCall {
+            id: "call-1".into(),
+            name: "add_agent_talk".into(),
+            arguments: serde_json::json!({"observation": "Pregunta corto."}),
+        };
+        let provider = Provider {
+            responses: Mutex::new(vec![
+                assistant("mappings", vec![note]),
+                assistant("¡Hola! ¿En qué te ayudo?", Vec::new()),
+            ]),
+            calls: Mutex::new(0),
+        };
+        let events = VecEventSink::default();
+        let response = run_with(&provider, &events);
+        assert_eq!(response.response.markdown, "¡Hola! ¿En qué te ayudo?");
+        assert!(!events.events().iter().any(|event| matches!(event, BackendEvent::AssistantNote { .. })));
+
+        // It is asked twice at most; then the answer goes as it is.
+        let provider = Provider {
+            responses: Mutex::new(vec![
+                assistant("presupuesto.md", Vec::new()),
+                assistant("presupuesto.md", Vec::new()),
+                assistant("presupuesto.md", Vec::new()),
+            ]),
+            calls: Mutex::new(0),
+        };
+        assert_eq!(run_with(&provider, &VecEventSink::default()).response.markdown, "presupuesto.md");
+        assert_eq!(*provider.calls.lock().expect("calls"), 3);
+
+        // Seen with the real model: «plan», a blank line and the answer.
+        // The word goes and the answer stays, in one round.
+        let provider = Provider {
+            responses: Mutex::new(vec![assistant("plan\n\nPara mañana no tenés nada agendado.", Vec::new())]),
+            calls: Mutex::new(0),
+        };
+        assert_eq!(run_with(&provider, &VecEventSink::default()).response.markdown, "Para mañana no tenés nada agendado.");
+        assert_eq!(*provider.calls.lock().expect("calls"), 1);
+    }
+
     #[test]
     fn confirm_all_runs_the_later_changes_of_the_request_without_asking() {
         let executor = read_executor();
@@ -2694,7 +2800,7 @@ mod tests {
                 ProviderResponse {
                     message: ProviderMessage {
                         role: ProviderMessageRole::Assistant,
-                        content: "respuesta".into(),
+                        content: "Respuesta lista.".into(),
                         images: Vec::new(),
                         tool_calls: Vec::new(),
                         tool_name: None,
@@ -2726,7 +2832,7 @@ mod tests {
             &AgentRuntimeOptions::default(),
         )
         .expect("agent completes");
-        assert_eq!(response.response.markdown, "respuesta");
+        assert_eq!(response.response.markdown, "Respuesta lista.");
         assert_eq!(*executor.executions.lock().expect("executions"), 1);
         assert!(events
             .events()
@@ -3382,7 +3488,7 @@ mod tests {
                 ProviderResponse {
                     message: ProviderMessage {
                         role: ProviderMessageRole::Assistant,
-                        content: "hecho".into(),
+                        content: "Hecho.".into(),
                         images: Vec::new(),
                         tool_calls: Vec::new(),
                         tool_name: None,
@@ -3415,7 +3521,7 @@ mod tests {
             &options,
         )
         .expect("agent completes");
-        assert_eq!(response.response.markdown, "hecho");
+        assert_eq!(response.response.markdown, "Hecho.");
         assert_eq!(*executor.executions.lock().expect("executions"), 1);
     }
 
@@ -3707,7 +3813,7 @@ mod tests {
                 ProviderResponse {
                     message: ProviderMessage {
                         role: ProviderMessageRole::Assistant,
-                        content: "recovered".into(),
+                        content: "Recuperado.".into(),
                         images: Vec::new(),
                         tool_calls: Vec::new(),
                         tool_name: None,
@@ -3755,7 +3861,7 @@ mod tests {
             &AgentRuntimeOptions::default(),
         )
         .expect("agent completes");
-        assert_eq!(result.response.markdown, "recovered");
+        assert_eq!(result.response.markdown, "Recuperado.");
         assert_eq!(*executor.calls.lock().expect("calls"), 2);
     }
 
