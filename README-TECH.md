@@ -14491,3 +14491,19 @@ Las cuentas («Banco», «Efectivo») eran opcionales y no aportaban nada: habí
   - `cargo test -p notia-backend-core`: 844 pasan.
 - **Web.** Vitest de Finanzas: 20 pasan. La fila del préstamo muestra «$ 62.000» y «… de $ 744.000 en total», y «Falta pagar» suma la cuota.
 - **App.** `./gradlew :app:compileDebugKotlin` compila.
+
+## Finanzas: «En qué se fue» sin centavos en la app (2026-12-14)
+
+La tarjeta «En qué se fue» del Resumen sirve para ver más o menos en qué se fue la plata, no el importe exacto. La web ya la mostraba sin centavos (`formatAmount(…, 0)` en `FinanceOverviewTab.tsx`). La app Android, en cambio, usaba `money()`, que muestra los centavos cuando el importe los tiene.
+
+**App** (`leaa37/notia-finance-android`).
+- `ui/Format.kt` suma `roundMoney(amount, currency)`: redondea a pesos o dólares enteros (`RoundingMode.HALF_UP`, como `Intl.NumberFormat` en la web) y usa el mismo formato que `money()`.
+- `CategoryLine` (`ui/Screens.kt`) usa `roundMoney` para lo gastado en la categoría y para «Quedan $ X de $ Y» y «Te pasaste $ X del presupuesto de $ Y».
+- El resto de la app sigue con `money()` y sus centavos: Pagos, Movimientos, formularios y el resto de las tarjetas.
+
+**Rust y web** no cambian: los importes siguen llegando exactos y el redondeo es solo de presentación.
+
+**Validaciones.**
+- `./gradlew :app:compileDebugKotlin` compila.
+- No hay pruebas unitarias de Kotlin en la app.
+

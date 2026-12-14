@@ -92,7 +92,7 @@ La pantalla tiene cinco pestañas; en Resumen, Pagos y Movimientos las flechas j
   - **Pagos del mes**: cada servicio, tarjeta y préstamo del mes como pagado, pendiente o atrasado, con **Pagar** al lado, y cuánto pagaste y cuánto falta. **Falta pagar** suma lo que tiene importe (las cuotas de tarjeta y de préstamo) y nombra lo que todavía no lo tiene: «$ 90.000 + 2 servicios».
   - **Ritmo del mes**: gasto por día, en cuánto cierra el mes si seguís así, cuántos gastos cargaste y el más grande.
   - **Presupuestos**: los que están en amarillo o en rojo este mes, los rojos primero. Tocá uno para cambiarlo.
-  - **En qué se fue**: cada categoría con su porcentaje y su presupuesto, en amarillo o rojo según los umbrales de ese presupuesto.
+  - **En qué se fue**: cada categoría con su porcentaje y su presupuesto, en amarillo o rojo según los umbrales de ese presupuesto. Los importes van redondeados, sin centavos: alcanza con ver más o menos en qué se fue la plata.
   - **Últimos 6 meses** de ingresos y gastos, **Lo que debés** en cada tarjeta (con las cuotas de los próximos tres meses) y en préstamos, **Ahorro**, **Mayores gastos** y **Últimos movimientos**.
   - Sin nada cargado, muestra por dónde empezar.
 - **Pagos**, lo de todos los meses:
