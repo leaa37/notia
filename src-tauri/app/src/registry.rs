@@ -196,6 +196,7 @@ fn route(command: &str) -> Option<Route> {
         "finance_overview" => finance_overview,
         "finance_movements" => finance_movements,
         "finance_payments" => finance_payments,
+        "finance_metrics" => finance_metrics,
         "finance_savings" => finance_savings,
         "finance_dollar_quotes" => finance_dollar_quotes,
         "finance_session" => finance_session,
@@ -507,6 +508,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "finance_overview",
     "finance_movements",
     "finance_payments",
+    "finance_metrics",
     "finance_savings",
     "finance_dollar_quotes",
     "finance_session",
@@ -1468,6 +1470,10 @@ fn finance_movements(app: &AppHandle, _window_label: &str, command: &str, args: 
 
 fn finance_payments(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
     Ok(Dispatch::Ready(reply_result(crate::finance_screen::finance_payments(app.clone(), arg(command, args, "payload")?))))
+}
+
+fn finance_metrics(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    Ok(Dispatch::Ready(reply_result(crate::finance_metrics::finance_metrics(app.clone(), arg(command, args, "payload")?))))
 }
 
 fn finance_savings(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {

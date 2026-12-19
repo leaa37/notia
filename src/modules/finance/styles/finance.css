@@ -448,3 +448,43 @@
   .finance-menu__items { grid-template-columns: 1fr; }
 }
 .finance-payments__projection { grid-column: 1 / -1; }
+.finance-debt-group { display: flex; flex-direction: column; gap: 10px; padding: 14px 0; border-top: 1px solid var(--fin-line-soft); }
+.finance-debt-groups { display: flex; flex-direction: column; }
+.finance-debt-groups > .finance-debt-group:first-child { padding-top: 0; border-top: 0; }
+.finance-debt-group__figures strong { font-size: 18px; }
+.finance-debt-group--total { padding: 14px; border: 1px solid var(--fin-line); border-radius: 12px; background: var(--fin-elev); }
+/* Métricas: one color of the palette for each kind of expense. */
+.finance-series--cards { --series: var(--color-periwinkle); }
+.finance-series--loans { --series: var(--color-amber); }
+.finance-series--services { --series: var(--color-violet); }
+.finance-series--card-taxes { --series: var(--color-gold); }
+.finance-series--other { --series: var(--color-slate); }
+.finance-swatch[class*='finance-series--'] { background: var(--series); }
+.finance-swatch--expected { background: color-mix(in srgb, var(--fin-muted) 45%, transparent); }
+.finance-swatch--estimated { background: repeating-linear-gradient(135deg, var(--fin-muted) 0 2px, transparent 2px 4px); }
+.finance-metrics { display: flex; flex-direction: column; gap: 16px; }
+.finance-metrics__legend { margin-top: 12px; }
+.finance-metrics__kinds .finance-pay-row__name { display: inline-flex; align-items: center; gap: 6px; }
+.finance-metrics__notes { margin: 12px 0 0; padding-left: 18px; font-size: 12px; color: var(--fin-muted); display: flex; flex-direction: column; gap: 4px; }
+.finance-metrics-chart { display: grid; gap: 6px; height: 240px; }
+.finance-metrics-chart__month { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; height: 100%; padding: 6px 0 4px; border: 1px solid transparent; border-radius: 10px; background: none; color: inherit; font: inherit; cursor: pointer; }
+.finance-metrics-chart__month.is-projected { background: color-mix(in srgb, var(--fin-line) 22%, transparent); }
+.finance-metrics-chart__month.is-selected { border-color: var(--fin-teal); }
+.finance-metrics-chart__month:focus-visible { outline: 2px solid var(--fin-teal); outline-offset: 2px; }
+.finance-metrics-chart__total { font-size: 11px; color: var(--fin-soft); white-space: nowrap; min-height: 14px; }
+.finance-metrics-chart__bar { flex: 1; display: flex; align-items: flex-end; justify-content: center; width: 100%; min-height: 0; }
+.finance-metrics-chart__stack { display: flex; flex-direction: column-reverse; width: min(28px, 70%); min-height: 2px; border-radius: 6px 6px 2px 2px; overflow: hidden; }
+.finance-metrics-chart__part { flex-basis: 0; min-height: 1px; background: var(--series); }
+.finance-metrics-chart__part.is-expected { background: color-mix(in srgb, var(--series) 45%, transparent); }
+.finance-metrics-chart__part.is-estimated { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--series) 75%, transparent) 0 3px, color-mix(in srgb, var(--series) 22%, transparent) 3px 6px); }
+.finance-metrics-chart__label { font-size: 11px; color: var(--fin-muted); white-space: nowrap; overflow: hidden; max-width: 100%; }
+.finance-metrics-chart__month.is-current .finance-metrics-chart__label { color: var(--fin-text); font-weight: 600; }
+.finance-landscape { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; overflow: hidden; background: var(--fin-ink); }
+.finance-landscape__stage { flex-shrink: 0; box-sizing: border-box; width: 100vw; height: 100vh; padding: 16px 20px; display: flex; flex-direction: column; gap: 12px; }
+.finance-landscape__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.finance-landscape__head h2 { margin: 0; font-size: 18px; }
+.finance-landscape .finance-metrics-chart { flex: 1; height: auto; min-height: 0; }
+/* A phone held upright: the chart lies down by itself. */
+@media (orientation: portrait) and (max-width: 700px) {
+  .finance-landscape__stage { width: 100vh; height: 100vw; transform: rotate(90deg); }
+}

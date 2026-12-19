@@ -618,9 +618,14 @@ fn later_months_are_projected_with_each_installment_in_its_month() {
     assert_eq!((debts.loans[0].remaining.as_str(), debts.loans[0].installments_left), ("120000.00", 4));
     assert_eq!(amounts(&debts.total), [("ARS", "250000.00")]);
     assert_eq!(debts.last_month, Some(crate::finance::month_label(&after)), "the chair's last installment and the loan's");
-    // The next months: card and loan installments.
-    let upcoming = debts.upcoming.iter().map(|due| amounts(&due.amounts).into_iter().map(|(_, amount)| amount.to_string()).collect::<Vec<_>>()).collect::<Vec<_>>();
-    assert_eq!(upcoming, [vec!["80000.00".to_string()], vec!["50000.00".to_string()], vec![]]);
+    // Cards and loans apart, and both together: what is left and what comes next.
+    let pesos = |list: &[screen::MonthDue]| list.iter().map(|due| due.amounts.iter().map(|money| money.amount.clone()).collect::<Vec<_>>().join("+")).collect::<Vec<_>>();
+    assert_eq!((amounts(&debts.card_summary.remaining), amounts(&debts.card_summary.paid)), (vec![("ARS", "130000.00")], vec![]));
+    assert_eq!(pesos(&debts.card_summary.upcoming), ["50000.00", "20000.00", ""], "the fridge and the chair, then the chair");
+    assert_eq!(amounts(&debts.loan_summary.remaining), [("ARS", "120000.00")]);
+    assert_eq!(pesos(&debts.loan_summary.upcoming), ["30000.00", "30000.00", ""]);
+    assert_eq!(pesos(&debts.upcoming), ["80000.00", "50000.00", ""]);
+    assert_eq!(debts.card_summary.last_month, Some(crate::finance::month_label(&after)));
 
     // The next month is a projection: what is before it is paid in its month.
     let projected = screen::payments(&connection, &next).unwrap();
@@ -653,8 +658,77 @@ fn later_months_are_projected_with_each_installment_in_its_month() {
     let now = screen::payments(&connection, &month).unwrap();
     assert_eq!(now.cards[0].pending_count, 2, "the late one and this month's");
     // Paying the loan pays the late installment first.
-    apply(&connection, "loan-payment", None, json!({ "loanId": "banco" }));
+    apply(&connection, "loan-payment", None, json!({ "loanId": "banco", "amount": "31000" }));
     let now = screen::payments(&connection, &month).unwrap();
     assert_eq!((now.loans[0].late_count, now.loans[0].late_amount.as_deref()), (0, None));
+    // What was paid counts on its side, with what it cost.
+    let debts = screen::overview(&connection, &month).unwrap().debts;
+    assert_eq!((amounts(&debts.card_summary.paid), amounts(&debts.card_summary.remaining)), (vec![("ARS", "50000.00")], vec![("ARS", "80000.00")]));
+    assert_eq!((amounts(&debts.loan_summary.paid), amounts(&debts.loan_summary.remaining)), (vec![("ARS", "31000.00")], vec![("ARS", "90000.00")]));
+    assert_eq!((amounts(&debts.total), amounts(&debts.total_paid)), (vec![("ARS", "170000.00")], vec![("ARS", "81000.00")]));
 }
 
+
+#[test]
+fn metrics_show_what_was_paid_and_what_comes_by_kind() {
+    use crate::finance_metrics::{metrics, ExpenseKind};
+    let connection = database();
+    let month = current_month();
+    let day = |month: &str| format!("{month}-10");
+    let (one, two) = (add_months(&month, -1), add_months(&month, -2));
+    // Two months ago and last month: groceries and the internet.
+    apply(&connection, "expense", None, json!({ "name": "Super", "amount": "60000", "categoryId": "Otros", "date": day(&two) }));
+    apply(&connection, "expense", None, json!({ "name": "Super", "amount": "30000", "categoryId": "Otros", "date": day(&one) }));
+    apply(&connection, "service", None, json!({ "name": "Internet" }));
+    connection.execute("UPDATE finance_services SET created_at='0'", []).unwrap();
+    apply(&connection, "service-payment", None, json!({ "serviceId": "internet", "month": two, "amount": "40000", "date": day(&two) }));
+    apply(&connection, "service-payment", None, json!({ "serviceId": "internet", "month": one, "amount": "50000", "date": day(&one) }));
+    // From this month: a purchase in 3 installments and a loan in 4.
+    apply(&connection, "card", None, json!({ "name": "Visa" }));
+    apply(&connection, "card-purchase", None, json!({ "cardId": "Visa", "name": "Heladera", "total": "90000", "installmentCount": 3, "categoryId": "Hogar", "firstMonth": month }));
+    apply(&connection, "loan", None, json!({ "name": "Banco", "amount": "120000", "installmentCount": 4, "firstMonth": month }));
+
+    let view = metrics(&connection, &month).unwrap();
+    assert_eq!(view.months.len(), 9, "five months back, this one and three ahead");
+    let at = |month: &str| view.months.iter().find(|row| row.month == month).unwrap();
+    let value = |month: &str, kind: ExpenseKind| {
+        let value = at(month).values.iter().find(|value| value.key == kind).unwrap();
+        (value.paid.clone(), value.expected.clone(), value.estimated)
+    };
+    let pair = |paid: &str, expected: &str, estimated: bool| (paid.to_string(), expected.to_string(), estimated);
+
+    // What was paid, by kind and by the day it was paid.
+    assert_eq!(value(&one, ExpenseKind::Services), pair("50000.00", "0.00", false));
+    assert_eq!(value(&one, ExpenseKind::Other), pair("30000.00", "0.00", false));
+    assert_eq!(at(&two).total, "100000.00");
+    assert!(!at(&one).current && !at(&one).projected);
+
+    // This month: the installments due, and what the averages say.
+    assert!(at(&month).current);
+    assert_eq!(value(&month, ExpenseKind::Cards), pair("0.00", "30000.00", false));
+    assert_eq!(value(&month, ExpenseKind::Loans), pair("0.00", "30000.00", false));
+    assert_eq!(value(&month, ExpenseKind::Services), pair("0.00", "45000.00", true), "the average of its payments");
+    assert_eq!(value(&month, ExpenseKind::Other), pair("0.00", "45000.00", true), "the average of the complete months with expenses");
+    assert_eq!(value(&month, ExpenseKind::CardTaxes), pair("0.00", "0.00", false), "never paid: no estimate");
+
+    // Later months: each installment in its month, until they end.
+    let next = add_months(&month, 1);
+    assert!(at(&next).projected && at(&next).estimated);
+    assert_eq!(at(&next).total, "150000.00");
+    let last = add_months(&month, 3);
+    assert_eq!(value(&last, ExpenseKind::Cards), pair("0.00", "0.00", false), "the purchase ended");
+    assert_eq!(value(&last, ExpenseKind::Loans), pair("0.00", "30000.00", false));
+
+    // In short, by kind.
+    let cards = view.kinds.iter().find(|kind| kind.key == ExpenseKind::Cards).unwrap();
+    assert_eq!((cards.label, cards.next.as_str(), cards.next_estimated), ("Tarjetas", "30000.00", false));
+    let services = view.kinds.iter().find(|kind| kind.key == ExpenseKind::Services).unwrap();
+    assert_eq!((services.average.as_str(), services.next.as_str(), services.next_estimated), ("45000.00", "45000.00", true));
+    assert_eq!((view.next.as_str(), view.next_estimated), ("150000.00", true));
+
+    // Paying this month's installment moves it from expected to paid.
+    apply(&connection, "card-payment", None, json!({ "cardId": "Visa" }));
+    let view = metrics(&connection, &month).unwrap();
+    let cards = view.months.iter().find(|row| row.month == month).unwrap().values.iter().find(|value| value.key == ExpenseKind::Cards).unwrap().clone();
+    assert_eq!((cards.paid.as_str(), cards.expected.as_str()), ("30000.00", "0.00"));
+}

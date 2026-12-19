@@ -20,6 +20,7 @@ mod finance_budgets;
 mod finance_entry;
 mod finance_export;
 mod finance_forms;
+mod finance_metrics;
 mod finance_model;
 mod finance_ops;
 mod finance_screen;

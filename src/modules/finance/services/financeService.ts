@@ -2,7 +2,7 @@ import { callBackend } from '../../../services/transport'
 import type { NotiaLibrary } from '../../../types/notia'
 import type { FinanceDevQueryResult, FinanceDevTable } from '../types/financeTypes'
 import { financeContext } from '../types/financeTypes'
-import type { FinanceMovements, FinanceOverview, FinancePayments, FinanceSavings, FinanceSearch, MovementFilter } from '../types/financeScreen'
+import type { FinanceMetrics, FinanceMovements, FinanceOverview, FinancePayments, FinanceSavings, FinanceSearch, MovementFilter } from '../types/financeScreen'
 
 // The tabs of Finanzas read what `finance_screen.rs` builds; nothing is
 // computed here.
@@ -15,6 +15,11 @@ export function getFinanceOverview(library: NotiaLibrary, month: string): Promis
 /** «Pagos»: services, cards and loans of a month. */
 export function getFinancePayments(library: NotiaLibrary, month: string): Promise<FinancePayments> {
   return callBackend<FinancePayments>('finance_payments', { payload: { context: financeContext(library), month } })
+}
+
+/** «Métricas»: what was paid by kind in the last months, and what comes. */
+export function getFinanceMetrics(library: NotiaLibrary): Promise<FinanceMetrics> {
+  return callBackend<FinanceMetrics>('finance_metrics', { payload: { context: financeContext(library) } })
 }
 
 /** «Movimientos» of a month, filtered by Rust. */

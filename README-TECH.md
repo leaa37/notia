@@ -14560,3 +14560,102 @@ La tarjeta «En qué se fue» del Resumen sirve para ver más o menos en qué se
   - `a_card_purchase_is_paid_installment_by_installment` y `a_card_summary_has_its_taxes_paid_with_what_they_cost` esperaban que un mes futuro arrastrara las cuotas del actual; ahora esperan solo las de ese mes.
 - **Web.** Vitest de Finanzas: 20 pasan; el Resumen muestra «Para no deber nada…». `tsc -p tsconfig.app.json --noEmit` y eslint, sin errores.
 - **App.** `./gradlew :app:compileDebugKotlin` compila.
+
+## Finanzas: deudas de tarjetas y préstamos por separado, y la pestaña Métricas (2026-12-18)
+
+**El pedido.**
+- «Lo que debés» mostraba una sola cifra para tarjetas y préstamos, y «Cuotas que vienen» también las mezclaba. Son deudas distintas: cada una necesita lo pagado, lo que se debe y lo que viene. El total de ambas va aparte.
+- Una pestaña nueva, **Métricas**, con un gráfico de lo que se viene pagando y de lo que viene en los próximos meses, por tipo de gasto. El gráfico tiene que poder verse en horizontal.
+
+**Rust: las deudas (`finance_screen.rs`).**
+- `DebtSummary { paid, remaining, upcoming, lastMonth }`: lo pagado y lo que falta de las compras o los préstamos en curso, sus cuotas de los próximos tres meses y el mes de su última cuota sin pagar.
+- `Debts`:
+  - suma `cardSummary`, `loanSummary` y `totalPaid`;
+  - `cardTotal` es el mismo valor que `cardSummary.remaining`;
+  - `total`, `upcoming` y `lastMonth` siguen siendo de tarjetas y préstamos juntos.
+- `debts()` arma un `DebtTally` por tarjeta, otro por préstamo y uno por grupo:
+  - cada cuota suma a lo pagado o a lo que falta;
+  - si vence en uno de los tres meses siguientes, suma también a `upcoming`;
+  - el total sale de juntar los dos grupos (`merge`).
+- En un mes proyectado, «pagado» incluye las cuotas anteriores que la proyección da por pagadas, con su importe esperado.
+
+**Rust: las métricas (`finance_metrics.rs`, comando `finance_metrics`).**
+- Contrato: recibe `{ payload: { context } }` y devuelve `Metrics`:
+  - `currentMonth`;
+  - `series`: los tipos con su nombre;
+  - `months`: cinco meses pasados, el actual y tres que vienen. Cada mes trae `label` («dic 26»), `longLabel`, `current`, `projected`, `values` por tipo (`paid`, `expected`, `estimated`), `paid`, `expected`, `total` y `estimated`;
+  - `kinds`: por tipo, el promedio mensual y lo del mes que viene;
+  - `average`, `next` y `nextEstimated`;
+  - `notes`: cómo se estimó.
+- Tipos de gasto (`ExpenseKind`, en kebab-case), según el movimiento:
+  - `cards`: cuota de una compra con tarjeta;
+  - `loans`: cuota de préstamo;
+  - `services`: pago de servicio;
+  - `card-taxes`: impuestos del resumen;
+  - `other`: el resto de los gastos.
+- Solo pesos: los gastos y las cuotas en dólares no entran, y las notas lo dicen.
+- Lo pagado: los gastos de cada mes, por la fecha del pago.
+- Lo que falta, en el mes actual y en los tres que vienen. Cada mes posterior usa los estados proyectados de compras y préstamos, como Pagos:
+  - cuotas de tarjeta sin pagar (`card_installments`) y la cuota del préstamo del mes, exactas. En el mes actual entran también las atrasadas;
+  - servicios sin pagar: el promedio de sus últimos tres pagos en pesos. Un servicio que nunca se pagó en pesos no se estima, y una nota lo dice;
+  - impuestos de una tarjeta, cuando tiene resumen ese mes y no están pagados: el promedio de sus últimos tres pagos;
+  - otros gastos: el promedio de los últimos tres meses completos que tienen gastos, menos lo que ya se gastó en el mes.
+- Estas tres estimaciones van con `estimated: true` y solo existen en esta vista. Pagos, el Resumen y «Falta pagar» siguen sin poner importe a un servicio antes de pagarlo.
+- Se registró en `registry.rs`: el match, `COMMAND_NAMES` y el wrapper.
+
+**Asistente.**
+- La descripción de `get_finance_month` dice que las deudas vienen por separado para tarjetas y préstamos, y además juntas.
+- `prompt_guidance` pide usar `debts.cardSummary` y `debts.loanSummary` para cada una, y no sumarlas salvo que pidan el total.
+
+**Web (`src/modules/finance`).**
+- «Lo que debés» se arma con `DebtGroup`. Hay hasta tres grupos:
+  - **Tarjetas**: Pagado, Debés, «Hasta …», cada tarjeta y «Próximas cuotas»;
+  - **Préstamos**: lo mismo, con la barra de cada préstamo;
+  - **Total: tarjetas + préstamos**, solo cuando hay de los dos, con «Terminás en …».
+- Cada grupo es una `<section aria-label>`. En un mes proyectado, «Pagado» pasa a «Pagado para entonces» y el subtítulo dice «Desde {mes}, si pagás cada cuota en su mes».
+- `FinanceMetricsTab`:
+  - **El resumen**: «Pagás por mes» y «El mes que viene» (con «≈» cuando hay estimaciones).
+  - **El gráfico**: barras apiladas en una grilla CSS. Cada mes es un botón con `aria-pressed` y una etiqueta con su total y «proyección».
+    - Lo pagado va lleno, lo que falta (`is-expected`) translúcido y lo estimado (`is-estimated`) rayado.
+    - La leyenda explica los tres.
+  - **Debajo del gráfico**: el detalle del mes elegido (el actual por defecto), la lista por tipo de gasto y las notas.
+  - **«Ver en horizontal»** abre un diálogo a pantalla completa:
+    - pide `requestFullscreen` y `screen.orientation.lock('landscape')`; si el navegador no deja, en una pantalla angosta y vertical el CSS gira el gráfico 90°;
+    - Escape o «Cerrar» lo cierran.
+- Colores de las series, todos de la paleta:
+  - tarjetas: periwinkle;
+  - préstamos: ámbar;
+  - servicios: violeta;
+  - impuestos: oro;
+  - otros: slate.
+
+**App (`leaa37/notia-finance-android`).**
+- La pestaña **Métricas** va entre Pagos y Movimientos. Su ícono de barras es un `ImageVector` propio, porque `material-icons-core` no lo trae.
+- `MetricsScreen`:
+  - el gráfico es un `Canvas` por mes, dentro de una fila de meses seleccionables. Las etiquetas usan `FitText` para que entren nueve meses en un teléfono;
+  - lo pagado va lleno, lo que falta con alfa y lo estimado rayado;
+  - leyenda, detalle del mes, lista por tipo y notas, como en la web.
+- **«Horizontal»** abre un `Dialog` a pantalla completa con el gráfico solo:
+  - pone `SCREEN_ORIENTATION_SENSOR_LANDSCAPE` y al cerrarlo vuelve a `UNSPECIFIED`;
+  - si la actividad se recrea por el giro (`isChangingConfigurations`), no la toca. El estado abierto y el mes elegido viven en `rememberSaveable`, así que el diálogo sigue abierto después de girar.
+- `DebtsCard` repite los tres grupos de la web.
+- `Models.kt` lee `cardSummary`, `loanSummary`, `totalPaid` y `Metrics`. Se agregó el color `slate` al tema.
+
+**Validaciones.**
+- **Rust.**
+  - `cargo test -p notia-app --lib finance`: 34 pasan.
+  - La prueba de proyección comprueba también `cardSummary` y `loanSummary` (pagado, lo que falta y las próximas cuotas de cada grupo) y `total`/`totalPaid` después de pagar.
+  - La nueva `metrics_show_what_was_paid_and_what_comes_by_kind` cubre:
+    - nueve meses;
+    - las estimaciones de servicios y de otros gastos;
+    - el mes que viene con las cuotas exactas;
+    - impuestos sin estimar si nunca se pagaron;
+    - lo pagado de la tarjeta después de pagarla.
+  - `cargo test -p notia-app --lib registry`: 10 pasan (el comando nuevo está registrado).
+  - `cargo test -p notia-backend-core --lib`: 844 pasan (descripción y guía del asistente).
+- **Web.**
+  - Vitest de Finanzas: 21 pasan. El Resumen muestra el grupo «Tarjetas» sin total cuando no hay préstamos.
+  - La prueba nueva de Métricas cubre el resumen estimado, la elección de un mes, su detalle y abrir y cerrar la vista horizontal.
+  - `tsc -p tsconfig.app.json --noEmit` y `eslint src/modules/finance`: sin errores.
+- **App.** `./gradlew :app:compileDebugKotlin` compila.
+- **Pendiente.** No hay emulador en el entorno: el gráfico, la vista horizontal y el giro en un teléfono real quedan por probar a mano.

@@ -151,15 +151,28 @@ export interface LoanProgress {
   lastMonth: string | null
 }
 
-/** What is owed; in a projected month, from that month on. */
+/** Cards or loans on their own: paid of what is still running, what is left and what comes next. */
+export interface DebtSummary {
+  paid: Money[]
+  remaining: Money[]
+  /** Their installments of the next three months. */
+  upcoming: MonthDue[]
+  lastMonth: string | null
+}
+
+/** What is owed; in a projected month, from that month on. Cards and loans go apart; the totals add both. */
 export interface Debts {
   cards: CardDebt[]
   cardTotal: Money[]
-  /** Card and loan installments of the next three months. */
-  upcoming: MonthDue[]
+  cardSummary: DebtSummary
   loans: LoanProgress[]
+  loanSummary: DebtSummary
+  /** Cards and loans: installments of the next three months. */
+  upcoming: MonthDue[]
   /** Cards and loans: what is left to owe nothing. */
   total: Money[]
+  /** Cards and loans: paid of what is still running. */
+  totalPaid: Money[]
   /** The month of the last installment still to pay. */
   lastMonth: string | null
 }
@@ -337,4 +350,53 @@ export interface FinanceSavings {
   movements: SavingsRow[]
   quotes: Array<{ kind: string; name: string; buy: number; sell: number; updatedAt: string }>
   quotesError: string | null
+}
+
+/** A kind of expense of «Métricas»: each one is a series of the chart. */
+export type ExpenseKind = 'cards' | 'loans' | 'services' | 'card-taxes' | 'other'
+
+export interface MetricsValue {
+  key: ExpenseKind
+  /** Paid in the month, by the day of the payment. */
+  paid: string
+  /** Still to pay in the month: installments, or an estimate. */
+  expected: string
+  /** `expected` is an estimate (services, card taxes, other expenses). */
+  estimated: boolean
+}
+
+export interface MetricsMonth {
+  month: string
+  label: string
+  longLabel: string
+  current: boolean
+  /** After the current month: only what is expected. */
+  projected: boolean
+  values: MetricsValue[]
+  paid: string
+  expected: string
+  total: string
+  estimated: boolean
+}
+
+export interface KindSummary {
+  key: ExpenseKind
+  label: string
+  /** Paid a month, on average, in the last complete months with expenses. */
+  average: string
+  /** Expected next month. */
+  next: string
+  nextEstimated: boolean
+}
+
+/** «Métricas», as `finance_metrics.rs` builds it: in pesos. */
+export interface FinanceMetrics {
+  currentMonth: string
+  series: Array<{ key: ExpenseKind; label: string }>
+  months: MetricsMonth[]
+  kinds: KindSummary[]
+  average: string
+  next: string
+  nextEstimated: boolean
+  notes: string[]
 }

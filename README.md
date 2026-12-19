@@ -85,7 +85,7 @@ No hay tickets, productos, comercios, recibos con conceptos ni resúmenes de tar
 
 Cada formulario trae los valores de siempre y pide solo lo que falta. Los importes se escriben como siempre (`15.000,50`) y la moneda se elige al lado. Lo que falta o está mal aparece debajo de su campo y nada se guarda hasta corregirlo. **Un formulario no se cierra por accidente**: si cargaste algo, la cruz, **Cancelar**, **Escape** o un clic afuera preguntan antes de descartarlo. Después de guardar, el aviso de abajo trae **Deshacer**.
 
-La pantalla tiene cinco pestañas; en Resumen, Pagos y Movimientos las flechas junto al título cambian el mes (**Hoy** vuelve al actual):
+La pantalla tiene seis pestañas; en Resumen, Pagos y Movimientos las flechas junto al título cambian el mes (**Hoy** vuelve al actual):
 
 - **Resumen**:
   - **Te queda**: lo que entró (con el sueldo aparte), lo que gastaste comparado con el mes pasado, lo que ahorraste y lo que queda, con una barra de en qué se fue el ingreso.
@@ -93,7 +93,7 @@ La pantalla tiene cinco pestañas; en Resumen, Pagos y Movimientos las flechas j
   - **Ritmo del mes**: gasto por día, en cuánto cierra el mes si seguís así, cuántos gastos cargaste y el más grande.
   - **Presupuestos**: los que están en amarillo o en rojo este mes, los rojos primero. Tocá uno para cambiarlo.
   - **En qué se fue**: cada categoría con su porcentaje y su presupuesto, en amarillo o rojo según los umbrales de ese presupuesto. Los importes van redondeados, sin centavos: alcanza con ver más o menos en qué se fue la plata.
-  - **Últimos 6 meses** de ingresos y gastos, **Lo que debés** («Para no deber nada: $ X · terminás en …»: cada tarjeta y cada préstamo con lo que resta y hasta cuándo, y las cuotas de tarjetas y préstamos de los próximos tres meses), **Ahorro**, **Mayores gastos** y **Últimos movimientos**.
+  - **Últimos 6 meses** de ingresos y gastos, **Lo que debés**: las **tarjetas** y los **préstamos** por separado, cada grupo con lo que pagaste, lo que debés, hasta cuándo, cada tarjeta o préstamo con lo que resta y las cuotas de los próximos tres meses; si tenés de los dos, abajo va **Total: tarjetas + préstamos**, con lo mismo sumado y el mes en que terminás de deber, **Ahorro**, **Mayores gastos** y **Últimos movimientos**.
   - Un mes que todavía no llegó es una **proyección**: supone que cada cuota anterior se paga en su mes. Muestra solo las cuotas de ese mes, sin atrasadas, y lo que vas a deber desde ese mes. Así ves cuánto pagás el mes que viene, el otro y el otro, y cuándo dejás de deber.
   - Sin nada cargado, muestra por dónde empezar.
 - **Pagos**, lo de todos los meses:
@@ -101,6 +101,10 @@ La pantalla tiene cinco pestañas; en Resumen, Pagos y Movimientos las flechas j
   - cada **tarjeta** con las cuotas que vencen en el mes y las atrasadas, y sus **Impuestos adicionales** con **Pagar** (con lo que costaron). **Pagar** paga una cuota con un toque y **Pagar las N cuotas** paga todas. Abajo están sus compras en curso, con cuánto resta y hasta cuándo;
   - cada **préstamo** con la cuota del mes y su importe (y las atrasadas, con lo que suman, que entran en **Falta pagar**), y **Pagar cuota**, que paga primero la más vieja y viene con su importe para que lo confirmes o lo cambies.
   - En un mes que todavía no llegó, cada tarjeta y cada préstamo muestran solo las cuotas de ese mes: es la proyección de lo que vas a pagar.
+- **Métricas**: un gráfico de barras con lo que pagaste cada mes (los últimos cinco y el actual) y lo que viene en los tres siguientes, por tipo de gasto: tarjetas, préstamos, servicios, impuestos de tarjetas y otros gastos. Lo pagado va lleno, lo que falta pagar más claro y lo estimado rayado. Tocá un mes para ver su detalle. Arriba, cuánto pagás por mes en promedio y cuánto viene el mes que viene; abajo, lo mismo para cada tipo de gasto.
+  - Las cuotas de tarjetas y préstamos son exactas, cada una en su mes. Los servicios y los impuestos de cada tarjeta se estiman con el promedio de sus últimos tres pagos, y los otros gastos con el de los últimos tres meses completos: van marcados con «≈». Esas estimaciones quedan en Métricas; Pagos y el Resumen siguen sin poner importe a un servicio antes de pagarlo.
+  - Todo en pesos: lo que está en dólares no entra.
+  - **Ver en horizontal** muestra el gráfico solo, a pantalla completa y acostado (en el teléfono gira la pantalla); **Cerrar** o **Escape** vuelve.
 - **Movimientos**: los del mes, con filtros por tipo y categoría y búsqueda por nombre, categoría o importe. Tocar uno lo abre para editarlo o borrarlo; en un pago, **Deshacer el pago** lo deja pendiente otra vez.
   - **Todo el historial** busca en todos los meses a la vez.
   - **Exportar** baja los movimientos del mes, del año o de todo el historial a Excel (`.xlsx`, con los importes como números) o a CSV (separado por `;` y con coma decimal, como lo abre Excel en Argentina).
@@ -109,7 +113,7 @@ La pantalla tiene cinco pestañas; en Resumen, Pagos y Movimientos las flechas j
 
 En un espacio angosto (un teléfono, una tableta o con el Explorador abierto) la pantalla se acomoda en una columna, las pestañas se desplazan de costado y los botones de pagar ocupan todo el ancho. La pestaña **Dev** permite inspeccionar las tablas.
 
-**App de Android.** [Notia Finanzas](https://github.com/leaa37/notia-finance-android) tiene lo mismo en el teléfono: las mismas cinco pestañas, cargar, pagar, editar, buscar y exportar, y además carga sin conexión. Lo que cargás sin conexión espera en el teléfono y se manda solo; Notia lo aplica una sola vez aunque se reintente. Los formularios ocupan toda la pantalla y no se cierran deslizando. **Atrás** vuelve al Resumen y desde ahí sale de la app.
+**App de Android.** [Notia Finanzas](https://github.com/leaa37/notia-finance-android) tiene lo mismo en el teléfono: las mismas seis pestañas, cargar, pagar, editar, buscar y exportar, y además carga sin conexión. Lo que cargás sin conexión espera en el teléfono y se manda solo; Notia lo aplica una sola vez aunque se reintente. Los formularios ocupan toda la pantalla y no se cierran deslizando. **Atrás** vuelve al Resumen y desde ahí sale de la app.
 
 Finanzas se actualiza sola cuando el asistente guarda un cambio, desde el chat de la aplicación o desde Telegram, sin requerir que cierres y vuelvas a abrir la vista. Si falla una consulta, se muestra un error para reintentar.
 

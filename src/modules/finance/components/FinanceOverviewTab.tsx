@@ -1,10 +1,10 @@
-import { useCallback } from 'react'
+import { useCallback, type ReactNode } from 'react'
 import { ArrowRight, TrendingDown, TrendingUp } from 'lucide-react'
 import type { NotiaLibrary } from '../../../types/notia'
 import { getFinanceOverview } from '../services/financeService'
 import { useFinanceResource } from '../hooks/useFinanceResource'
-import { formatAmount, formatExact, formatMoneyList, formatPercent, formatSignedPercent, plural } from '../engines/financeFormat'
-import type { Balance, BudgetAlert, CategoryRow, Commitment, FinanceOverview, HistoryPoint } from '../types/financeScreen'
+import { formatAmount, formatExact, formatPercent, formatSignedPercent, plural } from '../engines/financeFormat'
+import type { Balance, BudgetAlert, CategoryRow, Commitment, DebtSummary, FinanceOverview, HistoryPoint } from '../types/financeScreen'
 import { useFinanceEntry, type FinanceEntryApi } from './entry/financeEntryContext'
 import { FinanceBar, FinanceCard, FinancePill, FinanceStatus, MoneyText, MovementList, PendingText } from './FinanceParts'
 import type { FinanceTab } from './FinanceScreen'
@@ -261,24 +261,50 @@ function HistoryCard({ points, current }: { points: HistoryPoint[]; current: str
 function DebtsCard({ view, onTab }: { view: FinanceOverview; onTab: (tab: FinanceTab) => void }) {
   const { debts } = view
   const nothing = debts.cards.length === 0 && debts.loans.length === 0
-  const total = `${view.projected ? `Desde ${view.label}, para` : 'Para'} no deber nada: ${formatMoneyList(debts.total, 0)}${debts.lastMonth ? ` · terminás en ${debts.lastMonth}` : ''}`
-  return <FinanceCard className="finance-span-6" title="Lo que debés" sub={nothing ? undefined : total} action={<button type="button" className="finance-link-button" onClick={() => onTab('payments')}>Ver Pagos</button>}>
-    {nothing ? <p className="finance-empty">Sin cuotas pendientes.</p> : <>
-      {debts.cards.map((card) => <div key={card.id} className="finance-debt">
-        <span className="finance-debt__name">{card.name}</span>
-        <span className="finance-debt__detail">{plural(card.installmentsLeft, 'cuota')} · hasta {card.lastMonth}</span>
-        <strong><MoneyText list={card.remaining} /></strong>
-      </div>)}
-      {debts.upcoming.some((due) => due.amounts.length > 0) && <div className="finance-upcoming">
-        <span className="finance-mono-label">Cuotas que vienen (tarjetas y préstamos)</span>
-        {debts.upcoming.map((due) => <div key={due.month} className="finance-upcoming__row"><span>{due.label}</span><strong><MoneyText list={due.amounts} empty="—" /></strong></div>)}
-      </div>}
-      {debts.loans.map((loan) => <div key={loan.id} className="finance-loan">
-        <div className="finance-loan__head"><span>{loan.name}</span><span className="finance-muted">{loan.paidCount}/{loan.count} cuotas · resta {formatAmount(loan.remaining, loan.currency, 0)}{loan.lastMonth ? ` · hasta ${loan.lastMonth}` : ''}</span></div>
-        <FinanceBar percent={loan.percent} label={`${loan.paidCount} de ${loan.count} cuotas`} />
-      </div>)}
-    </>}
+  const paidLabel = view.projected ? 'Pagado para entonces' : 'Pagado'
+  return <FinanceCard
+    className="finance-span-6"
+    title="Lo que debés"
+    sub={view.projected && !nothing ? `Desde ${view.label}, si pagás cada cuota en su mes` : undefined}
+    action={<button type="button" className="finance-link-button" onClick={() => onTab('payments')}>Ver Pagos</button>}
+  >
+    {nothing ? <p className="finance-empty">Sin cuotas pendientes.</p> : <div className="finance-debt-groups">
+      {debts.cards.length > 0 && <DebtGroup title="Tarjetas" summary={debts.cardSummary} paidLabel={paidLabel}>
+        {debts.cards.map((card) => <div key={card.id} className="finance-debt">
+          <span className="finance-debt__name">{card.name}</span>
+          <span className="finance-debt__detail">{plural(card.installmentsLeft, 'cuota')} · hasta {card.lastMonth}</span>
+          <strong><MoneyText list={card.remaining} /></strong>
+        </div>)}
+      </DebtGroup>}
+      {debts.loans.length > 0 && <DebtGroup title="Préstamos" summary={debts.loanSummary} paidLabel={paidLabel}>
+        {debts.loans.map((loan) => <div key={loan.id} className="finance-loan">
+          <div className="finance-loan__head"><span>{loan.name}</span><span className="finance-muted">{loan.paidCount}/{loan.count} cuotas · resta {formatAmount(loan.remaining, loan.currency, 0)}{loan.lastMonth ? ` · hasta ${loan.lastMonth}` : ''}</span></div>
+          <FinanceBar percent={loan.percent} label={`${loan.paidCount} de ${loan.count} cuotas`} />
+        </div>)}
+      </DebtGroup>}
+      {debts.cards.length > 0 && debts.loans.length > 0 && <DebtGroup title="Total: tarjetas + préstamos" summary={{ paid: debts.totalPaid, remaining: debts.total, upcoming: debts.upcoming, lastMonth: debts.lastMonth }} paidLabel={paidLabel} total />}
+    </div>}
   </FinanceCard>
+}
+
+/** Cards, loans or both: what was paid, what is owed and until when, and the next three months. */
+function DebtGroup({ title, summary, paidLabel, total = false, children }: { title: string; summary: DebtSummary; paidLabel: string; total?: boolean; children?: ReactNode }) {
+  return <section className={`finance-debt-group${total ? ' finance-debt-group--total' : ''}`} aria-label={title}>
+    <span className="finance-mono-label">{title}</span>
+    <div className="finance-split finance-debt-group__figures">
+      <div><span className="finance-card__sub">{paidLabel}</span><strong><MoneyText list={summary.paid} empty="$ 0" /></strong></div>
+      <div>
+        <span className="finance-card__sub">Debés</span>
+        <strong><MoneyText list={summary.remaining} empty="$ 0" /></strong>
+        {summary.lastMonth && <span className="finance-card__sub">{total ? 'Terminás en' : 'Hasta'} {summary.lastMonth}</span>}
+      </div>
+    </div>
+    {children}
+    {summary.upcoming.some((due) => due.amounts.length > 0) && <div className="finance-upcoming">
+      <span className="finance-mono-label">Próximas cuotas</span>
+      {summary.upcoming.map((due) => <div key={due.month} className="finance-upcoming__row"><span>{due.label}</span><strong><MoneyText list={due.amounts} empty="—" /></strong></div>)}
+    </div>}
+  </section>
 }
 
 function SavingsCard({ view, onTab }: { view: FinanceOverview; onTab: (tab: FinanceTab) => void }) {

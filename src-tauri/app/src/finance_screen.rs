@@ -289,18 +289,39 @@ pub struct LoanProgress {
     pub last_month: Option<String>,
 }
 
+/// Cards or loans on their own: what was paid of what is still running,
+/// what is left and what comes next.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DebtSummary {
+    /// Paid of the purchases or loans still running.
+    pub paid: Vec<Money>,
+    /// What is left: their unpaid installments.
+    pub remaining: Vec<Money>,
+    /// Their installments of the next three months.
+    pub upcoming: Vec<MonthDue>,
+    /// The month of their last installment still to pay.
+    pub last_month: Option<String>,
+}
+
 /// What is owed, in a projected month from that month on (see
-/// [`MonthNav::projected`]).
+/// [`MonthNav::projected`]). Cards and loans go apart; `total`, `upcoming`
+/// and `last_month` add both.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Debts {
     pub cards: Vec<CardDebt>,
+    /// What the cards still owe: the same as `card_summary.remaining`.
     pub card_total: Vec<Money>,
-    /// Card and loan installments of the next three months.
-    pub upcoming: Vec<MonthDue>,
+    pub card_summary: DebtSummary,
     pub loans: Vec<LoanProgress>,
+    pub loan_summary: DebtSummary,
+    /// Cards and loans: installments of the next three months.
+    pub upcoming: Vec<MonthDue>,
     /// Cards and loans: what is left to owe nothing.
     pub total: Vec<Money>,
+    /// Cards and loans: paid of what is still running.
+    pub total_paid: Vec<Money>,
     /// The month of the last installment still to pay: after it, nothing is owed.
     pub last_month: Option<String>,
 }
@@ -641,62 +662,102 @@ pub(crate) fn unknown_note(services: usize, card_taxes: usize) -> Option<String>
     }
 }
 
-fn debts(connection: &Connection, month: &str, purchases: &[PurchaseState], loans: &[model::LoanState]) -> FinanceCommandResult<Debts> {
-    // The latest month of an unpaid installment: when the debt ends.
-    let later = |last: &mut Option<String>, month: &str| {
-        if last.as_deref().is_none_or(|last| month > last) {
-            *last = Some(month.to_string());
+/// One installment, for the sums of what is owed.
+struct Due<'a> {
+    currency: &'a str,
+    month: &'a str,
+    amount: i128,
+    paid: Option<i128>,
+}
+
+/// The sums of a group of debts (cards or loans) as it is added up.
+#[derive(Default)]
+struct DebtTally {
+    paid: BTreeMap<String, i128>,
+    remaining: BTreeMap<String, i128>,
+    upcoming: [BTreeMap<String, i128>; 3],
+    last: Option<String>,
+}
+
+impl DebtTally {
+    /// Adds an installment of something still running; `months` are the
+    /// next three after the one shown.
+    fn add(&mut self, due: Due<'_>, months: &[String; 3]) {
+        if let Some(paid) = due.paid {
+            *self.paid.entry(due.currency.to_string()).or_default() += paid;
+            return;
         }
-    };
+        *self.remaining.entry(due.currency.to_string()).or_default() += due.amount;
+        if let Some(index) = months.iter().position(|month| month == due.month) {
+            *self.upcoming[index].entry(due.currency.to_string()).or_default() += due.amount;
+        }
+        if self.last.as_deref().is_none_or(|last| due.month > last) {
+            self.last = Some(due.month.to_string());
+        }
+    }
+
+    fn merge(&self, other: &DebtTally) -> DebtTally {
+        let sum = |a: &BTreeMap<String, i128>, b: &BTreeMap<String, i128>| {
+            let mut total = a.clone();
+            for (currency, amount) in b {
+                *total.entry(currency.clone()).or_default() += amount;
+            }
+            total
+        };
+        DebtTally {
+            paid: sum(&self.paid, &other.paid),
+            remaining: sum(&self.remaining, &other.remaining),
+            upcoming: std::array::from_fn(|index| sum(&self.upcoming[index], &other.upcoming[index])),
+            last: self.last.clone().max(other.last.clone()),
+        }
+    }
+
+    fn upcoming(&self, months: &[String; 3]) -> Vec<MonthDue> {
+        months.iter().zip(&self.upcoming).map(|(month, amounts)| MonthDue { label: month_label(month), month: month.clone(), amounts: money_list(amounts) }).collect()
+    }
+
+    fn summary(&self, months: &[String; 3]) -> DebtSummary {
+        DebtSummary {
+            paid: money_list(&self.paid),
+            remaining: money_list(&self.remaining),
+            upcoming: self.upcoming(months),
+            last_month: self.last.as_deref().map(month_label),
+        }
+    }
+}
+
+fn debts(connection: &Connection, month: &str, purchases: &[PurchaseState], loans: &[model::LoanState]) -> FinanceCommandResult<Debts> {
+    let months: [String; 3] = std::array::from_fn(|index| add_months(month, index as i32 + 1));
+    let mut all_cards = DebtTally::default();
     let mut cards = Vec::new();
-    let mut card_total = BTreeMap::new();
-    let mut total = BTreeMap::new();
-    let mut all_last: Option<String> = None;
     for card in model::list_cards(connection)? {
-        let mut remaining = BTreeMap::new();
+        let mut tally = DebtTally::default();
         let mut left = 0;
-        let mut last: Option<String> = None;
         for state in purchases.iter().filter(|state| state.purchase.card_id == card.id && !state.finished) {
-            *remaining.entry(state.purchase.currency.clone()).or_insert(0) += cents(&state.remaining);
-            *card_total.entry(state.purchase.currency.clone()).or_insert(0) += cents(&state.remaining);
-            *total.entry(state.purchase.currency.clone()).or_insert(0) += cents(&state.remaining);
             left += state.purchase.installment_count - state.paid_count;
-            for installment in state.installments.iter().filter(|installment| installment.paid.is_none()) {
-                later(&mut last, &installment.month);
-                later(&mut all_last, &installment.month);
+            for installment in &state.installments {
+                for group in [&mut tally, &mut all_cards] {
+                    let paid = installment.paid.as_ref().map(|paid| cents(&paid.amount));
+                    group.add(Due { currency: &state.purchase.currency, month: &installment.month, amount: cents(&installment.amount), paid }, &months);
+                }
             }
         }
         if left > 0 {
-            cards.push(CardDebt { id: card.id, name: card.name, remaining: money_list(&remaining), installments_left: left, last_month: last.map(|month| month_label(&month)) });
+            cards.push(CardDebt { id: card.id, name: card.name, remaining: money_list(&tally.remaining), installments_left: left, last_month: tally.last.as_deref().map(month_label) });
         }
     }
-    let upcoming = (1..=3)
-        .map(|offset| {
-            let point = add_months(month, offset);
-            let mut amounts = BTreeMap::new();
-            for state in purchases {
-                for installment in state.installments.iter().filter(|installment| installment.month == point && installment.paid.is_none()) {
-                    *amounts.entry(state.purchase.currency.clone()).or_insert(0) += cents(&installment.amount);
-                }
-            }
-            for state in loans {
-                for installment in state.installments.iter().filter(|installment| installment.month == point && installment.paid.is_none()) {
-                    *amounts.entry(state.loan.currency.clone()).or_insert(0) += cents(&installment.amount);
-                }
-            }
-            MonthDue { label: month_label(&point), month: point, amounts: money_list(&amounts) }
-        })
-        .collect();
+    let mut all_loans = DebtTally::default();
     let loans = loans
         .iter()
         .filter(|state| !state.finished)
         .map(|state| {
-            let mut last = None;
-            for installment in state.installments.iter().filter(|installment| installment.paid.is_none()) {
-                later(&mut last, &installment.month);
-                later(&mut all_last, &installment.month);
+            let mut tally = DebtTally::default();
+            for installment in &state.installments {
+                for group in [&mut tally, &mut all_loans] {
+                    let paid = installment.paid.as_ref().map(|paid| cents(&paid.amount));
+                    group.add(Due { currency: &state.loan.currency, month: &installment.month, amount: cents(&installment.amount), paid }, &months);
+                }
             }
-            *total.entry(state.loan.currency.clone()).or_insert(0) += state.remaining();
             LoanProgress {
                 id: state.loan.id.clone(),
                 name: state.loan.name.clone(),
@@ -708,11 +769,22 @@ fn debts(connection: &Connection, month: &str, purchases: &[PurchaseState], loan
                 percent: percent(i128::from(state.paid_count), i128::from(state.loan.installment_count)).unwrap_or(0.0),
                 remaining: format_cents(state.remaining()),
                 installments_left: state.installments.iter().filter(|installment| installment.paid.is_none()).count() as u32,
-                last_month: last.map(|month| month_label(&month)),
+                last_month: tally.last.as_deref().map(month_label),
             }
         })
         .collect();
-    Ok(Debts { cards, card_total: money_list(&card_total), upcoming, loans, total: money_list(&total), last_month: all_last.map(|month| month_label(&month)) })
+    let both = all_cards.merge(&all_loans);
+    Ok(Debts {
+        cards,
+        card_total: money_list(&all_cards.remaining),
+        card_summary: all_cards.summary(&months),
+        loans,
+        loan_summary: all_loans.summary(&months),
+        upcoming: both.upcoming(&months),
+        total: money_list(&both.remaining),
+        total_paid: money_list(&both.paid),
+        last_month: both.last.as_deref().map(month_label),
+    })
 }
 
 // ---------------------------------------------------------------------------

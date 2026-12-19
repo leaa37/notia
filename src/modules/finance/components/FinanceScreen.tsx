@@ -8,6 +8,7 @@ import { useNarrowContainer } from '../../../hooks/useNarrowContainer'
 import { formatMonthTitle } from '../engines/financeFormat'
 import { FinanceOverviewTab } from './FinanceOverviewTab'
 import { FinancePaymentsTab } from './FinancePaymentsTab'
+import { FinanceMetricsTab } from './FinanceMetricsTab'
 import { FinanceMovementsTab } from './FinanceMovementsTab'
 import { FinanceSavingsTab } from './FinanceSavingsTab'
 import { FinanceManageTab } from './FinanceManageTab'
@@ -16,17 +17,18 @@ import { FinanceEntryProvider } from './entry/FinanceEntryProvider'
 import { useFinanceEntry } from './entry/financeEntryContext'
 import '../styles/finance.css'
 
-export type FinanceTab = 'overview' | 'payments' | 'movements' | 'savings' | 'manage' | 'dev'
+export type FinanceTab = 'overview' | 'payments' | 'metrics' | 'movements' | 'savings' | 'manage' | 'dev'
 
 const TABS: Array<{ id: FinanceTab; label: string }> = [
   { id: 'overview', label: 'Resumen' },
   { id: 'payments', label: 'Pagos' },
+  { id: 'metrics', label: 'Métricas' },
   { id: 'movements', label: 'Movimientos' },
   { id: 'savings', label: 'Ahorro' },
   { id: 'manage', label: 'Administrar' },
 ]
 
-const TITLES: Partial<Record<FinanceTab, string>> = { savings: 'Ahorro', manage: 'Administrar', dev: 'Desarrollo' }
+const TITLES: Partial<Record<FinanceTab, string>> = { metrics: 'Métricas', savings: 'Ahorro', manage: 'Administrar', dev: 'Desarrollo' }
 
 /** Width of the view below which the phone layout applies. */
 const PHONE_MAX_WIDTH = 641
@@ -77,6 +79,7 @@ function FinanceScreenView({ library, phone, onRoot }: { library: NotiaLibrary; 
   const content: Record<FinanceTab, ReactNode> = {
     overview: <FinanceOverviewTab library={library} month={month} onTab={setTab} />,
     payments: <FinancePaymentsTab library={library} month={month} />,
+    metrics: <FinanceMetricsTab library={library} />,
     movements: <FinanceMovementsTab library={library} month={month} />,
     savings: <FinanceSavingsTab library={library} />,
     manage: <FinanceManageTab library={library} />,

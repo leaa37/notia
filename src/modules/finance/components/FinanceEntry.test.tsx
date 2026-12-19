@@ -3,12 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import type { NotiaLibrary } from '../../../types/notia'
 import type { EntryForm } from '../types/financeEntry'
-import { manage, movements, overview, payments, savings } from './financeTestData'
+import { manage, metrics, movements, overview, payments, savings } from './financeTestData'
 import { FinanceScreen } from './FinanceScreen'
 
 const service = vi.hoisted(() => ({
   getFinanceOverview: vi.fn(),
   getFinancePayments: vi.fn(),
+  getFinanceMetrics: vi.fn(),
   getFinanceMovements: vi.fn(),
   searchFinanceHistory: vi.fn(),
   getFinanceSavings: vi.fn(),
@@ -53,6 +54,7 @@ async function flush() {
 beforeEach(() => {
   service.getFinanceOverview.mockResolvedValue(overview)
   service.getFinancePayments.mockResolvedValue(payments)
+  service.getFinanceMetrics.mockResolvedValue(metrics)
   service.getFinanceMovements.mockResolvedValue(movements)
   service.getFinanceSavings.mockResolvedValue(savings)
   entry.getManage.mockResolvedValue(manage)
@@ -65,11 +67,11 @@ afterEach(() => {
 })
 
 describe('Finanzas', () => {
-  it('has Resumen, Pagos, Movimientos, Ahorro and Administrar, and nothing of tickets or products', async () => {
+  it('has Resumen, Pagos, Métricas, Movimientos, Ahorro and Administrar, and nothing of tickets or products', async () => {
     render(<FinanceScreen library={library} />)
     await flush()
     const tabs = screen.getAllByRole('tab').map((tab) => tab.textContent)
-    expect(tabs).toEqual(['Resumen', 'Pagos', 'Movimientos', 'Ahorro', 'Administrar', 'Dev'])
+    expect(tabs).toEqual(['Resumen', 'Pagos', 'Métricas', 'Movimientos', 'Ahorro', 'Administrar', 'Dev'])
     expect(screen.queryByText(/ticket|producto/i)).toBeNull()
   })
 
@@ -87,14 +89,37 @@ describe('Finanzas', () => {
     expect(within(alerts).getByText('Rojo')).toBeTruthy()
     expect(within(alerts).getByText('Te pasaste del presupuesto de Supermercado: llevás $ 280.000 de $ 250.000 (112 %).')).toBeTruthy()
     expect(screen.getByText(/que el mes pasado/)).toBeTruthy()
-    // What is left to owe nothing, and when it ends.
-    expect(screen.getByText('Para no deber nada: $ 540.000 · terminás en agosto 2027')).toBeTruthy()
+    // Cards and loans apart: what was paid, what is owed and until when.
+    const cards = screen.getByRole('region', { name: 'Tarjetas' })
+    expect(within(cards).getByText('$ 60.000')).toBeTruthy()
+    expect(within(cards).getByText('Hasta agosto 2027')).toBeTruthy()
+    expect(screen.queryByRole('region', { name: 'Total: tarjetas + préstamos' })).toBeNull()
     // Paying a service from the overview opens its form with the service.
     entry.getEntryForm.mockResolvedValue(form({ kind: 'service-payment', title: 'Pagar un servicio' }))
     const internet = screen.getByText('Internet').closest('li') as HTMLElement
     fireEvent.click(within(internet).getByRole('button', { name: 'Pagar' }))
     await flush()
     expect(entry.getEntryForm).toHaveBeenCalledWith(library, { kind: 'service-payment', prefill: { serviceId: 's1', month: '2026-11' } })
+  })
+
+  it('draws how payments go by kind, with the next months and a view lying down', async () => {
+    render(<FinanceScreen library={library} />)
+    await flush()
+    fireEvent.click(screen.getByRole('tab', { name: 'Métricas' }))
+    await flush()
+    expect(service.getFinanceMetrics).toHaveBeenCalledWith(library)
+    expect(screen.getByText('≈ $ 135.000')).toBeTruthy()
+    // The current month is chosen; touching another shows its detail.
+    expect(screen.getByRole('button', { name: 'noviembre 2026: $ 135.000', pressed: true })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'diciembre 2026: $ 135.000, proyección' }))
+    expect(screen.getByText('Proyección · ≈ $ 135.000')).toBeTruthy()
+    expect(screen.getByText('Estimado $ 45.000')).toBeTruthy()
+    // Lying down, across the whole screen, and back.
+    fireEvent.click(screen.getByRole('button', { name: 'Ver en horizontal' }))
+    const dialog = screen.getByRole('dialog', { name: 'Cómo venís pagando, en horizontal' })
+    expect(within(dialog).getAllByRole('button', { pressed: false }).length).toBeGreaterThan(0)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cerrar' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
   it('pays a card installment with one touch and can undo it', async () => {

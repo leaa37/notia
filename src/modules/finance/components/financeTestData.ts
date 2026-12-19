@@ -1,6 +1,6 @@
 // What the tests of the screen get from Rust.
 import type { ManageSection } from '../types/financeEntry'
-import type { FinanceMovements, FinanceOverview, FinancePayments, FinanceSavings } from '../types/financeScreen'
+import type { FinanceMetrics, FinanceMovements, FinanceOverview, FinancePayments, FinanceSavings, MetricsMonth } from '../types/financeScreen'
 
 const nav = { month: '2026-11', label: 'noviembre 2026', previous: '2026-10', next: '2026-12', isCurrent: true, projected: false }
 const pesos = (amount: string) => ({ currency: 'ARS', amount })
@@ -24,7 +24,7 @@ export const overview: FinanceOverview = {
   categories: [{ categoryId: 'category-supermarket', name: 'Supermercado', currency: 'ARS', amount: '280000.00', percent: 70, count: 4, budget: { id: 'b1', categoryId: 'category-supermarket', categoryName: 'Supermercado', currency: 'ARS', budget: '250000.00', spent: '280000.00', remaining: '-30000.00', percent: 112, warningPercent: 80, overPercent: 100, status: 'over' } }],
   budgetAlerts: [{ budgetId: 'b1', category: 'Supermercado', month: '2026-11', status: 'over', text: 'Te pasaste del presupuesto de Supermercado: llevás $ 280.000 de $ 250.000 (112 %).' }],
   history: ['06', '07', '08', '09', '10', '11'].map((month) => ({ month: `2026-${month}`, label: `${month}`, income: '1500000.00', expenses: '400000.00', saved: '0.00' })),
-  debts: { cards: [{ id: 'c1', name: 'Visa', remaining: [pesos('540000.00')], installmentsLeft: 9, lastMonth: 'agosto 2027' }], cardTotal: [pesos('540000.00')], upcoming: [], loans: [], total: [pesos('540000.00')], lastMonth: 'agosto 2027' },
+  debts: { cards: [{ id: 'c1', name: 'Visa', remaining: [pesos('540000.00')], installmentsLeft: 9, lastMonth: 'agosto 2027' }], cardTotal: [pesos('540000.00')], cardSummary: { paid: [pesos('60000.00')], remaining: [pesos('540000.00')], upcoming: [], lastMonth: 'agosto 2027' }, upcoming: [], loans: [], loanSummary: { paid: [], remaining: [], upcoming: [], lastMonth: null }, total: [pesos('540000.00')], totalPaid: [pesos('60000.00')], lastMonth: 'agosto 2027' },
   savings: [{ currency: 'ARS', balance: '300000.00', savedThisMonth: '100000.00' }],
   topExpenses: [{ id: 'm1', kind: 'expense', name: 'Coto', categoryId: 'category-supermarket', category: 'Supermercado', amount: '90000.00', currency: 'ARS', date: '2026-11-05', detail: null, tag: null }],
   recent: [],
@@ -75,3 +75,37 @@ export const manage: ManageSection[] = [
   { key: 'cards', title: 'Tarjetas', addKind: 'card', addLabel: 'Nueva tarjeta', empty: 'Sin tarjetas.', rows: [{ id: 'c1', kind: 'card', title: 'Visa', subtitle: '1 compra en curso', muted: false }] },
   { key: 'expense-categories', title: 'Categorías de gastos', addKind: 'category', addLabel: 'Nueva categoría', empty: 'Sin categorías.', rows: [{ id: 'category-supermarket', kind: 'category', title: 'Supermercado', subtitle: '4 movimientos', muted: false }] },
 ]
+
+const metricsMonth = (month: string, label: string, longLabel: string, offset: number, cards: [string, string], services: [string, string, boolean]): MetricsMonth => ({
+  month,
+  label,
+  longLabel,
+  current: offset === 0,
+  projected: offset > 0,
+  values: [
+    { key: 'cards', paid: cards[0], expected: cards[1], estimated: false },
+    { key: 'services', paid: services[0], expected: services[1], estimated: services[2] },
+  ],
+  paid: String(Number(cards[0]) + Number(services[0])),
+  expected: String(Number(cards[1]) + Number(services[1])),
+  total: String(Number(cards[0]) + Number(cards[1]) + Number(services[0]) + Number(services[1])),
+  estimated: services[2],
+})
+
+export const metrics: FinanceMetrics = {
+  currentMonth: '2026-11',
+  series: [{ key: 'cards', label: 'Tarjetas' }, { key: 'services', label: 'Servicios' }],
+  months: [
+    metricsMonth('2026-10', 'oct 26', 'octubre 2026', -1, ['90000.00', '0.00'], ['45000.00', '0.00', false]),
+    metricsMonth('2026-11', 'nov 26', 'noviembre 2026', 0, ['30000.00', '60000.00'], ['0.00', '45000.00', true]),
+    metricsMonth('2026-12', 'dic 26', 'diciembre 2026', 1, ['0.00', '90000.00'], ['0.00', '45000.00', true]),
+  ],
+  kinds: [
+    { key: 'cards', label: 'Tarjetas', average: '90000.00', next: '90000.00', nextEstimated: false },
+    { key: 'services', label: 'Servicios', average: '45000.00', next: '45000.00', nextEstimated: true },
+  ],
+  average: '135000.00',
+  next: '135000.00',
+  nextEstimated: true,
+  notes: ['En pesos: lo que está en dólares no entra.'],
+}

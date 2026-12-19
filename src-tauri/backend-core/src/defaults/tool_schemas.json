@@ -5339,7 +5339,7 @@
     }
   },
   "get_finance_month": {
-    "description": "Lectura: el Resumen de un mes de Finanzas: ingresos (sueldo y otros), gastos, ahorro y lo que queda por moneda; ritmo de gasto y proyección; lo que falta pagar (servicios, tarjetas, préstamos); gastos por categoría con sus presupuestos; los últimos seis meses; deudas de tarjetas y préstamos (lo que queda de cada una, el total para no deber nada, el mes en que termina y las cuotas de los tres meses siguientes); ahorro; mayores gastos y últimos movimientos. Un mes posterior al actual es una proyección (projected): supone que cada cuota anterior se paga en su mes.",
+    "description": "Lectura: el Resumen de un mes de Finanzas: ingresos (sueldo y otros), gastos, ahorro y lo que queda por moneda; ritmo de gasto y proyección; lo que falta pagar (servicios, tarjetas, préstamos); gastos por categoría con sus presupuestos; los últimos seis meses; deudas de tarjetas y préstamos (lo que queda de cada una; por separado para tarjetas y para préstamos, lo pagado, lo que se debe, hasta cuándo y las cuotas de los tres meses siguientes; y el total de ambas para no deber nada y el mes en que termina); ahorro; mayores gastos y últimos movimientos. Un mes posterior al actual es una proyección (projected): supone que cada cuota anterior se paga en su mes.",
     "parameters": {
       "type": "object",
       "properties": {
