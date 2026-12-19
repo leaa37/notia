@@ -17,7 +17,7 @@ use crate::finance::{
     valid_month, FinanceCommandError, FinanceCommandResult, FinanceContext, CATEGORY_SALARY,
 };
 use crate::finance_budgets::{self as budgets, BudgetAlert, BudgetRow};
-use crate::finance_model::{self as model, cents, Category, Movement, Named, PurchaseState};
+use crate::finance_model::{self as model, cents, Category, LoanInstallment, Movement, Named, PurchaseState};
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -53,6 +53,9 @@ pub struct MonthNav {
     pub previous: String,
     pub next: String,
     pub is_current: bool,
+    /// A month after the current one: its installments, debts and totals
+    /// assume each installment before it is paid in its own month.
+    pub projected: bool,
 }
 
 fn nav(month: &str) -> MonthNav {
@@ -62,6 +65,7 @@ fn nav(month: &str) -> MonthNav {
         previous: add_months(month, -1),
         next: add_months(month, 1),
         is_current: month == current_month(),
+        projected: model::is_projected(month),
     }
 }
 
@@ -278,16 +282,27 @@ pub struct LoanProgress {
     pub count: u32,
     pub total_paid: String,
     pub percent: f64,
+    /// What is still to pay: the unpaid installments, by what each should cost.
+    pub remaining: String,
+    pub installments_left: u32,
+    /// The month of the last installment still to pay.
+    pub last_month: Option<String>,
 }
 
+/// What is owed, in a projected month from that month on (see
+/// [`MonthNav::projected`]).
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Debts {
     pub cards: Vec<CardDebt>,
     pub card_total: Vec<Money>,
-    /// Card installments of the next months.
+    /// Card and loan installments of the next three months.
     pub upcoming: Vec<MonthDue>,
     pub loans: Vec<LoanProgress>,
+    /// Cards and loans: what is left to owe nothing.
+    pub total: Vec<Money>,
+    /// The month of the last installment still to pay: after it, nothing is owed.
+    pub last_month: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -437,8 +452,8 @@ pub(crate) fn overview(connection: &Connection, month: &str) -> FinanceCommandRe
         });
     }
 
-    let purchases = model::purchase_states(connection)?;
-    let loans = model::loan_states(connection)?;
+    let purchases = model::purchases_in(model::purchase_states(connection)?, month);
+    let loans = model::loans_in(model::loan_states(connection)?, month);
     let commitments = commitments(connection, month, &purchases, &loans)?;
     let debts = debts(connection, month, &purchases, &loans)?;
 
@@ -551,21 +566,28 @@ fn commitments(connection: &Connection, month: &str, purchases: &[PurchaseState]
         }
     }
     for state in loans {
-        let Some(installment) = state.installment_of(month) else { continue };
-        let late = state.unpaid_before(month) > 0;
+        let installment = state.installment_of(month);
+        let late = state.unpaid_before(month);
+        if installment.is_none() && late.is_empty() {
+            continue;
+        }
         // Installments are about the same each month: before paying one, its
-        // share of the total; once paid, what it did cost.
-        let (amount, status) = match &installment.paid {
-            Some(paid) => (paid.amount.clone(), "paid"),
-            None => (installment.amount.clone(), if late { "late" } else { "pending" }),
+        // share of the total; once paid, what it did cost. The late ones add
+        // what they should cost.
+        let late_amount: i128 = late.iter().map(|installment| cents(&installment.amount)).sum();
+        let (amount, status) = match installment {
+            Some(LoanInstallment { paid: Some(paid), .. }) if late.is_empty() => (paid.amount.clone(), "paid"),
+            _ => {
+                let due = installment.filter(|installment| installment.paid.is_none()).map_or(0, |installment| cents(&installment.amount));
+                (format_cents(due + late_amount), if late.is_empty() { "pending" } else { "late" })
+            }
         };
-        let amount = Some(amount);
         items.push(Commitment {
             kind: "loan",
             id: state.loan.id.clone(),
             title: state.loan.name.clone(),
-            subtitle: format!("Cuota {} de {}", installment.number, state.loan.installment_count),
-            amount,
+            subtitle: loan_subtitle(installment, late.len(), state.loan.installment_count),
+            amount: Some(amount),
             currency: state.loan.currency.clone(),
             status,
         });
@@ -588,6 +610,22 @@ fn commitments(connection: &Connection, month: &str, purchases: &[PurchaseState]
     })
 }
 
+/// «Cuota 5 de 12 · 1 atrasada», or only the late ones once the loan's
+/// months are over.
+fn loan_subtitle(installment: Option<&LoanInstallment>, late: usize, count: u32) -> String {
+    let late_text = match late {
+        0 => None,
+        1 => Some("1 atrasada".to_string()),
+        late => Some(format!("{late} atrasadas")),
+    };
+    match (installment, late_text) {
+        (Some(installment), None) => format!("Cuota {} de {count}", installment.number),
+        (Some(installment), Some(late)) => format!("Cuota {} de {count} · {late}", installment.number),
+        (None, Some(_)) if late == 1 => "1 cuota atrasada".to_string(),
+        (None, _) => format!("{late} cuotas atrasadas"),
+    }
+}
+
 /// What is still to pay without an amount: «2 servicios», «los impuestos
 /// de 1 tarjeta». Loan installments have theirs (see `LoanInstallment`).
 pub(crate) fn unknown_note(services: usize, card_taxes: usize) -> Option<String> {
@@ -604,8 +642,16 @@ pub(crate) fn unknown_note(services: usize, card_taxes: usize) -> Option<String>
 }
 
 fn debts(connection: &Connection, month: &str, purchases: &[PurchaseState], loans: &[model::LoanState]) -> FinanceCommandResult<Debts> {
+    // The latest month of an unpaid installment: when the debt ends.
+    let later = |last: &mut Option<String>, month: &str| {
+        if last.as_deref().is_none_or(|last| month > last) {
+            *last = Some(month.to_string());
+        }
+    };
     let mut cards = Vec::new();
     let mut card_total = BTreeMap::new();
+    let mut total = BTreeMap::new();
+    let mut all_last: Option<String> = None;
     for card in model::list_cards(connection)? {
         let mut remaining = BTreeMap::new();
         let mut left = 0;
@@ -613,10 +659,11 @@ fn debts(connection: &Connection, month: &str, purchases: &[PurchaseState], loan
         for state in purchases.iter().filter(|state| state.purchase.card_id == card.id && !state.finished) {
             *remaining.entry(state.purchase.currency.clone()).or_insert(0) += cents(&state.remaining);
             *card_total.entry(state.purchase.currency.clone()).or_insert(0) += cents(&state.remaining);
+            *total.entry(state.purchase.currency.clone()).or_insert(0) += cents(&state.remaining);
             left += state.purchase.installment_count - state.paid_count;
-            let end = state.last_month();
-            if last.as_ref().is_none_or(|last| &end > last) {
-                last = Some(end);
+            for installment in state.installments.iter().filter(|installment| installment.paid.is_none()) {
+                later(&mut last, &installment.month);
+                later(&mut all_last, &installment.month);
             }
         }
         if left > 0 {
@@ -632,24 +679,40 @@ fn debts(connection: &Connection, month: &str, purchases: &[PurchaseState], loan
                     *amounts.entry(state.purchase.currency.clone()).or_insert(0) += cents(&installment.amount);
                 }
             }
+            for state in loans {
+                for installment in state.installments.iter().filter(|installment| installment.month == point && installment.paid.is_none()) {
+                    *amounts.entry(state.loan.currency.clone()).or_insert(0) += cents(&installment.amount);
+                }
+            }
             MonthDue { label: month_label(&point), month: point, amounts: money_list(&amounts) }
         })
         .collect();
     let loans = loans
         .iter()
         .filter(|state| !state.finished)
-        .map(|state| LoanProgress {
-            id: state.loan.id.clone(),
-            name: state.loan.name.clone(),
-            currency: state.loan.currency.clone(),
-            amount: state.loan.amount.clone(),
-            paid_count: state.paid_count,
-            count: state.loan.installment_count,
-            total_paid: state.total_paid.clone(),
-            percent: percent(i128::from(state.paid_count), i128::from(state.loan.installment_count)).unwrap_or(0.0),
+        .map(|state| {
+            let mut last = None;
+            for installment in state.installments.iter().filter(|installment| installment.paid.is_none()) {
+                later(&mut last, &installment.month);
+                later(&mut all_last, &installment.month);
+            }
+            *total.entry(state.loan.currency.clone()).or_insert(0) += state.remaining();
+            LoanProgress {
+                id: state.loan.id.clone(),
+                name: state.loan.name.clone(),
+                currency: state.loan.currency.clone(),
+                amount: state.loan.amount.clone(),
+                paid_count: state.paid_count,
+                count: state.loan.installment_count,
+                total_paid: state.total_paid.clone(),
+                percent: percent(i128::from(state.paid_count), i128::from(state.loan.installment_count)).unwrap_or(0.0),
+                remaining: format_cents(state.remaining()),
+                installments_left: state.installments.iter().filter(|installment| installment.paid.is_none()).count() as u32,
+                last_month: last.map(|month| month_label(&month)),
+            }
         })
         .collect();
-    Ok(Debts { cards, card_total: money_list(&card_total), upcoming, loans })
+    Ok(Debts { cards, card_total: money_list(&card_total), upcoming, loans, total: money_list(&total), last_month: all_last.map(|month| month_label(&month)) })
 }
 
 // ---------------------------------------------------------------------------
@@ -731,6 +794,8 @@ pub struct LoanMonth {
     pub paid_count: u32,
     pub total_paid: String,
     pub late_count: usize,
+    /// What the late installments should cost, when there are.
+    pub late_amount: Option<String>,
     pub finished: bool,
 }
 
@@ -744,7 +809,7 @@ pub struct Payments {
     pub loans: Vec<LoanMonth>,
     pub paid: Vec<Money>,
     /// What is still to pay with an amount: card installments and loan
-    /// installments (their share of the total).
+    /// installments (their share of the total), the late ones included.
     pub pending: Vec<Money>,
     /// What is still to pay without an amount yet.
     pub pending_note: Option<String>,
@@ -757,8 +822,8 @@ pub fn finance_payments(app: crate::host::AppHandle, payload: MonthPayload) -> F
 
 pub(crate) fn payments(connection: &Connection, month: &str) -> FinanceCommandResult<Payments> {
     let categories = model::list_categories(connection)?.into_iter().map(|category: Category| (category.id, category.name)).collect::<HashMap<_, _>>();
-    let purchases = model::purchase_states(connection)?;
-    let loans = model::loan_states(connection)?;
+    let purchases = model::purchases_in(model::purchase_states(connection)?, month);
+    let loans = model::loans_in(model::loan_states(connection)?, month);
     let taxes = model::card_taxes_payments(connection)?;
     let mut paid = BTreeMap::new();
     let mut pending = BTreeMap::new();
@@ -850,6 +915,12 @@ pub(crate) fn payments(connection: &Connection, month: &str) -> FinanceCommandRe
                 Some((installment, None)) => *pending.entry(state.loan.currency.clone()).or_insert(0) += cents(&installment.amount),
                 None => {}
             }
+            // The late installments are still to pay in the month.
+            let late = state.unpaid_before(month);
+            let late_amount: i128 = late.iter().map(|installment| cents(&installment.amount)).sum();
+            if late_amount > 0 {
+                *pending.entry(state.loan.currency.clone()).or_insert(0) += late_amount;
+            }
             LoanMonth {
                 id: state.loan.id.clone(),
                 name: state.loan.name.clone(),
@@ -862,7 +933,8 @@ pub(crate) fn payments(connection: &Connection, month: &str) -> FinanceCommandRe
                 next_number: state.next_number,
                 paid_count: state.paid_count,
                 total_paid: state.total_paid.clone(),
-                late_count: state.unpaid_before(month),
+                late_count: late.len(),
+                late_amount: (!late.is_empty()).then(|| format_cents(late_amount)),
                 finished: state.finished,
             }
         })

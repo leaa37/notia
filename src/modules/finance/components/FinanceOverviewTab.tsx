@@ -147,7 +147,7 @@ function CommitmentsCard({ view, entry, onTab }: { view: FinanceOverview; entry:
   return <FinanceCard
     className="finance-span-7"
     title="Pagos del mes"
-    sub={total === 0 ? 'Sin servicios, tarjetas ni préstamos este mes.' : `Pagaste ${commitments.paidCount} de ${total}`}
+    sub={`${view.projected ? 'Proyección, cada cuota en su mes · ' : ''}${total === 0 ? 'Sin servicios, tarjetas ni préstamos este mes.' : `Pagaste ${commitments.paidCount} de ${total}`}`}
     action={<button type="button" className="finance-link-button" onClick={() => onTab('payments')}>Ir a Pagos</button>}
   >
     {total > 0 && <>
@@ -261,7 +261,8 @@ function HistoryCard({ points, current }: { points: HistoryPoint[]; current: str
 function DebtsCard({ view, onTab }: { view: FinanceOverview; onTab: (tab: FinanceTab) => void }) {
   const { debts } = view
   const nothing = debts.cards.length === 0 && debts.loans.length === 0
-  return <FinanceCard className="finance-span-6" title="Lo que debés" sub={nothing ? undefined : debts.cardTotal.length > 0 ? `En tarjetas: ${formatMoneyList(debts.cardTotal, 0)}` : undefined} action={<button type="button" className="finance-link-button" onClick={() => onTab('payments')}>Ver Pagos</button>}>
+  const total = `${view.projected ? `Desde ${view.label}, para` : 'Para'} no deber nada: ${formatMoneyList(debts.total, 0)}${debts.lastMonth ? ` · terminás en ${debts.lastMonth}` : ''}`
+  return <FinanceCard className="finance-span-6" title="Lo que debés" sub={nothing ? undefined : total} action={<button type="button" className="finance-link-button" onClick={() => onTab('payments')}>Ver Pagos</button>}>
     {nothing ? <p className="finance-empty">Sin cuotas pendientes.</p> : <>
       {debts.cards.map((card) => <div key={card.id} className="finance-debt">
         <span className="finance-debt__name">{card.name}</span>
@@ -269,11 +270,11 @@ function DebtsCard({ view, onTab }: { view: FinanceOverview; onTab: (tab: Financ
         <strong><MoneyText list={card.remaining} /></strong>
       </div>)}
       {debts.upcoming.some((due) => due.amounts.length > 0) && <div className="finance-upcoming">
-        <span className="finance-mono-label">Cuotas de tarjeta que vienen</span>
+        <span className="finance-mono-label">Cuotas que vienen (tarjetas y préstamos)</span>
         {debts.upcoming.map((due) => <div key={due.month} className="finance-upcoming__row"><span>{due.label}</span><strong><MoneyText list={due.amounts} empty="—" /></strong></div>)}
       </div>}
       {debts.loans.map((loan) => <div key={loan.id} className="finance-loan">
-        <div className="finance-loan__head"><span>{loan.name}</span><span className="finance-muted">{loan.paidCount}/{loan.count} cuotas · pagaste {formatAmount(loan.totalPaid, loan.currency, 0)}</span></div>
+        <div className="finance-loan__head"><span>{loan.name}</span><span className="finance-muted">{loan.paidCount}/{loan.count} cuotas · resta {formatAmount(loan.remaining, loan.currency, 0)}{loan.lastMonth ? ` · hasta ${loan.lastMonth}` : ''}</span></div>
         <FinanceBar percent={loan.percent} label={`${loan.paidCount} de ${loan.count} cuotas`} />
       </div>)}
     </>}

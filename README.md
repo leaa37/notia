@@ -93,12 +93,14 @@ La pantalla tiene cinco pestañas; en Resumen, Pagos y Movimientos las flechas j
   - **Ritmo del mes**: gasto por día, en cuánto cierra el mes si seguís así, cuántos gastos cargaste y el más grande.
   - **Presupuestos**: los que están en amarillo o en rojo este mes, los rojos primero. Tocá uno para cambiarlo.
   - **En qué se fue**: cada categoría con su porcentaje y su presupuesto, en amarillo o rojo según los umbrales de ese presupuesto. Los importes van redondeados, sin centavos: alcanza con ver más o menos en qué se fue la plata.
-  - **Últimos 6 meses** de ingresos y gastos, **Lo que debés** en cada tarjeta (con las cuotas de los próximos tres meses) y en préstamos, **Ahorro**, **Mayores gastos** y **Últimos movimientos**.
+  - **Últimos 6 meses** de ingresos y gastos, **Lo que debés** («Para no deber nada: $ X · terminás en …»: cada tarjeta y cada préstamo con lo que resta y hasta cuándo, y las cuotas de tarjetas y préstamos de los próximos tres meses), **Ahorro**, **Mayores gastos** y **Últimos movimientos**.
+  - Un mes que todavía no llegó es una **proyección**: supone que cada cuota anterior se paga en su mes. Muestra solo las cuotas de ese mes, sin atrasadas, y lo que vas a deber desde ese mes. Así ves cuánto pagás el mes que viene, el otro y el otro, y cuándo dejás de deber.
   - Sin nada cargado, muestra por dónde empezar.
 - **Pagos**, lo de todos los meses:
   - los **servicios**, con **Pagar**, que pide lo que costó ese mes (te recuerda lo de la vez anterior). Pagado, muestra ese importe;
   - cada **tarjeta** con las cuotas que vencen en el mes y las atrasadas, y sus **Impuestos adicionales** con **Pagar** (con lo que costaron). **Pagar** paga una cuota con un toque y **Pagar las N cuotas** paga todas. Abajo están sus compras en curso, con cuánto resta y hasta cuándo;
-  - cada **préstamo** con la cuota del mes y su importe, y **Pagar cuota**, que viene con ese importe para que lo confirmes o lo cambies.
+  - cada **préstamo** con la cuota del mes y su importe (y las atrasadas, con lo que suman, que entran en **Falta pagar**), y **Pagar cuota**, que paga primero la más vieja y viene con su importe para que lo confirmes o lo cambies.
+  - En un mes que todavía no llegó, cada tarjeta y cada préstamo muestran solo las cuotas de ese mes: es la proyección de lo que vas a pagar.
 - **Movimientos**: los del mes, con filtros por tipo y categoría y búsqueda por nombre, categoría o importe. Tocar uno lo abre para editarlo o borrarlo; en un pago, **Deshacer el pago** lo deja pendiente otra vez.
   - **Todo el historial** busca en todos los meses a la vez.
   - **Exportar** baja los movimientos del mes, del año o de todo el historial a Excel (`.xlsx`, con los importes como números) o a CSV (separado por `;` y con coma decimal, como lo abre Excel en Argentina).

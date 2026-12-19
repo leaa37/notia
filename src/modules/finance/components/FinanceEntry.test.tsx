@@ -87,6 +87,8 @@ describe('Finanzas', () => {
     expect(within(alerts).getByText('Rojo')).toBeTruthy()
     expect(within(alerts).getByText('Te pasaste del presupuesto de Supermercado: llevás $ 280.000 de $ 250.000 (112 %).')).toBeTruthy()
     expect(screen.getByText(/que el mes pasado/)).toBeTruthy()
+    // What is left to owe nothing, and when it ends.
+    expect(screen.getByText('Para no deber nada: $ 540.000 · terminás en agosto 2027')).toBeTruthy()
     // Paying a service from the overview opens its form with the service.
     entry.getEntryForm.mockResolvedValue(form({ kind: 'service-payment', title: 'Pagar un servicio' }))
     const internet = screen.getByText('Internet').closest('li') as HTMLElement

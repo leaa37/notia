@@ -12,6 +12,8 @@ export interface MonthNav {
   previous: string
   next: string
   isCurrent: boolean
+  /** A month after the current one: it assumes each earlier installment is paid in its month. */
+  projected: boolean
 }
 
 export interface MovementRow {
@@ -142,6 +144,24 @@ export interface LoanProgress {
   count: number
   totalPaid: string
   percent: number
+  /** What is still to pay: the unpaid installments, by what each should cost. */
+  remaining: string
+  installmentsLeft: number
+  /** The month of the last installment still to pay. */
+  lastMonth: string | null
+}
+
+/** What is owed; in a projected month, from that month on. */
+export interface Debts {
+  cards: CardDebt[]
+  cardTotal: Money[]
+  /** Card and loan installments of the next three months. */
+  upcoming: MonthDue[]
+  loans: LoanProgress[]
+  /** Cards and loans: what is left to owe nothing. */
+  total: Money[]
+  /** The month of the last installment still to pay. */
+  lastMonth: string | null
 }
 
 export interface SavingsTotal {
@@ -158,7 +178,7 @@ export interface FinanceOverview extends MonthNav {
   budgetAlerts: BudgetAlert[]
   categories: CategoryRow[]
   history: HistoryPoint[]
-  debts: { cards: CardDebt[]; cardTotal: Money[]; upcoming: MonthDue[]; loans: LoanProgress[] }
+  debts: Debts
   savings: SavingsTotal[]
   topExpenses: MovementRow[]
   recent: MovementRow[]
@@ -238,6 +258,8 @@ export interface LoanMonth {
   paidCount: number
   totalPaid: string
   lateCount: number
+  /** What the late installments should cost, when there are. */
+  lateAmount: string | null
   finished: boolean
 }
 

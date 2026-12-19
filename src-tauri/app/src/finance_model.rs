@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use rusqlite::{params, Connection, OptionalExtension, Params, Row};
 use serde::Serialize;
 
-use crate::finance::{add_months, installment_amounts, months_between, parse_cents};
+use crate::finance::{add_months, current_month, installment_amounts, months_between, parse_cents};
 
 pub(crate) type ReadResult<T> = rusqlite::Result<T>;
 
@@ -313,6 +313,34 @@ impl Payment {
     fn of(movement: &Movement) -> Self {
         Payment { movement_id: movement.id.clone(), date: movement.date.clone(), amount: movement.amount.clone() }
     }
+
+    /// An installment of a month before a projected one: paid on paper, in
+    /// its month, with what it should cost. It has no movement and no date.
+    fn assumed(amount: &str) -> Self {
+        Payment { movement_id: String::new(), date: String::new(), amount: amount.to_string() }
+    }
+}
+
+/// A month after the current one is a projection: what it shows assumes
+/// every installment before it is paid in its own month.
+pub(crate) fn is_projected(month: &str) -> bool {
+    month > current_month().as_str()
+}
+
+/// The unpaid installments before a projected `month` count as paid in
+/// their months; another month leaves the installments as they are.
+fn assume_paid_before<'a>(month: &str, installments: impl Iterator<Item = (&'a str, &'a str, &'a mut Option<Payment>)>) -> usize {
+    if !is_projected(month) {
+        return 0;
+    }
+    let mut assumed = 0;
+    for (due, amount, paid) in installments {
+        if due < month && paid.is_none() {
+            *paid = Some(Payment::assumed(amount));
+            assumed += 1;
+        }
+    }
+    assumed
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -374,6 +402,10 @@ fn purchase_state(purchase: CardPurchase, paid: &HashMap<(String, u32), Movement
             }
         })
         .collect::<Vec<_>>();
+    with_totals(purchase, installments)
+}
+
+fn with_totals(purchase: CardPurchase, installments: Vec<Installment>) -> PurchaseState {
     let paid_count = installments.iter().filter(|installment| installment.paid.is_some()).count() as u32;
     let remaining: i128 = installments.iter().filter(|installment| installment.paid.is_none()).map(|installment| cents(&installment.amount)).sum();
     PurchaseState {
@@ -383,6 +415,17 @@ fn purchase_state(purchase: CardPurchase, paid: &HashMap<(String, u32), Movement
         paid_count,
         remaining: crate::finance::format_cents(remaining),
     }
+}
+
+/// The purchases as they will stand in `month` (see [`is_projected`]).
+pub(crate) fn purchases_in(states: Vec<PurchaseState>, month: &str) -> Vec<PurchaseState> {
+    states
+        .into_iter()
+        .map(|mut state| {
+            let assumed = assume_paid_before(month, state.installments.iter_mut().map(|installment| (installment.month.as_str(), installment.amount.as_str(), &mut installment.paid)));
+            if assumed == 0 { state } else { with_totals(state.purchase, state.installments) }
+        })
+        .collect()
 }
 
 pub(crate) fn purchase_state_of(connection: &Connection, id: &str) -> ReadResult<Option<PurchaseState>> {
@@ -406,13 +449,15 @@ pub struct CardInstallment {
     pub late: bool,
 }
 
-/// What a card asks in `month`: its installments due that month, and the
-/// earlier ones still unpaid.
+/// What a card asks in `month`: its installments due that month and, up to
+/// the current month, the earlier ones still unpaid. A later month asks only
+/// its own: the ones between now and then are paid in their months.
 pub(crate) fn card_installments(states: &[PurchaseState], card_id: &str, month: &str) -> Vec<CardInstallment> {
+    let carries_late = !is_projected(month);
     let mut due = Vec::new();
     for state in states.iter().filter(|state| state.purchase.card_id == card_id) {
         for installment in &state.installments {
-            let late = installment.month.as_str() < month && installment.paid.is_none();
+            let late = carries_late && installment.month.as_str() < month && installment.paid.is_none();
             if installment.month == month || late {
                 due.push(CardInstallment {
                     purchase_id: state.purchase.id.clone(),
@@ -470,9 +515,35 @@ impl LoanState {
         (offset >= 0).then(|| self.installments.get(offset as usize)).flatten()
     }
 
-    pub(crate) fn unpaid_before(&self, month: &str) -> usize {
-        self.installments.iter().filter(|installment| installment.month.as_str() < month && installment.paid.is_none()).count()
+    /// The installments before `month` still unpaid: late in that month.
+    pub(crate) fn unpaid_before(&self, month: &str) -> Vec<&LoanInstallment> {
+        self.installments.iter().filter(|installment| installment.month.as_str() < month && installment.paid.is_none()).collect()
     }
+
+    /// What is still to pay: the unpaid installments, by what they should cost.
+    pub(crate) fn remaining(&self) -> i128 {
+        self.installments.iter().filter(|installment| installment.paid.is_none()).map(|installment| cents(&installment.amount)).sum()
+    }
+}
+
+/// The loans as they will stand in `month` (see [`is_projected`]): what is
+/// paid on paper counts in `paid_count` and `total_paid`.
+pub(crate) fn loans_in(states: Vec<LoanState>, month: &str) -> Vec<LoanState> {
+    states
+        .into_iter()
+        .map(|mut state| {
+            let before: i128 = state.installments.iter().filter(|installment| installment.paid.is_none()).map(|installment| cents(&installment.amount)).sum();
+            let assumed = assume_paid_before(month, state.installments.iter_mut().map(|installment| (installment.month.as_str(), installment.amount.as_str(), &mut installment.paid)));
+            if assumed > 0 {
+                let assumed_amount = before - state.remaining();
+                state.paid_count += assumed as u32;
+                state.total_paid = crate::finance::format_cents(cents(&state.total_paid) + assumed_amount);
+                state.next_number = state.installments.iter().find(|installment| installment.paid.is_none()).map(|installment| installment.number);
+                state.finished = state.next_number.is_none();
+            }
+            state
+        })
+        .collect()
 }
 
 pub(crate) fn loan_states(connection: &Connection) -> ReadResult<Vec<LoanState>> {

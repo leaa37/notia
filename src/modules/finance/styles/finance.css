@@ -447,3 +447,4 @@
 @media (max-width: 640px) {
   .finance-menu__items { grid-template-columns: 1fr; }
 }
+.finance-payments__projection { grid-column: 1 / -1; }

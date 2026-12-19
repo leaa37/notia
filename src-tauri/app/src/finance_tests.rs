@@ -121,13 +121,14 @@ fn a_card_purchase_is_paid_installment_by_installment() {
     ops::apply(&connection, "manual", &undo.kind, None, &undo.action, &undo.values).expect("undo");
     assert_eq!(screen::payments(&connection, &month).unwrap().cards[0].pending_count, 1);
 
-    // Later months: the late one and the one of the month, chosen one by one.
+    // A later month asks only its own installment; it can be paid ahead.
     let next = add_months(&month, 1);
     let due = screen::payments(&connection, &next).unwrap().cards[0].installments.clone();
-    assert_eq!(due.iter().map(|installment| (installment.number, installment.late)).collect::<Vec<_>>(), [(1, true), (2, false)]);
+    assert_eq!(due.iter().map(|installment| (installment.number, installment.late)).collect::<Vec<_>>(), [(2, false)]);
     apply(&connection, "card-payment", None, json!({ "cardId": "Visa", "installments": [format!("{purchase}:2")] }));
     assert_eq!(rejected(&connection, "card-payment", json!({ "cardId": card, "installments": [format!("{purchase}:2")] })).len(), 1, "paid already");
-    apply(&connection, "card-payment", None, json!({ "cardId": card, "month": next }));
+    assert_eq!(rejected(&connection, "card-payment", json!({ "cardId": card, "month": next })).len(), 1, "nothing else that month");
+    apply(&connection, "card-payment", None, json!({ "cardId": card }));
     let state = model::purchase_state_of(&connection, &purchase).unwrap().unwrap();
     assert_eq!((state.paid_count, state.remaining.as_str()), (2, "33333.33"));
 
@@ -306,7 +307,7 @@ fn a_card_summary_has_its_taxes_paid_with_what_they_cost() {
     let both = apply(&connection, "card-payment", None, json!({ "cardId": "Visa", "month": next, "taxes": "2000" }));
     assert!(both.message.ends_with("Impuestos: $ 2.000."), "{}", both.message);
     let ids = both.undo.as_ref().and_then(|undo| undo.values.get("ids")).and_then(|ids| ids.as_array()).map(Vec::len);
-    assert_eq!(ids, Some(3), "two installments and the taxes, undone together");
+    assert_eq!(ids, Some(2), "the month's installment and the taxes, undone together");
     let form = forms::build(&connection, &catalog, "card-payment", None, &values(json!({ "cardId": visa, "month": next }))).unwrap().unwrap();
     assert!(!form.fields.iter().any(|field| field.key == "taxes"), "paid already");
     // The taxes of a card are rejected in their field when the card's form sends them twice.
@@ -584,3 +585,76 @@ fn the_queue_of_the_app_cannot_duplicate_a_load() {
     drop(connection);
     let _ = std::fs::remove_dir_all(root);
 }
+
+fn amounts(list: &[screen::Money]) -> Vec<(&str, &str)> {
+    list.iter().map(|money| (money.currency.as_str(), money.amount.as_str())).collect()
+}
+
+#[test]
+fn later_months_are_projected_with_each_installment_in_its_month() {
+    let connection = database();
+    let month = current_month();
+    let (previous, next, after) = (add_months(&month, -1), add_months(&month, 1), add_months(&month, 2));
+    let card = id(apply(&connection, "card", None, json!({ "name": "Visa" })));
+    // Heladera: last month, this one and the next. Silla: the next two.
+    let fridge = id(apply(&connection, "card-purchase", None, json!({ "cardId": card, "name": "Heladera", "total": "90000", "installmentCount": 3, "categoryId": "Hogar", "firstMonth": previous })));
+    apply(&connection, "card-purchase", None, json!({ "cardId": card, "name": "Silla", "total": "40000", "installmentCount": 2, "categoryId": "Hogar", "firstMonth": next }));
+    // A loan of 4 installments of $ 30.000, from last month.
+    apply(&connection, "loan", None, json!({ "name": "Banco", "amount": "120000", "installmentCount": 4, "firstMonth": previous }));
+
+    // This month: what is due and what is late, the loan's late one included.
+    let now = screen::payments(&connection, &month).unwrap();
+    assert!(!now.nav.projected);
+    assert_eq!(now.cards[0].installments.iter().map(|installment| (installment.number, installment.late)).collect::<Vec<_>>(), [(1, true), (2, false)]);
+    assert_eq!((now.loans[0].number, now.loans[0].late_count, now.loans[0].late_amount.as_deref()), (Some(2), 1, Some("30000.00")));
+    assert_eq!(amounts(&now.pending), [("ARS", "120000.00")], "2 card installments and 2 loan installments");
+    let overview = screen::overview(&connection, &month).unwrap();
+    let loan = overview.commitments.items.iter().find(|item| item.kind == "loan").unwrap();
+    assert_eq!((loan.subtitle.as_str(), loan.amount.as_deref(), loan.status), ("Cuota 2 de 4 · 1 atrasada", Some("60000.00"), "late"));
+    assert_eq!(amounts(&overview.commitments.pending), [("ARS", "120000.00")]);
+    // What is owed in all, and when it ends.
+    let debts = &overview.debts;
+    assert_eq!(amounts(&debts.card_total), [("ARS", "130000.00")]);
+    assert_eq!((debts.loans[0].remaining.as_str(), debts.loans[0].installments_left), ("120000.00", 4));
+    assert_eq!(amounts(&debts.total), [("ARS", "250000.00")]);
+    assert_eq!(debts.last_month, Some(crate::finance::month_label(&after)), "the chair's last installment and the loan's");
+    // The next months: card and loan installments.
+    let upcoming = debts.upcoming.iter().map(|due| amounts(&due.amounts).into_iter().map(|(_, amount)| amount.to_string()).collect::<Vec<_>>()).collect::<Vec<_>>();
+    assert_eq!(upcoming, [vec!["80000.00".to_string()], vec!["50000.00".to_string()], vec![]]);
+
+    // The next month is a projection: what is before it is paid in its month.
+    let projected = screen::payments(&connection, &next).unwrap();
+    assert!(projected.nav.projected);
+    let visa = &projected.cards[0];
+    assert_eq!(visa.installments.iter().map(|installment| (installment.name.as_str(), installment.number, installment.late)).collect::<Vec<_>>(), [("Heladera", 3, false), ("Silla", 1, false)]);
+    assert_eq!((amounts(&visa.total), amounts(&visa.debt)), (vec![("ARS", "50000.00")], vec![("ARS", "70000.00")]));
+    let row = visa.purchases.iter().find(|row| row.id == fridge).unwrap();
+    assert_eq!((row.paid_count, row.remaining.as_str(), row.finished), (2, "30000.00", false));
+    assert_eq!((projected.loans[0].number, projected.loans[0].late_count, projected.loans[0].paid_count), (Some(3), 0, 2));
+    assert_eq!(amounts(&projected.pending), [("ARS", "80000.00")], "what the month before said comes next");
+    let overview = screen::overview(&connection, &next).unwrap();
+    assert!(overview.commitments.items.iter().all(|item| item.status != "late"));
+    assert_eq!(amounts(&overview.commitments.pending), [("ARS", "80000.00")]);
+    assert_eq!(amounts(&overview.debts.total), [("ARS", "130000.00")], "from that month on");
+
+    // After the last installment, nothing is owed.
+    let free = add_months(&month, 3);
+    let clear = screen::payments(&connection, &free).unwrap();
+    assert!(clear.pending.is_empty() && clear.loans.is_empty() && clear.cards[0].installments.is_empty());
+    let overview = screen::overview(&connection, &free).unwrap();
+    assert!(overview.debts.total.is_empty() && overview.debts.last_month.is_none());
+
+    // Paying a later month pays only its installments; this month keeps its own.
+    let catalog = forms::catalog(&connection).unwrap();
+    let form = forms::build(&connection, &catalog, "card-payment", None, &values(json!({ "cardId": card, "month": next }))).unwrap().unwrap();
+    let options = form.fields.iter().find(|field| field.key == "installments").map(|field| field.options.len());
+    assert_eq!(options, Some(2));
+    apply(&connection, "card-payment", None, json!({ "cardId": card, "month": next }));
+    let now = screen::payments(&connection, &month).unwrap();
+    assert_eq!(now.cards[0].pending_count, 2, "the late one and this month's");
+    // Paying the loan pays the late installment first.
+    apply(&connection, "loan-payment", None, json!({ "loanId": "banco" }));
+    let now = screen::payments(&connection, &month).unwrap();
+    assert_eq!((now.loans[0].late_count, now.loans[0].late_amount.as_deref()), (0, None));
+}
+

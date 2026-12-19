@@ -23,6 +23,7 @@ export function FinancePaymentsTab({ library, month }: { library: NotiaLibrary; 
     <div className="finance-split finance-card finance-payments__summary">
       <div><span className="finance-mono-label">Pagado</span><strong className="finance-figure"><MoneyText list={data.paid} empty="$ 0" /></strong></div>
       <div><span className="finance-mono-label">Falta pagar</span><strong className={`finance-figure${data.pending.length > 0 || data.pendingNote ? ' finance-warn-text' : ''}`}><PendingText pending={data.pending} note={data.pendingNote} /></strong></div>
+      {data.projected && <p className="finance-card__sub finance-payments__projection">Proyección: cada cuota en su mes, sin atrasos. Los servicios y los impuestos de las tarjetas tienen importe cuando los pagás.</p>}
     </div>
     <Services data={data} entry={entry} />
     <Cards data={data} entry={entry} />
@@ -149,7 +150,7 @@ function LoanRow({ loan, entry }: { loan: LoanMonth; entry: FinanceEntryApi | nu
     ? `Pagado entero: ${formatAmount(loan.totalPaid, loan.currency, 0)}`
     : loan.number === null
       ? `Próxima: cuota ${loan.nextNumber} de ${loan.count}`
-      : `Cuota ${loan.number} de ${loan.count}${loan.paid ? ` · pagada el ${formatShortDate(loan.paid.date)}` : ''}${loan.lateCount > 0 ? ` · ${plural(loan.lateCount, 'atrasada', 'atrasadas')}` : ''}`
+      : `Cuota ${loan.number} de ${loan.count}${loan.paid ? ` · pagada el ${formatShortDate(loan.paid.date)}` : ''}${loan.lateCount > 0 ? ` · ${plural(loan.lateCount, 'atrasada', 'atrasadas')}${loan.lateAmount ? ` (${formatAmount(loan.lateAmount, loan.currency, 0)})` : ''}` : ''}`
   // Only what was paid: the next installment costs what it costs.
   // Paid: what it cost. Pending: its share of the total, the same each month.
   const amount = loan.paid?.amount ?? (loan.finished ? null : loan.installmentAmount)

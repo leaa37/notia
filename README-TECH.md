@@ -14507,3 +14507,56 @@ La tarjeta «En qué se fue» del Resumen sirve para ver más o menos en qué se
 - `./gradlew :app:compileDebugKotlin` compila.
 - No hay pruebas unitarias de Kotlin en la app.
 
+
+## Finanzas: proyección de los meses que vienen y lo que falta para no deber nada (2026-12-18)
+
+**El error.** En Pagos y en el Resumen, un mes posterior al actual sumaba mal:
+- `card_installments` traía, además de las cuotas del mes, todas las anteriores sin pagar, marcadas como «atrasadas». Las del mes actual y las de los meses intermedios todavía no vencieron. El resumen de febrero mostraba diciembre + enero + febrero, y «Pagar las N cuotas» de ese mes las pagaba todas.
+- `LoanState::unpaid_before` marcaba como atrasadas las cuotas de préstamo de los meses intermedios.
+- En el mes actual pasaba lo contrario: una cuota de préstamo atrasada se marcaba en rojo pero no sumaba en «Falta pagar», y si el préstamo ya había terminado sus meses, no aparecía en «Pagos del mes».
+- «Lo que debés» no decía cuánto falta de cada préstamo ni el total para no deber nada, y «Cuotas que vienen» solo sumaba tarjetas.
+
+**La regla.** Un mes posterior al actual es una proyección (`finance_model::is_projected`): supone que cada cuota anterior se paga en su mes. Un mes pasado y el actual se muestran como están.
+
+**Rust** (`app/src/finance_model.rs`, `finance_screen.rs`).
+- `purchases_in` y `loans_in` aplican la proyección. En un mes proyectado, las cuotas sin pagar de meses anteriores cuentan como pagadas «en los papeles», con `Payment::assumed`: sin movimiento, sin fecha y con lo que debería costar. Se recalculan `paid_count`, `remaining`, `finished`, `total_paid` y `next_number`. Nada de esto se guarda ni se serializa: las cuotas proyectadas nunca son las del mes que se muestra.
+- `overview` y `payments` leen los estados proyectados, así que cada consumidor queda coherente sin cambiar: compromisos del mes, tarjetas con su deuda y sus compras en curso, préstamos y «Lo que debés».
+- `card_installments` arrastra las atrasadas solo hasta el mes actual. Lo usan también el formulario «Pagar la tarjeta» y `pay_card`: pagar un mes que viene paga solo sus cuotas.
+- `LoanState::unpaid_before` devuelve las cuotas, no la cantidad.
+  - En **Pagos**, `LoanMonth` suma `lateAmount` y lo atrasado entra en `pending`.
+  - En el **Resumen**, el compromiso del préstamo suma la cuota del mes y las atrasadas, con el subtítulo «Cuota 2 de 4 · 1 atrasada». Si el préstamo ya terminó sus meses, sigue apareciendo mientras deba cuotas.
+- `MonthNav.projected` dice si el mes es una proyección. Lo reciben el Resumen, Pagos y Movimientos.
+- `Debts`:
+  - `total` suma tarjetas y préstamos;
+  - `lastMonth` es el mes de la última cuota sin pagar;
+  - `upcoming` suma cuotas de tarjeta y de préstamo de los próximos tres meses;
+  - `LoanProgress` suma `remaining`, `installmentsLeft` y `lastMonth`;
+  - el `lastMonth` de cada tarjeta es el de su última cuota sin pagar.
+- El asistente: `get_finance_month` y `get_finance_payments` describen la proyección y las deudas, y `prompt_guidance` indica:
+  - para un mes que viene, pedir ese mes y aclarar que servicios e impuestos no tienen importe hasta pagarlos;
+  - para cuánto falta, usar `debts.total` y `debts.lastMonth`.
+
+**Web y app.**
+- **Resumen:**
+  - «Lo que debés» dice «Para no deber nada: $ X · terminás en …», o «Desde {mes}, para no deber nada…» en un mes proyectado;
+  - cada préstamo muestra lo que resta y hasta cuándo;
+  - el bloque pasa a «Cuotas que vienen (tarjetas y préstamos)»;
+  - «Pagos del mes» avisa «Proyección, cada cuota en su mes».
+- **Pagos:**
+  - en un mes proyectado, una nota explica la proyección;
+  - la fila del préstamo dice «· 1 atrasada ($ 30.000)».
+- Tipos actualizados: `financeScreen.ts` y `Models.kt`, este último en `leaa37/notia-finance-android`.
+
+**Validaciones.**
+- **Rust.**
+  - `cargo test -p notia-app --lib finance`: 33 pasan. La nueva prueba `later_months_are_projected_with_each_installment_in_its_month` cubre, con una tarjeta con dos compras y un préstamo que empezó el mes pasado:
+    - el mes actual con sus atrasadas, también las del préstamo;
+    - el total y el fin de la deuda;
+    - las cuotas que vienen;
+    - el mes siguiente proyectado, que suma lo mismo que el mes anterior anunciaba para él;
+    - un mes sin deudas;
+    - el formulario y el pago de un mes que viene;
+    - el pago del préstamo, que empieza por la atrasada.
+  - `a_card_purchase_is_paid_installment_by_installment` y `a_card_summary_has_its_taxes_paid_with_what_they_cost` esperaban que un mes futuro arrastrara las cuotas del actual; ahora esperan solo las de ese mes.
+- **Web.** Vitest de Finanzas: 20 pasan; el Resumen muestra «Para no deber nada…». `tsc -p tsconfig.app.json --noEmit` y eslint, sin errores.
+- **App.** `./gradlew :app:compileDebugKotlin` compila.

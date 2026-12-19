@@ -2,7 +2,7 @@
 import type { ManageSection } from '../types/financeEntry'
 import type { FinanceMovements, FinanceOverview, FinancePayments, FinanceSavings } from '../types/financeScreen'
 
-const nav = { month: '2026-11', label: 'noviembre 2026', previous: '2026-10', next: '2026-12', isCurrent: true }
+const nav = { month: '2026-11', label: 'noviembre 2026', previous: '2026-10', next: '2026-12', isCurrent: true, projected: false }
 const pesos = (amount: string) => ({ currency: 'ARS', amount })
 
 export const overview: FinanceOverview = {
@@ -24,7 +24,7 @@ export const overview: FinanceOverview = {
   categories: [{ categoryId: 'category-supermarket', name: 'Supermercado', currency: 'ARS', amount: '280000.00', percent: 70, count: 4, budget: { id: 'b1', categoryId: 'category-supermarket', categoryName: 'Supermercado', currency: 'ARS', budget: '250000.00', spent: '280000.00', remaining: '-30000.00', percent: 112, warningPercent: 80, overPercent: 100, status: 'over' } }],
   budgetAlerts: [{ budgetId: 'b1', category: 'Supermercado', month: '2026-11', status: 'over', text: 'Te pasaste del presupuesto de Supermercado: llevás $ 280.000 de $ 250.000 (112 %).' }],
   history: ['06', '07', '08', '09', '10', '11'].map((month) => ({ month: `2026-${month}`, label: `${month}`, income: '1500000.00', expenses: '400000.00', saved: '0.00' })),
-  debts: { cards: [{ id: 'c1', name: 'Visa', remaining: [pesos('540000.00')], installmentsLeft: 9, lastMonth: 'agosto 2027' }], cardTotal: [pesos('540000.00')], upcoming: [], loans: [] },
+  debts: { cards: [{ id: 'c1', name: 'Visa', remaining: [pesos('540000.00')], installmentsLeft: 9, lastMonth: 'agosto 2027' }], cardTotal: [pesos('540000.00')], upcoming: [], loans: [], total: [pesos('540000.00')], lastMonth: 'agosto 2027' },
   savings: [{ currency: 'ARS', balance: '300000.00', savedThisMonth: '100000.00' }],
   topExpenses: [{ id: 'm1', kind: 'expense', name: 'Coto', categoryId: 'category-supermarket', category: 'Supermercado', amount: '90000.00', currency: 'ARS', date: '2026-11-05', detail: null, tag: null }],
   recent: [],
@@ -48,7 +48,7 @@ export const payments: FinancePayments = {
     purchases: [{ id: 'p1', name: 'Heladera', category: 'Hogar', total: '720000.00', currency: 'ARS', count: 12, paidCount: 2, remaining: '600000.00', firstMonth: '2026-09', lastMonth: '2027-08', finished: false }],
     taxes: { paid: null, currency: 'ARS' },
   }],
-  loans: [{ id: 'l1', name: 'Préstamo', currency: 'ARS', amount: '744000.00', count: 12, number: 2, installmentAmount: '62000.00', paid: null, nextNumber: 2, paidCount: 1, totalPaid: '62000.00', lateCount: 0, finished: false }],
+  loans: [{ id: 'l1', name: 'Préstamo', currency: 'ARS', amount: '744000.00', count: 12, number: 2, installmentAmount: '62000.00', paid: null, nextNumber: 2, paidCount: 1, totalPaid: '62000.00', lateCount: 0, lateAmount: null, finished: false }],
   paid: [],
   pending: [pesos('152000.00')],
   pendingNote: '1 servicio y los impuestos de 1 tarjeta',
