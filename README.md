@@ -114,7 +114,7 @@ La pantalla tiene seis pestañas; en Resumen, Pagos y Movimientos las flechas ju
 
 En un espacio angosto (un teléfono, una tableta o con el Explorador abierto) la pantalla se acomoda en una columna, las pestañas se desplazan de costado y los botones de pagar ocupan todo el ancho. La pestaña **Dev** permite inspeccionar las tablas.
 
-**App de Android.** [Notia Finanzas](https://github.com/leaa37/notia-finance-android) tiene lo mismo en el teléfono: las mismas seis pestañas, cargar, pagar, editar, buscar y exportar, y además carga sin conexión. Lo que cargás sin conexión espera en el teléfono y se manda solo; Notia lo aplica una sola vez aunque se reintente. Los formularios ocupan toda la pantalla y no se cierran deslizando. **Atrás** vuelve al Resumen y desde ahí sale de la app.
+**App de Android.** [Notia Finanzas](https://github.com/leaa37/notia-finance-android) tiene lo mismo en el teléfono: las mismas seis pestañas, cargar, pagar, editar, buscar y exportar, y además carga sin conexión. Lo que cargás sin conexión espera en el teléfono y se manda solo; Notia lo aplica una sola vez aunque se reintente. Los formularios ocupan toda la pantalla y no se cierran deslizando. **Atrás** vuelve al Resumen y desde ahí sale de la app. Si el Notia del servidor es más viejo que la app, la app lo avisa arriba en rojo en lugar de mostrar en cero los números que el servidor todavía no manda: hay que actualizar Notia en el servidor (en Docker, reconstruir la imagen con la última versión).
 
 Finanzas se actualiza sola cuando el asistente guarda un cambio, desde el chat de la aplicación o desde Telegram, sin requerir que cierres y vuelvas a abrir la vista. Si falla una consulta, se muestra un error para reintentar.
 

@@ -807,3 +807,20 @@ fn metrics_show_what_was_paid_and_what_comes_by_kind() {
     let cards = view.months.iter().find(|row| row.month == month).unwrap().values.iter().find(|value| value.key == ExpenseKind::Cards).unwrap().clone();
     assert_eq!((cards.paid.as_str(), cards.expected.as_str()), ("30000.00", "0.00"));
 }
+
+#[test]
+fn the_android_session_says_its_version_and_comes_back_as_the_context() {
+    use crate::finance::FinanceContext;
+    use crate::finance_entry::{FinanceSession, FINANCE_API_VERSION};
+
+    let context = FinanceContext { library_path: "/datos/Casa".into(), android_directory_uri: None, actor_library_user_id: "user-owner".into(), source: "android".into() };
+    let session = serde_json::to_value(FinanceSession { context, api_version: FINANCE_API_VERSION }).unwrap();
+    assert_eq!(session["apiVersion"], json!(FINANCE_API_VERSION), "next to the context, not inside another object");
+    assert_eq!(session["libraryPath"], json!("/datos/Casa"));
+
+    // The app sends it back as the context of every command, with its own `libraryId`.
+    let mut sent = session.clone();
+    sent["libraryId"] = json!("library-1");
+    let back: FinanceContext = serde_json::from_value(sent).expect("the extra fields are ignored");
+    assert_eq!((back.library_path.as_str(), back.source.as_str()), ("/datos/Casa", "android"));
+}

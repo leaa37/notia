@@ -14731,3 +14731,53 @@ La tarjeta «En qué se fue» del Resumen sirve para ver más o menos en qué se
   - `tsc` y eslint: sin errores.
 - **App.** `compileDebugKotlin` compila.
 - **Pendiente.** Probarlo en un teléfono.
+
+## Finanzas: versión de las vistas para la app de Android y verificación de punta a punta (2026-12-20)
+
+**El reporte.** Con la APK 2.8.0, «Estimado a pagar» seguía diciendo «$ X + 2 servicios y los impuestos de 2 tarjetas», sin el total estimado. Además, «Total a pagar» de tarjetas y de préstamos decía «$ 0».
+
+**La causa.** La APK 2.8.0 estaba hablando con un servidor anterior al cambio de «Total a pagar» (commit `f93139f` o antes).
+- Ese servidor no manda `monthTotal`, `debts.summary`, `pendingInstallments`, `pendingEstimated` ni las estimaciones.
+- La app parseaba lo que faltaba como listas vacías y lo dibujaba como «$ 0». El grupo «Total: tarjetas + préstamos» quedaba entero en cero.
+- Se reprodujo dibujando la APK con el JSON de un servidor viejo: salen exactamente esos dos síntomas.
+- El servidor actual manda los números bien (ver Validaciones). El cálculo no tenía error.
+- El defecto real era otro: la app no tenía cómo saber que el servidor era viejo y mostraba ceros sin avisar.
+
+**Contrato.**
+- `finance_session` devuelve `FinanceSession`: el `FinanceContext` aplanado más `apiVersion` (`FINANCE_API_VERSION` en `finance_entry.rs`, hoy 1).
+  - La versión 1 incluye `monthTotal`/`monthPaid`/`monthPending`, `debts.summary` y las estimaciones de los meses proyectados.
+  - Se sube cuando la app empieza a leer algo que un servidor anterior no manda.
+- La app reenvía la sesión como `context` de cada comando. `FinanceContext` ignora los campos de más (`apiVersion`, `libraryId`), y una prueba lo controla. Igual, la app saca `apiVersion` antes de guardarla.
+- Un servidor sin `apiVersion` es la versión 0.
+
+**App (repo `notia-finance-android`).**
+- `FinanceRepository` pide `finance_session` en cada inicio de sesión: al abrir la app o cuando la sesión venció. Antes la pedía una sola vez y la guardaba.
+- `FinanceRepository` expone `serverOutdated` cuando `apiVersion < REQUIRED_API_VERSION` (1).
+- `UiState.serverOutdated` muestra arriba de la pestaña un aviso en coral: «Notia en el servidor es más viejo que esta app: no manda «Total a pagar» ni «Estimado a pagar», y esos números faltan o salen en cero. Actualizá Notia en el servidor.».
+  - No aparece sin conexión: en ese caso ya se muestra el aviso de lo último visto.
+- `pendingStat` muestra primero el desglose («Cuotas $ X · servicios e impuestos ≈ $ Y») y, en otra línea, lo que no tiene importe («+ 1 servicio sin estimar»). Antes el «+ …» iba primero y tapaba el total estimado.
+
+**Validaciones.**
+- **Servidor headless real.** Se compiló `notia --headless`, se creó una biblioteca de prueba y se cargó por `/api/invoke` `finance_apply` con fechas de meses anteriores. Hoy es 20/12/2026.
+  - Visa:
+    - compras en cuotas desde junio, septiembre, agosto y diciembre;
+    - pagada hasta octubre, con noviembre atrasado;
+    - impuestos pagados en octubre.
+  - Mastercard: una compra de 12 cuotas desde abril, al día, con impuestos de noviembre y diciembre.
+  - Préstamos: Mercado Pago (8 cuotas desde agosto, 4 pagadas) y Banco (3 desde noviembre, 2 pagadas).
+  - Servicios:
+    - Luz, pagada en noviembre y diciembre;
+    - Gas, solo en noviembre;
+    - Internet, de octubre a diciembre;
+    - Agua, nunca.
+  - Resultados de `finance_overview`, `finance_payments` y `finance_metrics`:
+    - **Diciembre.** Tarjetas: Total a pagar $ 390.000 (pagado 100.000, falta 290.000 con la atrasada) y se deben $ 1.000.000. Préstamos: $ 160.000 (100.000 + 60.000) y se deben $ 340.000. Total: $ 550.000.
+    - **Enero.** Tarjetas $ 260.000 y préstamos $ 160.000, igual a las «Próximas cuotas» de diciembre. Estimado a pagar ≈ $ 535.500 = cuotas 420.000 + servicios 87.000 (Luz 42.000 de diciembre, Gas 20.000 de noviembre, Internet 25.000) + impuestos 28.500 (Visa 15.000 de octubre, Mastercard 13.500 de diciembre). Agua queda «sin estimar».
+    - **Métricas.** «El mes que viene» da ≈ $ 535.500, el mismo número.
+- **App dibujada con ese JSON.** Se usó Paparazzi en una copia aparte del repo de la app; no queda en el repo.
+  - Con el código de la 2.8.0, Resumen, Pagos y Métricas muestran los números de arriba.
+  - Con el JSON recortado como el de un servidor viejo, reproduce el «$ 0» y el «+ 2 servicios…».
+  - Con el código nuevo y `serverOutdated`, aparece el aviso.
+- **Web.** Se probó con Playwright contra el mismo servidor (`--static-dir dist`). Enero muestra «≈ $ 535.500 + 1 servicio sin estimar», el desglose y los Total a pagar $ 260.000, $ 160.000 y $ 420.000.
+- **Rust.** `cargo test -p notia-app --lib finance`: 36 pasan. La nueva `the_android_session_says_its_version_and_comes_back_as_the_context` controla que la versión va al lado del contexto y que la sesión con campos de más vuelve a leerse como `FinanceContext`.
+- **Pendiente.** Probarlo en un teléfono contra el servidor real ya actualizado.

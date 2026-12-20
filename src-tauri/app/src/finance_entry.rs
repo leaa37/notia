@@ -1,7 +1,8 @@
 //! Carga manual de Finanzas: los comandos de la web y de la app de Android.
 //!
 //! - `finance_session`: el contexto del Owner para una biblioteca, para la
-//!   app de Android, que no conoce su carpeta en el servidor.
+//!   app de Android, que no conoce su carpeta en el servidor, con la versión
+//!   de las vistas que manda este servidor ([`FINANCE_API_VERSION`]).
 //! - `finance_entry_menu` y `finance_form`: qué se puede cargar y el
 //!   formulario de cada cosa (nuevo, o el registro guardado para editarlo).
 //! - `finance_apply`: guarda o borra con [`finance_ops::apply`], lo mismo
@@ -27,6 +28,13 @@ use crate::host::{AppHandle, Manager};
 use crate::library_registry::{LibraryBindingRegistry, LibraryBindingRoot};
 
 const OWNER: &str = "user-owner";
+
+/// The version of what the views send to the Notia Finanzas app. It goes up
+/// when the app starts reading something an older server does not send, so
+/// the app says the server is outdated instead of drawing what is missing as
+/// zero. 1: the debts' `monthTotal`/`monthPaid`/`monthPending`, `debts.summary`
+/// and the estimates of projected months (`pendingEstimated`, `estimate`).
+pub const FINANCE_API_VERSION: u32 = 1;
 const MAX_REQUEST_ID_CHARS: usize = 120;
 
 #[derive(Debug, Deserialize)]
@@ -82,8 +90,19 @@ pub struct ApplyResult {
     pub budgets: Vec<crate::finance_budgets::BudgetAlert>,
 }
 
+/// What `finance_session` answers: the context the app sends back with every
+/// command (an extra `apiVersion` in it is ignored) and the version of the
+/// views of this server.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinanceSession {
+    #[serde(flatten)]
+    pub context: FinanceContext,
+    pub api_version: u32,
+}
+
 /// The Owner's context of `library_id` for the Notia Finanzas app.
-pub fn finance_session(app: AppHandle, payload: SessionPayload) -> FinanceCommandResult<FinanceContext> {
+pub fn finance_session(app: AppHandle, payload: SessionPayload) -> FinanceCommandResult<FinanceSession> {
     let binding = app
         .state::<LibraryBindingRegistry>()
         .lookup(&payload.library_id)
@@ -104,7 +123,7 @@ pub fn finance_session(app: AppHandle, payload: SessionPayload) -> FinanceComman
         None => return Err(FinanceCommandError::not_found("La biblioteca no está disponible.")),
     };
     validate_context(&context, &app)?;
-    Ok(context)
+    Ok(FinanceSession { context, api_version: FINANCE_API_VERSION })
 }
 
 /// Who loads: the Notia Finanzas app keeps its origin; the screen's forms
