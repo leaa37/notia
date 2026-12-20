@@ -37,6 +37,15 @@ fn money_list(totals: &BTreeMap<String, i128>) -> Vec<Money> {
     list
 }
 
+/// Two sums by currency, added.
+fn sum_maps(a: &BTreeMap<String, i128>, b: &BTreeMap<String, i128>) -> BTreeMap<String, i128> {
+    let mut total = a.clone();
+    for (currency, amount) in b {
+        *total.entry(currency.clone()).or_default() += amount;
+    }
+    total
+}
+
 fn check_month(month: &str) -> FinanceCommandResult<()> {
     if valid_month(month) {
         Ok(())
@@ -213,6 +222,9 @@ pub struct Commitment {
     pub currency: String,
     /// `paid`, `pending` or `late`.
     pub status: &'static str,
+    /// `amount` is an estimate: a service or a card's taxes not paid yet,
+    /// in a projected month (see [`model::estimates`]).
+    pub estimated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -220,10 +232,16 @@ pub struct Commitment {
 pub struct Commitments {
     pub items: Vec<Commitment>,
     pub paid: Vec<Money>,
-    /// What is still to pay with an amount: card installments and loan
-    /// installments (their share of the total).
+    /// What is still to pay with an amount: card installments, loan
+    /// installments (their share of the total) and, in a projected month,
+    /// the estimates of services and card taxes.
     pub pending: Vec<Money>,
-    /// What is still to pay without an amount yet: «y 2 servicios».
+    /// Of `pending`, the installments: exact.
+    pub pending_installments: Vec<Money>,
+    /// Of `pending`, the estimates (only in a projected month).
+    pub pending_estimated: Vec<Money>,
+    /// What is still to pay without an amount (in a projected month,
+    /// without an estimate either): «y 2 servicios».
     pub pending_note: Option<String>,
     pub paid_count: usize,
     pub pending_count: usize,
@@ -289,41 +307,38 @@ pub struct LoanProgress {
     pub last_month: Option<String>,
 }
 
-/// Cards or loans on their own: what was paid of what is still running,
-/// what is left and what comes next.
+/// Cards, loans or both: what the month asks, what is owed and what comes
+/// next. The month's installments of a projected month are the ones the
+/// month before announced in `upcoming`.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DebtSummary {
-    /// Paid of the purchases or loans still running.
-    pub paid: Vec<Money>,
-    /// What is left: their unpaid installments.
+    /// To pay in the month: its installments, paid or not, and up to the
+    /// current month the late ones.
+    pub month_total: Vec<Money>,
+    /// Of `month_total`, what is paid.
+    pub month_paid: Vec<Money>,
+    /// Of `month_total`, what is still to pay.
+    pub month_pending: Vec<Money>,
+    /// What is owed: every unpaid installment, the month's included.
     pub remaining: Vec<Money>,
-    /// Their installments of the next three months.
+    /// The installments of the next three months.
     pub upcoming: Vec<MonthDue>,
-    /// The month of their last installment still to pay.
+    /// The month of the last installment still to pay: after it, nothing is owed.
     pub last_month: Option<String>,
 }
 
 /// What is owed, in a projected month from that month on (see
-/// [`MonthNav::projected`]). Cards and loans go apart; `total`, `upcoming`
-/// and `last_month` add both.
+/// [`MonthNav::projected`]). Cards and loans go apart; `summary` adds both.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Debts {
     pub cards: Vec<CardDebt>,
-    /// What the cards still owe: the same as `card_summary.remaining`.
-    pub card_total: Vec<Money>,
     pub card_summary: DebtSummary,
     pub loans: Vec<LoanProgress>,
     pub loan_summary: DebtSummary,
-    /// Cards and loans: installments of the next three months.
-    pub upcoming: Vec<MonthDue>,
-    /// Cards and loans: what is left to owe nothing.
-    pub total: Vec<Money>,
-    /// Cards and loans: paid of what is still running.
-    pub total_paid: Vec<Money>,
-    /// The month of the last installment still to pay: after it, nothing is owed.
-    pub last_month: Option<String>,
+    /// Cards and loans.
+    pub summary: DebtSummary,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -527,11 +542,15 @@ fn saved_in_reserves(connection: &Connection, from: &str, to: &str, currency: &s
 fn commitments(connection: &Connection, month: &str, purchases: &[PurchaseState], loans: &[model::LoanState]) -> FinanceCommandResult<Commitments> {
     let mut items = Vec::new();
     let taxes = model::card_taxes_payments(connection)?;
+    let estimates = month_estimates(connection, month)?;
     for service in model::services_of_month(connection, month)? {
-        // A service costs what its payment says: before paying it, nothing.
-        let (amount, status, subtitle) = match &service.paid {
-            Some(paid) => (Some(paid.amount.clone()), "paid", format!("Pagado el {}", day_label(&paid.date))),
-            None => (None, "pending", "Sin pagar".to_string()),
+        // A service costs what its payment says. Before paying it, nothing;
+        // in a projected month, what its last payment did cost.
+        let estimate = estimates.as_ref().and_then(|estimates| estimates.services.get(&service.service.id)).filter(|_| service.paid.is_none());
+        let (amount, currency, status, subtitle) = match (&service.paid, estimate) {
+            (Some(paid), _) => (Some(paid.amount.clone()), service.currency.clone().unwrap_or_else(|| "ARS".into()), "paid", format!("Pagado el {}", day_label(&paid.date))),
+            (None, Some(estimate)) => (Some(estimate.amount.clone()), estimate.currency.clone(), "pending", estimated_subtitle(estimate)),
+            (None, None) => (None, "ARS".to_string(), "pending", "Sin pagar".to_string()),
         };
         items.push(Commitment {
             kind: "service",
@@ -539,8 +558,9 @@ fn commitments(connection: &Connection, month: &str, purchases: &[PurchaseState]
             title: service.service.name.clone(),
             subtitle,
             amount,
-            currency: service.currency.clone().unwrap_or_else(|| "ARS".into()),
+            currency,
             status,
+            estimated: estimate.is_some(),
         });
     }
     for card in model::list_cards(connection)? {
@@ -567,13 +587,17 @@ fn commitments(connection: &Connection, month: &str, purchases: &[PurchaseState]
                 amount: Some(format_cents(if pending == 0 { paid } else { pending })),
                 currency,
                 status,
+                estimated: false,
             });
         }
-        // The summary's taxes cost what their payment says: before paying them, nothing.
+        // The summary's taxes cost what their payment says. Before paying
+        // them, nothing; in a projected month, what the last ones did cost.
         if let Some(card_taxes) = model::card_taxes_of(purchases, &taxes, &card.id, month) {
-            let (amount, status, subtitle) = match &card_taxes.paid {
-                Some(paid) => (Some(paid.amount.clone()), "paid", format!("Pagados el {}", day_label(&paid.date))),
-                None => (None, "pending", "Sin pagar".to_string()),
+            let estimate = estimates.as_ref().and_then(|estimates| estimates.card_taxes.get(&card.id)).filter(|_| card_taxes.paid.is_none());
+            let (amount, currency, status, subtitle) = match (&card_taxes.paid, estimate) {
+                (Some(paid), _) => (Some(paid.amount.clone()), card_taxes.currency.clone(), "paid", format!("Pagados el {}", day_label(&paid.date))),
+                (None, Some(estimate)) => (Some(estimate.amount.clone()), estimate.currency.clone(), "pending", estimated_subtitle(estimate)),
+                (None, None) => (None, card_taxes.currency.clone(), "pending", "Sin pagar".to_string()),
             };
             items.push(Commitment {
                 kind: "card-taxes",
@@ -581,8 +605,9 @@ fn commitments(connection: &Connection, month: &str, purchases: &[PurchaseState]
                 title: format!("Impuestos de {}", card.name),
                 subtitle,
                 amount,
-                currency: card_taxes.currency,
+                currency,
                 status,
+                estimated: estimate.is_some(),
             });
         }
     }
@@ -611,12 +636,20 @@ fn commitments(connection: &Connection, month: &str, purchases: &[PurchaseState]
             amount: Some(amount),
             currency: state.loan.currency.clone(),
             status,
+            estimated: false,
         });
     }
     let mut paid = BTreeMap::new();
-    let mut pending = BTreeMap::new();
+    let mut installments = BTreeMap::new();
+    let mut estimated = BTreeMap::new();
     for item in &items {
-        let target = if item.status == "paid" { &mut paid } else { &mut pending };
+        let target = if item.status == "paid" {
+            &mut paid
+        } else if item.estimated {
+            &mut estimated
+        } else {
+            &mut installments
+        };
         *target.entry(item.currency.clone()).or_insert(0) += item.amount.as_deref().map(cents).unwrap_or(0);
     }
     items.sort_by_key(|item| (item.status == "paid", item.status != "late"));
@@ -624,11 +657,24 @@ fn commitments(connection: &Connection, month: &str, purchases: &[PurchaseState]
     Ok(Commitments {
         paid_count: items.iter().filter(|item| item.status == "paid").count(),
         pending_count: items.iter().filter(|item| item.status != "paid").count(),
-        pending_note: unknown_note(unknown("service"), unknown("card-taxes")),
+        pending_note: missing_note(unknown("service"), unknown("card-taxes"), estimates.is_some()),
         paid: money_list(&paid),
-        pending: money_list(&pending),
+        pending: money_list(&sum_maps(&installments, &estimated)),
+        pending_installments: money_list(&installments),
+        pending_estimated: money_list(&estimated),
         items,
     })
+}
+
+/// The estimates of a projected month: another month has none, and what is
+/// not paid has no amount.
+fn month_estimates(connection: &Connection, month: &str) -> FinanceCommandResult<Option<model::Estimates>> {
+    Ok(if model::is_projected(month) { Some(model::estimates(connection, &current_month())?) } else { None })
+}
+
+/// «Estimado con el pago de diciembre 2026».
+fn estimated_subtitle(estimate: &model::Estimate) -> String {
+    format!("Estimado con el pago de {}", month_label(&estimate.month))
 }
 
 /// «Cuota 5 de 12 · 1 atrasada», or only the late ones once the loan's
@@ -662,70 +708,87 @@ pub(crate) fn unknown_note(services: usize, card_taxes: usize) -> Option<String>
     }
 }
 
+/// What has no amount: in a projected month, not even an estimate (it was
+/// never paid): «1 servicio sin estimar».
+fn missing_note(services: usize, card_taxes: usize, projected: bool) -> Option<String> {
+    unknown_note(services, card_taxes).map(|note| if projected { format!("{note} sin estimar") } else { note })
+}
+
 /// One installment, for the sums of what is owed.
 struct Due<'a> {
     currency: &'a str,
     month: &'a str,
     amount: i128,
     paid: Option<i128>,
+    /// The date of the payment: empty when not paid, or paid on paper.
+    paid_on: &'a str,
+}
+
+impl<'a> Due<'a> {
+    fn of(currency: &'a str, month: &'a str, amount: &str, paid: Option<&'a model::Payment>) -> Self {
+        Due { currency, month, amount: cents(amount), paid: paid.map(|paid| cents(&paid.amount)), paid_on: paid.map_or("", |paid| paid.date.as_str()) }
+    }
 }
 
 /// The sums of a group of debts (cards or loans) as it is added up.
 #[derive(Default)]
 struct DebtTally {
-    paid: BTreeMap<String, i128>,
+    month_paid: BTreeMap<String, i128>,
+    month_pending: BTreeMap<String, i128>,
     remaining: BTreeMap<String, i128>,
     upcoming: [BTreeMap<String, i128>; 3],
     last: Option<String>,
 }
 
 impl DebtTally {
-    /// Adds an installment of something still running; `months` are the
-    /// next three after the one shown.
-    fn add(&mut self, due: Due<'_>, months: &[String; 3]) {
+    /// Adds an installment: `shown` is the month shown, `months` the next
+    /// three. An unpaid installment before `shown` is late: it is to pay in
+    /// `shown` (a projected month has none, they are paid on paper), and
+    /// once paid in `shown`, it is paid in it.
+    fn add(&mut self, due: Due<'_>, shown: &str, months: &[String; 3]) {
+        let currency = due.currency.to_string();
         if let Some(paid) = due.paid {
-            *self.paid.entry(due.currency.to_string()).or_default() += paid;
+            if due.month == shown || (due.month < shown && due.paid_on.starts_with(shown)) {
+                *self.month_paid.entry(currency).or_default() += paid;
+            }
             return;
         }
-        *self.remaining.entry(due.currency.to_string()).or_default() += due.amount;
-        if let Some(index) = months.iter().position(|month| month == due.month) {
-            *self.upcoming[index].entry(due.currency.to_string()).or_default() += due.amount;
+        if due.month <= shown {
+            *self.month_pending.entry(currency.clone()).or_default() += due.amount;
         }
+        if let Some(index) = months.iter().position(|month| month == due.month) {
+            *self.upcoming[index].entry(currency.clone()).or_default() += due.amount;
+        }
+        *self.remaining.entry(currency).or_default() += due.amount;
         if self.last.as_deref().is_none_or(|last| due.month > last) {
             self.last = Some(due.month.to_string());
         }
     }
 
     fn merge(&self, other: &DebtTally) -> DebtTally {
-        let sum = |a: &BTreeMap<String, i128>, b: &BTreeMap<String, i128>| {
-            let mut total = a.clone();
-            for (currency, amount) in b {
-                *total.entry(currency.clone()).or_default() += amount;
-            }
-            total
-        };
         DebtTally {
-            paid: sum(&self.paid, &other.paid),
-            remaining: sum(&self.remaining, &other.remaining),
-            upcoming: std::array::from_fn(|index| sum(&self.upcoming[index], &other.upcoming[index])),
+            month_paid: sum_maps(&self.month_paid, &other.month_paid),
+            month_pending: sum_maps(&self.month_pending, &other.month_pending),
+            remaining: sum_maps(&self.remaining, &other.remaining),
+            upcoming: std::array::from_fn(|index| sum_maps(&self.upcoming[index], &other.upcoming[index])),
             last: self.last.clone().max(other.last.clone()),
         }
     }
 
-    fn upcoming(&self, months: &[String; 3]) -> Vec<MonthDue> {
-        months.iter().zip(&self.upcoming).map(|(month, amounts)| MonthDue { label: month_label(month), month: month.clone(), amounts: money_list(amounts) }).collect()
-    }
-
     fn summary(&self, months: &[String; 3]) -> DebtSummary {
         DebtSummary {
-            paid: money_list(&self.paid),
+            month_total: money_list(&sum_maps(&self.month_paid, &self.month_pending)),
+            month_paid: money_list(&self.month_paid),
+            month_pending: money_list(&self.month_pending),
             remaining: money_list(&self.remaining),
-            upcoming: self.upcoming(months),
+            upcoming: months.iter().zip(&self.upcoming).map(|(month, amounts)| MonthDue { label: month_label(month), month: month.clone(), amounts: money_list(amounts) }).collect(),
             last_month: self.last.as_deref().map(month_label),
         }
     }
 }
 
+/// Every installment counts, also of what is finished: its last one may be
+/// paid in the month shown. Only what still owes is listed.
 fn debts(connection: &Connection, month: &str, purchases: &[PurchaseState], loans: &[model::LoanState]) -> FinanceCommandResult<Debts> {
     let months: [String; 3] = std::array::from_fn(|index| add_months(month, index as i32 + 1));
     let mut all_cards = DebtTally::default();
@@ -733,12 +796,13 @@ fn debts(connection: &Connection, month: &str, purchases: &[PurchaseState], loan
     for card in model::list_cards(connection)? {
         let mut tally = DebtTally::default();
         let mut left = 0;
-        for state in purchases.iter().filter(|state| state.purchase.card_id == card.id && !state.finished) {
-            left += state.purchase.installment_count - state.paid_count;
+        for state in purchases.iter().filter(|state| state.purchase.card_id == card.id) {
+            if !state.finished {
+                left += state.purchase.installment_count - state.paid_count;
+            }
             for installment in &state.installments {
                 for group in [&mut tally, &mut all_cards] {
-                    let paid = installment.paid.as_ref().map(|paid| cents(&paid.amount));
-                    group.add(Due { currency: &state.purchase.currency, month: &installment.month, amount: cents(&installment.amount), paid }, &months);
+                    group.add(Due::of(&state.purchase.currency, &installment.month, &installment.amount, installment.paid.as_ref()), month, &months);
                 }
             }
         }
@@ -747,43 +811,37 @@ fn debts(connection: &Connection, month: &str, purchases: &[PurchaseState], loan
         }
     }
     let mut all_loans = DebtTally::default();
-    let loans = loans
-        .iter()
-        .filter(|state| !state.finished)
-        .map(|state| {
-            let mut tally = DebtTally::default();
-            for installment in &state.installments {
-                for group in [&mut tally, &mut all_loans] {
-                    let paid = installment.paid.as_ref().map(|paid| cents(&paid.amount));
-                    group.add(Due { currency: &state.loan.currency, month: &installment.month, amount: cents(&installment.amount), paid }, &months);
-                }
+    let mut progress = Vec::new();
+    for state in loans {
+        let mut tally = DebtTally::default();
+        for installment in &state.installments {
+            for group in [&mut tally, &mut all_loans] {
+                group.add(Due::of(&state.loan.currency, &installment.month, &installment.amount, installment.paid.as_ref()), month, &months);
             }
-            LoanProgress {
-                id: state.loan.id.clone(),
-                name: state.loan.name.clone(),
-                currency: state.loan.currency.clone(),
-                amount: state.loan.amount.clone(),
-                paid_count: state.paid_count,
-                count: state.loan.installment_count,
-                total_paid: state.total_paid.clone(),
-                percent: percent(i128::from(state.paid_count), i128::from(state.loan.installment_count)).unwrap_or(0.0),
-                remaining: format_cents(state.remaining()),
-                installments_left: state.installments.iter().filter(|installment| installment.paid.is_none()).count() as u32,
-                last_month: tally.last.as_deref().map(month_label),
-            }
-        })
-        .collect();
-    let both = all_cards.merge(&all_loans);
+        }
+        if state.finished {
+            continue;
+        }
+        progress.push(LoanProgress {
+            id: state.loan.id.clone(),
+            name: state.loan.name.clone(),
+            currency: state.loan.currency.clone(),
+            amount: state.loan.amount.clone(),
+            paid_count: state.paid_count,
+            count: state.loan.installment_count,
+            total_paid: state.total_paid.clone(),
+            percent: percent(i128::from(state.paid_count), i128::from(state.loan.installment_count)).unwrap_or(0.0),
+            remaining: format_cents(state.remaining()),
+            installments_left: state.installments.iter().filter(|installment| installment.paid.is_none()).count() as u32,
+            last_month: tally.last.as_deref().map(month_label),
+        });
+    }
     Ok(Debts {
         cards,
-        card_total: money_list(&all_cards.remaining),
         card_summary: all_cards.summary(&months),
-        loans,
+        loans: progress,
         loan_summary: all_loans.summary(&months),
-        upcoming: both.upcoming(&months),
-        total: money_list(&both.remaining),
-        total_paid: money_list(&both.paid),
-        last_month: both.last.as_deref().map(month_label),
+        summary: all_cards.merge(&all_loans).summary(&months),
     })
 }
 
@@ -799,6 +857,8 @@ pub struct ServicePayment {
     /// The month's payment: its amount is the only one shown.
     pub paid: Option<model::Payment>,
     pub currency: Option<String>,
+    /// Not paid in a projected month: what its last payment did cost.
+    pub estimate: Option<model::Estimate>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -846,6 +906,8 @@ pub struct CardMonth {
     pub purchases: Vec<PurchaseRow>,
     /// The taxes of the month's summary: only when it has installments.
     pub taxes: Option<model::CardTaxes>,
+    /// Those taxes not paid in a projected month: what the last ones did cost.
+    pub taxes_estimate: Option<model::Estimate>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -881,9 +943,15 @@ pub struct Payments {
     pub loans: Vec<LoanMonth>,
     pub paid: Vec<Money>,
     /// What is still to pay with an amount: card installments and loan
-    /// installments (their share of the total), the late ones included.
+    /// installments (their share of the total), the late ones included,
+    /// and in a projected month the estimates of services and card taxes.
     pub pending: Vec<Money>,
-    /// What is still to pay without an amount yet.
+    /// Of `pending`, the installments: exact.
+    pub pending_installments: Vec<Money>,
+    /// Of `pending`, the estimates (only in a projected month).
+    pub pending_estimated: Vec<Money>,
+    /// What is still to pay without an amount (in a projected month,
+    /// without an estimate either).
     pub pending_note: Option<String>,
 }
 
@@ -897,15 +965,21 @@ pub(crate) fn payments(connection: &Connection, month: &str) -> FinanceCommandRe
     let purchases = model::purchases_in(model::purchase_states(connection)?, month);
     let loans = model::loans_in(model::loan_states(connection)?, month);
     let taxes = model::card_taxes_payments(connection)?;
+    let estimates = month_estimates(connection, month)?;
     let mut paid = BTreeMap::new();
     let mut pending = BTreeMap::new();
+    let mut estimated = BTreeMap::new();
     let services = model::services_of_month(connection, month)?
         .into_iter()
         .map(|service| {
             if let (Some(payment), Some(currency)) = (&service.paid, &service.currency) {
                 *paid.entry(currency.clone()).or_insert(0) += cents(&payment.amount);
             }
-            ServicePayment { id: service.service.id, name: service.service.name, paid: service.paid, currency: service.currency }
+            let estimate = estimates.as_ref().and_then(|estimates| estimates.services.get(&service.service.id)).filter(|_| service.paid.is_none()).cloned();
+            if let Some(estimate) = &estimate {
+                *estimated.entry(estimate.currency.clone()).or_insert(0) += cents(&estimate.amount);
+            }
+            ServicePayment { id: service.service.id, name: service.service.name, paid: service.paid, currency: service.currency, estimate }
         })
         .collect::<Vec<_>>();
     let cards = model::list_cards(connection)?
@@ -939,6 +1013,14 @@ pub(crate) fn payments(connection: &Connection, month: &str) -> FinanceCommandRe
             if let Some(payment) = card_taxes.as_ref().and_then(|card_taxes| card_taxes.paid.as_ref().map(|paid| (paid, &card_taxes.currency))) {
                 *total.entry(payment.1.clone()).or_insert(0) += cents(&payment.0.amount);
                 *paid.entry(payment.1.clone()).or_insert(0) += cents(&payment.0.amount);
+            }
+            let taxes_estimate = card_taxes
+                .as_ref()
+                .filter(|card_taxes| card_taxes.paid.is_none())
+                .and_then(|_| estimates.as_ref().and_then(|estimates| estimates.card_taxes.get(&card.id)))
+                .cloned();
+            if let Some(estimate) = &taxes_estimate {
+                *estimated.entry(estimate.currency.clone()).or_insert(0) += cents(&estimate.amount);
             }
             let mut debt = BTreeMap::new();
             let mut rows = Vec::new();
@@ -974,6 +1056,7 @@ pub(crate) fn payments(connection: &Connection, month: &str) -> FinanceCommandRe
                 debt: money_list(&debt),
                 purchases: rows,
                 taxes: card_taxes,
+                taxes_estimate,
             }
         })
         .collect::<Vec<_>>();
@@ -1011,16 +1094,18 @@ pub(crate) fn payments(connection: &Connection, month: &str) -> FinanceCommandRe
             }
         })
         .collect();
-    let services_left = services.iter().filter(|service| service.paid.is_none()).count();
-    let taxes_left = cards.iter().filter(|card| card.taxes.as_ref().is_some_and(|taxes| taxes.paid.is_none())).count();
+    let services_left = services.iter().filter(|service| service.paid.is_none() && service.estimate.is_none()).count();
+    let taxes_left = cards.iter().filter(|card| card.taxes.as_ref().is_some_and(|taxes| taxes.paid.is_none()) && card.taxes_estimate.is_none()).count();
     Ok(Payments {
         nav: nav(month),
-        pending_note: unknown_note(services_left, taxes_left),
+        pending_note: missing_note(services_left, taxes_left, estimates.is_some()),
         services,
         cards,
         loans,
         paid: money_list(&paid),
-        pending: money_list(&pending),
+        pending: money_list(&sum_maps(&pending, &estimated)),
+        pending_installments: money_list(&pending),
+        pending_estimated: money_list(&estimated),
     })
 }
 

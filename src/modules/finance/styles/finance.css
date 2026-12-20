@@ -488,3 +488,7 @@
 @media (orientation: portrait) and (max-width: 700px) {
   .finance-landscape__stage { width: 100vh; height: 100vw; transform: rotate(90deg); }
 }
+
+/* Estimates of a projected month: services and card taxes, «≈». */
+.finance-estimated { color: var(--fin-muted); }
+.finance-pending-split { display: block; margin-top: 2px; }

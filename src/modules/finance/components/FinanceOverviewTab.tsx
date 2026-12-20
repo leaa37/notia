@@ -3,10 +3,10 @@ import { ArrowRight, TrendingDown, TrendingUp } from 'lucide-react'
 import type { NotiaLibrary } from '../../../types/notia'
 import { getFinanceOverview } from '../services/financeService'
 import { useFinanceResource } from '../hooks/useFinanceResource'
-import { formatAmount, formatExact, formatPercent, formatSignedPercent, plural } from '../engines/financeFormat'
+import { formatAmount, formatExact, formatMoneyList, formatPercent, formatSignedPercent, plural } from '../engines/financeFormat'
 import type { Balance, BudgetAlert, CategoryRow, Commitment, DebtSummary, FinanceOverview, HistoryPoint } from '../types/financeScreen'
 import { useFinanceEntry, type FinanceEntryApi } from './entry/financeEntryContext'
-import { FinanceBar, FinanceCard, FinancePill, FinanceStatus, MoneyText, MovementList, PendingText } from './FinanceParts'
+import { FinanceBar, FinanceCard, FinancePill, FinanceStatus, MoneyText, MovementList, PendingFigure } from './FinanceParts'
 import type { FinanceTab } from './FinanceScreen'
 
 interface Props {
@@ -154,7 +154,7 @@ function CommitmentsCard({ view, entry, onTab }: { view: FinanceOverview; entry:
       <FinanceBar percent={(commitments.paidCount * 100) / total} label={`Pagaste ${commitments.paidCount} de ${total}`} />
       <div className="finance-split">
         <div><span className="finance-mono-label">Pagado</span><strong><MoneyText list={commitments.paid} empty="$ 0" /></strong></div>
-        <div><span className="finance-mono-label">Falta pagar</span><strong className={commitments.pendingCount > 0 ? 'finance-warn-text' : ''}><PendingText pending={commitments.pending} note={commitments.pendingNote} /></strong></div>
+        <PendingFigure data={commitments} projected={view.projected} />
       </div>
       <ul className="finance-commitments" role="list">
         {commitments.items.map((item) => <li key={`${item.kind}:${item.id}:${item.currency}`} className="finance-commitment">
@@ -162,7 +162,7 @@ function CommitmentsCard({ view, entry, onTab }: { view: FinanceOverview; entry:
             <span className="finance-commitment__title">{item.title}</span>
             <span className="finance-commitment__sub">{KIND_TEXT[item.kind]} · {item.subtitle}</span>
           </span>
-          <span className="finance-commitment__amount">{item.amount ? formatExact(item.amount, item.currency) : ''}</span>
+          <span className={`finance-commitment__amount${item.estimated ? ' finance-estimated' : ''}`}>{item.amount ? `${item.estimated ? '≈ ' : ''}${formatExact(item.amount, item.currency)}` : ''}</span>
           {item.status === 'paid'
             ? <FinancePill tone="paid">{STATUS_TEXT.paid}</FinancePill>
             : <button type="button" className={`finance-button finance-button--small ${item.status === 'late' ? 'finance-button--warn' : 'finance-button--outline'}`} onClick={() => pay(item)}>
@@ -261,7 +261,6 @@ function HistoryCard({ points, current }: { points: HistoryPoint[]; current: str
 function DebtsCard({ view, onTab }: { view: FinanceOverview; onTab: (tab: FinanceTab) => void }) {
   const { debts } = view
   const nothing = debts.cards.length === 0 && debts.loans.length === 0
-  const paidLabel = view.projected ? 'Pagado para entonces' : 'Pagado'
   return <FinanceCard
     className="finance-span-6"
     title="Lo que debés"
@@ -269,30 +268,41 @@ function DebtsCard({ view, onTab }: { view: FinanceOverview; onTab: (tab: Financ
     action={<button type="button" className="finance-link-button" onClick={() => onTab('payments')}>Ver Pagos</button>}
   >
     {nothing ? <p className="finance-empty">Sin cuotas pendientes.</p> : <div className="finance-debt-groups">
-      {debts.cards.length > 0 && <DebtGroup title="Tarjetas" summary={debts.cardSummary} paidLabel={paidLabel}>
+      {debts.cards.length > 0 && <DebtGroup title="Tarjetas" summary={debts.cardSummary}>
         {debts.cards.map((card) => <div key={card.id} className="finance-debt">
           <span className="finance-debt__name">{card.name}</span>
           <span className="finance-debt__detail">{plural(card.installmentsLeft, 'cuota')} · hasta {card.lastMonth}</span>
           <strong><MoneyText list={card.remaining} /></strong>
         </div>)}
       </DebtGroup>}
-      {debts.loans.length > 0 && <DebtGroup title="Préstamos" summary={debts.loanSummary} paidLabel={paidLabel}>
+      {debts.loans.length > 0 && <DebtGroup title="Préstamos" summary={debts.loanSummary}>
         {debts.loans.map((loan) => <div key={loan.id} className="finance-loan">
           <div className="finance-loan__head"><span>{loan.name}</span><span className="finance-muted">{loan.paidCount}/{loan.count} cuotas · resta {formatAmount(loan.remaining, loan.currency, 0)}{loan.lastMonth ? ` · hasta ${loan.lastMonth}` : ''}</span></div>
           <FinanceBar percent={loan.percent} label={`${loan.paidCount} de ${loan.count} cuotas`} />
         </div>)}
       </DebtGroup>}
-      {debts.cards.length > 0 && debts.loans.length > 0 && <DebtGroup title="Total: tarjetas + préstamos" summary={{ paid: debts.totalPaid, remaining: debts.total, upcoming: debts.upcoming, lastMonth: debts.lastMonth }} paidLabel={paidLabel} total />}
+      {debts.cards.length > 0 && debts.loans.length > 0 && <DebtGroup title="Total: tarjetas + préstamos" summary={debts.summary} total />}
     </div>}
   </FinanceCard>
 }
 
-/** Cards, loans or both: what was paid, what is owed and until when, and the next three months. */
-function DebtGroup({ title, summary, paidLabel, total = false, children }: { title: string; summary: DebtSummary; paidLabel: string; total?: boolean; children?: ReactNode }) {
+/**
+ * Cards, loans or both: the month's installments («Total a pagar», with what
+ * is paid and what is left), what is owed and until when, and the next three
+ * months. A projected month's total is what the month before announced for it.
+ */
+function DebtGroup({ title, summary, total = false, children }: { title: string; summary: DebtSummary; total?: boolean; children?: ReactNode }) {
+  const split = summary.monthPaid.length === 0
+    ? null
+    : `Pagado ${formatMoneyList(summary.monthPaid, 0)}${summary.monthPending.length > 0 ? ` · falta ${formatMoneyList(summary.monthPending, 0)}` : ''}`
   return <section className={`finance-debt-group${total ? ' finance-debt-group--total' : ''}`} aria-label={title}>
     <span className="finance-mono-label">{title}</span>
     <div className="finance-split finance-debt-group__figures">
-      <div><span className="finance-card__sub">{paidLabel}</span><strong><MoneyText list={summary.paid} empty="$ 0" /></strong></div>
+      <div>
+        <span className="finance-card__sub">Total a pagar</span>
+        <strong><MoneyText list={summary.monthTotal} empty="$ 0" /></strong>
+        {split && <span className="finance-card__sub">{split}</span>}
+      </div>
       <div>
         <span className="finance-card__sub">Debés</span>
         <strong><MoneyText list={summary.remaining} empty="$ 0" /></strong>

@@ -684,6 +684,49 @@ pub(crate) fn last_service_payment(connection: &Connection, service_id: &str) ->
         .optional()
 }
 
+/// What a service or a card's taxes should cost in a month still to come:
+/// what its last payment did cost. Only an estimate, for projected months
+/// and «Métricas»: never shown as what was paid.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Estimate {
+    pub amount: String,
+    pub currency: String,
+    /// The month of the payment it repeats.
+    pub month: String,
+}
+
+/// The estimate of every service and of every card's taxes.
+pub(crate) struct Estimates {
+    pub services: HashMap<String, Estimate>,
+    pub card_taxes: HashMap<String, Estimate>,
+}
+
+/// Each estimate repeats the last payment up to `current`: the one of
+/// `current` if it is paid, if not the one before. A payment made ahead,
+/// for a later month, does not count.
+pub(crate) fn estimates(connection: &Connection, current: &str) -> ReadResult<Estimates> {
+    let services = payments(connection, "service_id")?;
+    let taxes = card_taxes_payments(connection)?;
+    Ok(Estimates {
+        services: last_payments(&services, |movement| movement.service_id.as_deref().zip(movement.service_month.as_deref()), current),
+        card_taxes: last_payments(&taxes, |movement| movement.card_id.as_deref().zip(movement.card_month.as_deref()), current),
+    })
+}
+
+/// By what each payment pays (`key`: its id and its month), the last one up
+/// to `current`. `payments` come by date, so a later one of the same month wins.
+fn last_payments<'a>(payments: &'a [Movement], key: impl Fn(&'a Movement) -> Option<(&'a str, &'a str)>, current: &str) -> HashMap<String, Estimate> {
+    let mut last: HashMap<String, Estimate> = HashMap::new();
+    for movement in payments {
+        let Some((id, month)) = key(movement).filter(|(_, month)| *month <= current) else { continue };
+        if last.get(id).is_none_or(|estimate| estimate.month.as_str() <= month) {
+            last.insert(id.to_string(), Estimate { amount: movement.amount.clone(), currency: movement.currency.clone(), month: month.to_string() });
+        }
+    }
+    last
+}
+
 // ---------------------------------------------------------------------------
 // Savings
 // ---------------------------------------------------------------------------

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import type { NotiaLibrary } from '../../../types/notia'
 import type { EntryForm } from '../types/financeEntry'
-import { manage, metrics, movements, overview, payments, savings } from './financeTestData'
+import { manage, metrics, movements, overview, payments, projectedPayments, savings } from './financeTestData'
 import { FinanceScreen } from './FinanceScreen'
 
 const service = vi.hoisted(() => ({
@@ -89,10 +89,14 @@ describe('Finanzas', () => {
     expect(within(alerts).getByText('Rojo')).toBeTruthy()
     expect(within(alerts).getByText('Te pasaste del presupuesto de Supermercado: llevás $ 280.000 de $ 250.000 (112 %).')).toBeTruthy()
     expect(screen.getByText(/que el mes pasado/)).toBeTruthy()
-    // Cards and loans apart: what was paid, what is owed and until when.
+    // Cards and loans apart: the month's total to pay (paid and left), what is owed and until when.
     const cards = screen.getByRole('region', { name: 'Tarjetas' })
-    expect(within(cards).getByText('$ 60.000')).toBeTruthy()
+    expect(within(cards).getByText('Total a pagar')).toBeTruthy()
+    expect(within(cards).getByText('$ 90.000')).toBeTruthy()
+    expect(within(cards).getByText('Pagado $ 30.000 · falta $ 60.000')).toBeTruthy()
+    expect(within(cards).getByText('$ 540.000', { selector: '.finance-debt-group__figures strong' })).toBeTruthy()
     expect(within(cards).getByText('Hasta agosto 2027')).toBeTruthy()
+    expect(within(cards).queryByText(/Pagado para entonces/)).toBeNull()
     expect(screen.queryByRole('region', { name: 'Total: tarjetas + préstamos' })).toBeNull()
     // Paying a service from the overview opens its form with the service.
     entry.getEntryForm.mockResolvedValue(form({ kind: 'service-payment', title: 'Pagar un servicio' }))
@@ -163,6 +167,24 @@ describe('Finanzas', () => {
     fireEvent.click(within(taxes).getByRole('button', { name: 'Pagar' }))
     await flush()
     expect(entry.getEntryForm).toHaveBeenLastCalledWith(library, { kind: 'card-taxes', prefill: { cardId: 'c1', month: '2026-11' } })
+  })
+
+  it('estimates a later month: services and card taxes as their last payment, apart from the installments', async () => {
+    service.getFinancePayments.mockResolvedValue(projectedPayments)
+    render(<FinanceScreen library={library} />)
+    await flush()
+    fireEvent.click(screen.getByRole('tab', { name: 'Pagos' }))
+    await flush()
+    // Nothing is due yet: it is an estimate, with the exact installments apart.
+    expect(screen.getByText('Estimado a pagar')).toBeTruthy()
+    expect(screen.queryByText('Falta pagar')).toBeNull()
+    expect(screen.getByText('≈ $ 170.500')).toBeTruthy()
+    expect(screen.getByText('Cuotas $ 122.000 · servicios e impuestos ≈ $ 48.500')).toBeTruthy()
+    const internet = screen.getByText('Internet', { selector: '.finance-pay-row__name' }).closest('li') as HTMLElement
+    expect(within(internet).getByText('≈ $ 45.000')).toBeTruthy()
+    expect(within(internet).getByText('Estimado con el pago de nov 2026')).toBeTruthy()
+    const taxes = screen.getByText('Impuestos adicionales').closest('li') as HTMLElement
+    expect(within(taxes).getByText('≈ $ 3.500')).toBeTruthy()
   })
 
   it('loads by hand, names what to fix by field and keeps what was typed', async () => {

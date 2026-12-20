@@ -6,7 +6,7 @@ import { useFinanceResource } from '../hooks/useFinanceResource'
 import { formatAmount, formatExact, formatMoneyList, formatShortDate, formatShortMonthYear, plural } from '../engines/financeFormat'
 import type { CardMonth, CardTaxes, FinancePayments, LoanMonth, ServicePayment } from '../types/financeScreen'
 import { useFinanceEntry, type FinanceEntryApi } from './entry/financeEntryContext'
-import { FinanceBar, FinanceCard, FinancePill, FinanceStatus, MoneyText, PendingText } from './FinanceParts'
+import { FinanceBar, FinanceCard, FinancePill, FinanceStatus, MoneyText, PendingFigure } from './FinanceParts'
 
 /**
  * «Pagos»: what is paid each month. A card installment is paid with one
@@ -22,8 +22,8 @@ export function FinancePaymentsTab({ library, month }: { library: NotiaLibrary; 
     {error && <FinanceStatus isLoading={false} error={error} onRetry={reload} />}
     <div className="finance-split finance-card finance-payments__summary">
       <div><span className="finance-mono-label">Pagado</span><strong className="finance-figure"><MoneyText list={data.paid} empty="$ 0" /></strong></div>
-      <div><span className="finance-mono-label">Falta pagar</span><strong className={`finance-figure${data.pending.length > 0 || data.pendingNote ? ' finance-warn-text' : ''}`}><PendingText pending={data.pending} note={data.pendingNote} /></strong></div>
-      {data.projected && <p className="finance-card__sub finance-payments__projection">Proyección: cada cuota en su mes, sin atrasos. Los servicios y los impuestos de las tarjetas tienen importe cuando los pagás.</p>}
+      <PendingFigure data={data} projected={data.projected} className="finance-figure" />
+      {data.projected && <p className="finance-card__sub finance-payments__projection">Proyección: cada cuota en su mes, sin atrasos. Los servicios y los impuestos de las tarjetas sin pagar se estiman con su último pago (≈); todavía no hay que pagar nada.</p>}
     </div>
     <Services data={data} entry={entry} />
     <Cards data={data} entry={entry} />
@@ -42,9 +42,9 @@ function Services({ data, entry }: { data: FinancePayments; entry: FinanceEntryA
       {data.services.map((service) => <li key={service.id} className="finance-pay-row">
         <span className="finance-pay-row__main">
           <span className="finance-pay-row__name">{service.name}</span>
-          <span className="finance-pay-row__sub">{service.paid ? `Pagado el ${formatShortDate(service.paid.date)}` : 'Sin pagar'}</span>
+          <span className="finance-pay-row__sub">{service.paid ? `Pagado el ${formatShortDate(service.paid.date)}` : service.estimate ? `Estimado con el pago de ${formatShortMonthYear(service.estimate.month)}` : 'Sin pagar'}</span>
         </span>
-        <span className="finance-pay-row__amount">{service.paid ? formatExact(service.paid.amount, service.currency ?? 'ARS') : ''}</span>
+        <span className={`finance-pay-row__amount${!service.paid && service.estimate ? ' finance-estimated' : ''}`}>{service.paid ? formatExact(service.paid.amount, service.currency ?? 'ARS') : service.estimate ? `≈ ${formatExact(service.estimate.amount, service.estimate.currency)}` : ''}</span>
         {service.paid
           ? <button type="button" className="finance-pill-button" onClick={() => entry?.openEntry({ kind: 'movement', id: service.paid?.movementId })}><FinancePill tone="paid">Pagado</FinancePill></button>
           : <button type="button" className="finance-button finance-button--outline finance-button--small" onClick={() => pay(service)}>Pagar</button>}
@@ -128,9 +128,9 @@ function CardTaxesRow({ card, taxes, month, entry }: { card: CardMonth; taxes: C
   return <li className="finance-pay-row finance-pay-row--taxes">
     <span className="finance-pay-row__main">
       <span className="finance-pay-row__name">Impuestos adicionales</span>
-      <span className="finance-pay-row__sub">{taxes.paid ? `Pagados el ${formatShortDate(taxes.paid.date)}` : 'Sellos y cargos del resumen · sin pagar'}</span>
+      <span className="finance-pay-row__sub">{taxes.paid ? `Pagados el ${formatShortDate(taxes.paid.date)}` : card.taxesEstimate ? `Estimados con el pago de ${formatShortMonthYear(card.taxesEstimate.month)}` : 'Sellos y cargos del resumen · sin pagar'}</span>
     </span>
-    <span className="finance-pay-row__amount">{taxes.paid ? formatExact(taxes.paid.amount, taxes.currency) : ''}</span>
+    <span className={`finance-pay-row__amount${!taxes.paid && card.taxesEstimate ? ' finance-estimated' : ''}`}>{taxes.paid ? formatExact(taxes.paid.amount, taxes.currency) : card.taxesEstimate ? `≈ ${formatExact(card.taxesEstimate.amount, card.taxesEstimate.currency)}` : ''}</span>
     {taxes.paid
       ? <button type="button" className="finance-pill-button" onClick={() => entry?.openEntry({ kind: 'movement', id: taxes.paid?.movementId })}><FinancePill tone="paid">Pagados</FinancePill></button>
       : <button type="button" className="finance-button finance-button--outline finance-button--small" onClick={() => entry?.openEntry({ kind: 'card-taxes', prefill: { cardId: card.id, month } })}>Pagar</button>}

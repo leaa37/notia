@@ -49,6 +49,30 @@ export function PendingText({ pending, note }: { pending: Money[]; note: string 
   return <>{[pending.length > 0 ? formatMoneyList(pending, 0) : null, note].filter(Boolean).join(' + ')}</>
 }
 
+interface Pending {
+  pending: Money[]
+  pendingInstallments: Money[]
+  pendingEstimated: Money[]
+  pendingNote: string | null
+}
+
+/**
+ * «Falta pagar»; in a projected month, «Estimado a pagar»: nothing is due
+ * yet. With estimates it says «≈» and splits the exact installments from
+ * the estimates of services and card taxes.
+ */
+export function PendingFigure({ data, projected, className = '' }: { data: Pending; projected: boolean; className?: string }) {
+  const estimated = data.pendingEstimated.length > 0
+  const due = data.pending.length > 0 || data.pendingNote !== null
+  return <div>
+    <span className="finance-mono-label">{projected ? 'Estimado a pagar' : 'Falta pagar'}</span>
+    <strong className={`${className}${due && !projected ? ' finance-warn-text' : ''}`.trim() || undefined}>{estimated ? '≈ ' : ''}<PendingText pending={data.pending} note={data.pendingNote} /></strong>
+    {estimated && <span className="finance-card__sub finance-pending-split">
+      Cuotas {data.pendingInstallments.length > 0 ? formatMoneyList(data.pendingInstallments, 0) : '$ 0'} · servicios e impuestos ≈ {formatMoneyList(data.pendingEstimated, 0)}
+    </span>}
+  </div>
+}
+
 /** What a movement is, without repeating its name. */
 function movementMeta(row: MovementRow): string {
   if (row.detail) return row.detail

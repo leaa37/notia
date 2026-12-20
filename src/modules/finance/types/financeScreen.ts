@@ -64,14 +64,20 @@ export interface Commitment {
   amount: string | null
   currency: string
   status: CommitmentStatus
+  /** `amount` is an estimate: a service or a card's taxes not paid yet, in a projected month. */
+  estimated: boolean
 }
 
 export interface Commitments {
   items: Commitment[]
   paid: Money[]
-  /** What is still to pay with an amount: card and loan installments. */
+  /** What is still to pay with an amount: card and loan installments and, in a projected month, the estimates. */
   pending: Money[]
-  /** What is still to pay without an amount yet: «2 servicios». */
+  /** Of `pending`, the installments: exact. */
+  pendingInstallments: Money[]
+  /** Of `pending`, the estimates of services and card taxes (projected months only). */
+  pendingEstimated: Money[]
+  /** What is still to pay without an amount (or estimate): «2 servicios». */
   pendingNote: string | null
   paidCount: number
   pendingCount: number
@@ -152,29 +158,27 @@ export interface LoanProgress {
 }
 
 /** Cards or loans on their own: paid of what is still running, what is left and what comes next. */
+/** Cards, loans or both: what the month asks, what is owed and what comes next. */
 export interface DebtSummary {
-  paid: Money[]
+  /** To pay in the month: its installments, paid or not (and up to the current month, the late ones). */
+  monthTotal: Money[]
+  monthPaid: Money[]
+  monthPending: Money[]
+  /** What is owed: every unpaid installment, the month's included. */
   remaining: Money[]
-  /** Their installments of the next three months. */
+  /** The installments of the next three months. */
   upcoming: MonthDue[]
+  /** The month of the last installment still to pay. */
   lastMonth: string | null
 }
 
-/** What is owed; in a projected month, from that month on. Cards and loans go apart; the totals add both. */
+/** What is owed; in a projected month, from that month on. Cards and loans go apart; `summary` adds both. */
 export interface Debts {
   cards: CardDebt[]
-  cardTotal: Money[]
   cardSummary: DebtSummary
   loans: LoanProgress[]
   loanSummary: DebtSummary
-  /** Cards and loans: installments of the next three months. */
-  upcoming: MonthDue[]
-  /** Cards and loans: what is left to owe nothing. */
-  total: Money[]
-  /** Cards and loans: paid of what is still running. */
-  totalPaid: Money[]
-  /** The month of the last installment still to pay. */
-  lastMonth: string | null
+  summary: DebtSummary
 }
 
 export interface SavingsTotal {
@@ -205,11 +209,21 @@ export interface Payment {
 }
 
 /** A service is only its name: the amount is the one of the month's payment. */
+/** What something not paid yet should cost in a projected month: what its last payment did. */
+export interface Estimate {
+  amount: string
+  currency: string
+  /** The month of the payment it repeats. */
+  month: string
+}
+
 export interface ServicePayment {
   id: string
   name: string
   paid: Payment | null
   currency: string | null
+  /** Not paid in a projected month: what its last payment did cost. */
+  estimate: Estimate | null
 }
 
 export interface InstallmentRow {
@@ -249,6 +263,8 @@ export interface CardMonth {
   purchases: PurchaseRow[]
   /** The taxes of the month's summary (stamps and other charges): only when it has installments. */
   taxes: CardTaxes | null
+  /** Those taxes not paid in a projected month: what the last ones did cost. */
+  taxesEstimate: Estimate | null
 }
 
 export interface CardTaxes {
@@ -281,9 +297,13 @@ export interface FinancePayments extends MonthNav {
   cards: CardMonth[]
   loans: LoanMonth[]
   paid: Money[]
-  /** What is still to pay with an amount: card and loan installments. */
+  /** What is still to pay with an amount: card and loan installments and, in a projected month, the estimates. */
   pending: Money[]
-  /** What is still to pay without an amount yet. */
+  /** Of `pending`, the installments: exact. */
+  pendingInstallments: Money[]
+  /** Of `pending`, the estimates (projected months only). */
+  pendingEstimated: Money[]
+  /** What is still to pay without an amount (or estimate). */
   pendingNote: string | null
 }
 

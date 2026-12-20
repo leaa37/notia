@@ -484,7 +484,7 @@ fn the_overview_says_how_the_month_goes() {
     assert!(view.commitments.items.iter().any(|item| item.kind == "card" && item.status == "pending"), "the fridge's second installment is due");
     assert!(view.commitments.items.iter().any(|item| item.kind == "loan"));
     assert_eq!(view.history.len(), 6);
-    assert_eq!(view.debts.upcoming.len(), 3);
+    assert_eq!(view.debts.summary.upcoming.len(), 3);
     assert!(!view.debts.cards.is_empty() && !view.debts.loans.is_empty());
     assert!(!view.empty);
     let movements = screen::movements_view(&connection, &month, &screen::MovementFilter { search: "demo".into(), ..Default::default() }).unwrap();
@@ -614,17 +614,21 @@ fn later_months_are_projected_with_each_installment_in_its_month() {
     assert_eq!(amounts(&overview.commitments.pending), [("ARS", "120000.00")]);
     // What is owed in all, and when it ends.
     let debts = &overview.debts;
-    assert_eq!(amounts(&debts.card_total), [("ARS", "130000.00")]);
     assert_eq!((debts.loans[0].remaining.as_str(), debts.loans[0].installments_left), ("120000.00", 4));
-    assert_eq!(amounts(&debts.total), [("ARS", "250000.00")]);
-    assert_eq!(debts.last_month, Some(crate::finance::month_label(&after)), "the chair's last installment and the loan's");
-    // Cards and loans apart, and both together: what is left and what comes next.
+    assert_eq!(amounts(&debts.summary.remaining), [("ARS", "250000.00")]);
+    assert_eq!(debts.summary.last_month, Some(crate::finance::month_label(&after)), "the chair's last installment and the loan's");
+    // Cards and loans apart, and both together: what the month asks (the
+    // late ones included), what is left and what comes next.
     let pesos = |list: &[screen::MonthDue]| list.iter().map(|due| due.amounts.iter().map(|money| money.amount.clone()).collect::<Vec<_>>().join("+")).collect::<Vec<_>>();
-    assert_eq!((amounts(&debts.card_summary.remaining), amounts(&debts.card_summary.paid)), (vec![("ARS", "130000.00")], vec![]));
+    let month_of = |summary: &screen::DebtSummary| (pesos_of(&summary.month_total), pesos_of(&summary.month_paid), pesos_of(&summary.month_pending));
+    assert_eq!(month_of(&debts.card_summary), ("60000.00".into(), String::new(), "60000.00".into()), "the late one and this month's");
+    assert_eq!(amounts(&debts.card_summary.remaining), [("ARS", "130000.00")]);
     assert_eq!(pesos(&debts.card_summary.upcoming), ["50000.00", "20000.00", ""], "the fridge and the chair, then the chair");
+    assert_eq!(month_of(&debts.loan_summary), ("60000.00".into(), String::new(), "60000.00".into()));
     assert_eq!(amounts(&debts.loan_summary.remaining), [("ARS", "120000.00")]);
     assert_eq!(pesos(&debts.loan_summary.upcoming), ["30000.00", "30000.00", ""]);
-    assert_eq!(pesos(&debts.upcoming), ["80000.00", "50000.00", ""]);
+    assert_eq!(pesos(&debts.summary.upcoming), ["80000.00", "50000.00", ""]);
+    assert_eq!(debts.summary.month_total, overview.commitments.pending, "what is left to pay of cards and loans");
     assert_eq!(debts.card_summary.last_month, Some(crate::finance::month_label(&after)));
 
     // The next month is a projection: what is before it is paid in its month.
@@ -637,17 +641,22 @@ fn later_months_are_projected_with_each_installment_in_its_month() {
     assert_eq!((row.paid_count, row.remaining.as_str(), row.finished), (2, "30000.00", false));
     assert_eq!((projected.loans[0].number, projected.loans[0].late_count, projected.loans[0].paid_count), (Some(3), 0, 2));
     assert_eq!(amounts(&projected.pending), [("ARS", "80000.00")], "what the month before said comes next");
-    let overview = screen::overview(&connection, &next).unwrap();
-    assert!(overview.commitments.items.iter().all(|item| item.status != "late"));
-    assert_eq!(amounts(&overview.commitments.pending), [("ARS", "80000.00")]);
-    assert_eq!(amounts(&overview.debts.total), [("ARS", "130000.00")], "from that month on");
+    let projected = screen::overview(&connection, &next).unwrap();
+    assert!(projected.commitments.items.iter().all(|item| item.status != "late"));
+    assert_eq!(amounts(&projected.commitments.pending), [("ARS", "80000.00")]);
+    assert_eq!(amounts(&projected.debts.summary.remaining), [("ARS", "130000.00")], "from that month on");
+    // What it asks of each is what the month before announced for it; nothing is paid yet.
+    for (now, then) in [(&debts.card_summary, &projected.debts.card_summary), (&debts.loan_summary, &projected.debts.loan_summary), (&debts.summary, &projected.debts.summary)] {
+        assert_eq!(then.month_total, now.upcoming[0].amounts);
+        assert!(then.month_paid.is_empty());
+    }
 
     // After the last installment, nothing is owed.
     let free = add_months(&month, 3);
     let clear = screen::payments(&connection, &free).unwrap();
     assert!(clear.pending.is_empty() && clear.loans.is_empty() && clear.cards[0].installments.is_empty());
     let overview = screen::overview(&connection, &free).unwrap();
-    assert!(overview.debts.total.is_empty() && overview.debts.last_month.is_none());
+    assert!(overview.debts.summary.remaining.is_empty() && overview.debts.summary.last_month.is_none() && overview.debts.summary.month_total.is_empty());
 
     // Paying a later month pays only its installments; this month keeps its own.
     let catalog = forms::catalog(&connection).unwrap();
@@ -661,11 +670,77 @@ fn later_months_are_projected_with_each_installment_in_its_month() {
     apply(&connection, "loan-payment", None, json!({ "loanId": "banco", "amount": "31000" }));
     let now = screen::payments(&connection, &month).unwrap();
     assert_eq!((now.loans[0].late_count, now.loans[0].late_amount.as_deref()), (0, None));
-    // What was paid counts on its side, with what it cost.
+    // What was paid counts on its side, with what it cost: the late one paid
+    // this month is paid this month; what was paid for the next one is not.
     let debts = screen::overview(&connection, &month).unwrap().debts;
-    assert_eq!((amounts(&debts.card_summary.paid), amounts(&debts.card_summary.remaining)), (vec![("ARS", "50000.00")], vec![("ARS", "80000.00")]));
-    assert_eq!((amounts(&debts.loan_summary.paid), amounts(&debts.loan_summary.remaining)), (vec![("ARS", "31000.00")], vec![("ARS", "90000.00")]));
-    assert_eq!((amounts(&debts.total), amounts(&debts.total_paid)), (vec![("ARS", "170000.00")], vec![("ARS", "81000.00")]));
+    assert_eq!(month_of(&debts.card_summary), ("60000.00".into(), String::new(), "60000.00".into()));
+    assert_eq!(amounts(&debts.card_summary.remaining), [("ARS", "80000.00")]);
+    assert_eq!(month_of(&debts.loan_summary), ("61000.00".into(), "31000.00".into(), "30000.00".into()));
+    assert_eq!(amounts(&debts.loan_summary.remaining), [("ARS", "90000.00")]);
+    assert_eq!(month_of(&debts.summary), ("121000.00".into(), "31000.00".into(), "90000.00".into()));
+    assert_eq!(amounts(&debts.summary.remaining), [("ARS", "170000.00")]);
+    // The next month: the card's installments are paid ahead.
+    let then = screen::overview(&connection, &next).unwrap().debts;
+    assert_eq!(month_of(&then.card_summary), ("50000.00".into(), "50000.00".into(), String::new()));
+}
+
+fn pesos_of(list: &[screen::Money]) -> String {
+    list.iter().map(|money| money.amount.as_str()).collect::<Vec<_>>().join("+")
+}
+
+#[test]
+fn projected_months_estimate_services_and_card_taxes_with_the_last_payment() {
+    let connection = database();
+    let month = current_month();
+    let (previous, next, after) = (add_months(&month, -1), add_months(&month, 1), add_months(&month, 2));
+    for name in ["Internet", "Luz", "Gas"] {
+        apply(&connection, "service", None, json!({ "name": name }));
+    }
+    connection.execute("UPDATE finance_services SET created_at='0'", []).unwrap();
+    // Internet, paid last month and this one; Luz, only last month; Gas, never.
+    apply(&connection, "service-payment", None, json!({ "serviceId": "internet", "month": previous, "amount": "40000" }));
+    apply(&connection, "service-payment", None, json!({ "serviceId": "internet", "month": month, "amount": "50000" }));
+    apply(&connection, "service-payment", None, json!({ "serviceId": "luz", "month": previous, "amount": "20000" }));
+    // A card with a purchase in 3 installments and this month's taxes paid.
+    apply(&connection, "card", None, json!({ "name": "Visa" }));
+    apply(&connection, "card-purchase", None, json!({ "cardId": "Visa", "name": "Heladera", "total": "90000", "installmentCount": 3, "categoryId": "Hogar", "firstMonth": month }));
+    apply(&connection, "card-taxes", None, json!({ "cardId": "Visa", "month": month, "amount": "3500" }));
+
+    // This month: what is not paid has no amount.
+    let now = screen::payments(&connection, &month).unwrap();
+    assert!(now.pending_estimated.is_empty() && now.services.iter().all(|service| service.estimate.is_none()));
+    assert_eq!(now.pending_note.as_deref(), Some("2 servicios"));
+    assert_eq!(now.pending, now.pending_installments);
+
+    // The next month: each one as its last payment, this month's if it has one.
+    let then = screen::payments(&connection, &next).unwrap();
+    let estimate = |name: &str| then.services.iter().find(|service| service.name == name).unwrap().estimate.as_ref().map(|estimate| (estimate.amount.clone(), estimate.month.clone()));
+    assert_eq!(estimate("Internet"), Some(("50000.00".to_string(), month.clone())));
+    assert_eq!(estimate("Luz"), Some(("20000.00".to_string(), previous.clone())), "not paid this month: the one before");
+    assert_eq!(estimate("Gas"), None, "never paid: nothing to repeat");
+    assert_eq!(then.cards[0].taxes_estimate.as_ref().map(|estimate| estimate.amount.as_str()), Some("3500.00"));
+    assert_eq!((pesos_of(&then.pending_installments), pesos_of(&then.pending_estimated), pesos_of(&then.pending)), ("30000.00".into(), "73500.00".into(), "103500.00".into()));
+    assert_eq!(then.pending_note.as_deref(), Some("1 servicio sin estimar"));
+    // The month's payments in the summary say the same.
+    let overview = screen::overview(&connection, &next).unwrap();
+    assert_eq!(overview.commitments.pending, then.pending);
+    assert_eq!(overview.commitments.pending_estimated, then.pending_estimated);
+    let internet = overview.commitments.items.iter().find(|item| item.title == "Internet").unwrap();
+    assert_eq!((internet.amount.as_deref(), internet.estimated, internet.status), (Some("50000.00"), true, "pending"));
+    assert_eq!(internet.subtitle, format!("Estimado con el pago de {}", crate::finance::month_label(&month)));
+    let taxes = overview.commitments.items.iter().find(|item| item.kind == "card-taxes").unwrap();
+    assert_eq!((taxes.amount.as_deref(), taxes.estimated), (Some("3500.00"), true));
+    // The debts are only installments: the estimates do not owe anything.
+    assert_eq!(pesos_of(&overview.debts.summary.month_total), "30000.00");
+
+    // A payment made ahead is paid in its month and is not an estimate for the others.
+    apply(&connection, "service-payment", None, json!({ "serviceId": "luz", "month": next, "amount": "99000" }));
+    let then = screen::payments(&connection, &next).unwrap();
+    let luz = then.services.iter().find(|service| service.name == "Luz").unwrap();
+    assert!(luz.paid.is_some() && luz.estimate.is_none());
+    let later = screen::payments(&connection, &after).unwrap();
+    let luz = later.services.iter().find(|service| service.name == "Luz").unwrap();
+    assert_eq!(luz.estimate.as_ref().map(|estimate| estimate.amount.as_str()), Some("20000.00"));
 }
 
 
@@ -707,14 +782,14 @@ fn metrics_show_what_was_paid_and_what_comes_by_kind() {
     assert!(at(&month).current);
     assert_eq!(value(&month, ExpenseKind::Cards), pair("0.00", "30000.00", false));
     assert_eq!(value(&month, ExpenseKind::Loans), pair("0.00", "30000.00", false));
-    assert_eq!(value(&month, ExpenseKind::Services), pair("0.00", "45000.00", true), "the average of its payments");
+    assert_eq!(value(&month, ExpenseKind::Services), pair("0.00", "50000.00", true), "its last payment");
     assert_eq!(value(&month, ExpenseKind::Other), pair("0.00", "45000.00", true), "the average of the complete months with expenses");
     assert_eq!(value(&month, ExpenseKind::CardTaxes), pair("0.00", "0.00", false), "never paid: no estimate");
 
     // Later months: each installment in its month, until they end.
     let next = add_months(&month, 1);
     assert!(at(&next).projected && at(&next).estimated);
-    assert_eq!(at(&next).total, "150000.00");
+    assert_eq!(at(&next).total, "155000.00");
     let last = add_months(&month, 3);
     assert_eq!(value(&last, ExpenseKind::Cards), pair("0.00", "0.00", false), "the purchase ended");
     assert_eq!(value(&last, ExpenseKind::Loans), pair("0.00", "30000.00", false));
@@ -723,8 +798,8 @@ fn metrics_show_what_was_paid_and_what_comes_by_kind() {
     let cards = view.kinds.iter().find(|kind| kind.key == ExpenseKind::Cards).unwrap();
     assert_eq!((cards.label, cards.next.as_str(), cards.next_estimated), ("Tarjetas", "30000.00", false));
     let services = view.kinds.iter().find(|kind| kind.key == ExpenseKind::Services).unwrap();
-    assert_eq!((services.average.as_str(), services.next.as_str(), services.next_estimated), ("45000.00", "45000.00", true));
-    assert_eq!((view.next.as_str(), view.next_estimated), ("150000.00", true));
+    assert_eq!((services.average.as_str(), services.next.as_str(), services.next_estimated), ("45000.00", "50000.00", true));
+    assert_eq!((view.next.as_str(), view.next_estimated), ("155000.00", true));
 
     // Paying this month's installment moves it from expected to paid.
     apply(&connection, "card-payment", None, json!({ "cardId": "Visa" }));

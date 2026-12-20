@@ -14659,3 +14659,75 @@ La tarjeta «En qué se fue» del Resumen sirve para ver más o menos en qué se
   - `tsc -p tsconfig.app.json --noEmit` y `eslint src/modules/finance`: sin errores.
 - **App.** `./gradlew :app:compileDebugKotlin` compila.
 - **Pendiente.** No hay emulador en el entorno: el gráfico, la vista horizontal y el giro en un teléfono real quedan por probar a mano.
+
+## Finanzas: «Total a pagar» en las deudas y «Estimado a pagar» en los meses proyectados (2026-12-20)
+
+**El error.**
+- «Pagado para entonces» era lo pagado de las compras y los préstamos en curso. En un mes proyectado sumaba las cuotas anteriores que la proyección da por pagadas, y no era lo que se paga en ese mes.
+- Por eso nunca coincidía con «Próximas cuotas» del mes anterior, que es lo que se espera ver.
+- Además, una compra que terminaba en el mes dejaba de contar en lo pagado, y la cifra bajaba.
+- En un mes proyectado, «Falta pagar» decía que había algo por pagar, y los servicios y los impuestos no tenían importe.
+
+**La regla.**
+- Cada grupo de deudas (tarjetas, préstamos y los dos juntos) muestra el **Total a pagar** del mes: sus cuotas, pagadas o no, y hasta el mes actual también las atrasadas.
+- El Total a pagar de un mes proyectado es igual a lo que «Próximas cuotas» anunciaba para él en el mes anterior. Hay una prueba que lo controla.
+- En un mes proyectado, lo que falta pagar es un **Estimado a pagar**. Los servicios y los impuestos de cada tarjeta sin pagar valen lo que su último pago, tomado hasta el mes actual:
+  - si ya se pagó este mes, el de este mes;
+  - si no, el anterior;
+  - un pago adelantado de un mes que viene no cuenta.
+
+**Rust (`finance_model.rs`).**
+- `Estimate { amount, currency, month }` y `estimates(connection, current)`. Este último devuelve, por servicio y por tarjeta, el último pago con mes `<= current` (`last_payments`).
+- Es la única regla de estimación. La usan los meses proyectados del Resumen y de Pagos, y Métricas, que dejó de promediar los últimos tres pagos.
+
+**Rust (`finance_screen.rs`).**
+- `DebtSummary { monthTotal, monthPaid, monthPending, remaining, upcoming, lastMonth }`.
+  - `DebtTally::add` recibe el mes mostrado.
+  - Una cuota de ese mes suma a lo pagado o a lo que falta, y una atrasada sin pagar suma a lo que falta.
+  - Una atrasada que se pagó en ese mes, por la fecha del pago, cuenta como pagada en él.
+  - Las cuotas pagadas «en los papeles» de un mes proyectado no tienen fecha y no cuentan.
+  - Se suman todas las compras y todos los préstamos, también los terminados, porque su última cuota puede ser del mes. Solo se listan los que todavía deben.
+- `Debts` queda así: `cards`, `cardSummary`, `loans`, `loanSummary` y `summary` (los dos juntos).
+  - Se quitaron `cardTotal`, `upcoming`, `total`, `totalPaid` y `lastMonth`: repetían lo que ya trae `summary` y los clientes no los usan.
+  - La APK 2.7.0 lee esos campos. Con el servidor nuevo, su grupo «Total» queda vacío hasta instalar la 2.8.0.
+- `Commitment.estimated` marca lo estimado. `Commitments` y `Payments` suman `pendingInstallments` (cuotas, exactas) y `pendingEstimated`; `pending` es la suma de los dos.
+- `ServicePayment.estimate` y `CardMonth.taxesEstimate` traen la estimación de cada fila. El subtítulo dice «Estimado con el pago de {mes}».
+- En un mes proyectado, `pendingNote` nombra lo que no tiene estimación porque nunca se pagó: «1 servicio sin estimar».
+
+**Asistente.**
+- `get_finance_month` y `get_finance_payments` describen el total del mes por grupo y las estimaciones (`estimated` y `estimate`).
+- `prompt_guidance` pide decir que esa parte es una estimación y nombrar lo que no tiene estimación.
+- Para las deudas, `prompt_guidance` remite a `debts.summary`, `debts.cardSummary` y `debts.loanSummary`.
+
+**Web y app.**
+- El primer dato de cada grupo de «Lo que debés» pasa de «Pagado» o «Pagado para entonces» a «Total a pagar». Debajo dice «Pagado $ X · falta $ Y» cuando hay algo pagado.
+- «Pagos del mes» y Pagos usan `PendingFigure` (web) y `pendingStat` (app):
+  - en un mes proyectado, «Estimado a pagar» con «≈» y, debajo, «Cuotas $ X · servicios e impuestos ≈ $ Y», sin el color de alerta;
+  - las filas estimadas muestran «≈ $ …» en color muted.
+- La nota de proyección de Pagos explica la estimación.
+- Métricas: el mes que viene suma lo mismo que el «Estimado a pagar» de Pagos (en pesos), más la estimación de otros gastos.
+
+**Validaciones.**
+- **Rust.** `cargo test -p notia-app --lib finance`: 35 pasan.
+  - La prueba de proyección comprueba:
+    - el total del mes de cada grupo (60.000 con la atrasada);
+    - que el total del mes de los dos grupos juntos es lo que falta pagar de cuotas en «Pagos del mes»;
+    - que en el mes siguiente el Total a pagar de cada grupo es la primera de sus «Próximas cuotas» del mes actual;
+    - que una atrasada pagada este mes cuenta como pagada este mes;
+    - que una cuota pagada por adelantado cuenta en su mes.
+  - La nueva `projected_months_estimate_services_and_card_taxes_with_the_last_payment` cubre:
+    - el último pago de este mes;
+    - el anterior, si este mes no se pagó;
+    - un servicio sin pagos, «sin estimar»;
+    - los impuestos;
+    - la separación entre cuotas y estimado;
+    - el mismo resultado en el Resumen;
+    - que un pago adelantado no estima los meses siguientes;
+    - que el mes actual sigue sin importes.
+  - La prueba de Métricas pasó a esperar el último pago.
+- **Core.** `cargo test -p notia-backend-core --lib`: 844 pasan.
+- **Web.**
+  - Vitest de Finanzas: 22 pasan. Una prueba nueva cubre Pagos en un mes proyectado, y la del Resumen cubre «Total a pagar» y «Pagado $ 30.000 · falta $ 60.000».
+  - `tsc` y eslint: sin errores.
+- **App.** `compileDebugKotlin` compila.
+- **Pendiente.** Probarlo en un teléfono.

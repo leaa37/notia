@@ -5,13 +5,15 @@
 //! - Lo que falta del mes actual y lo de los meses que vienen:
 //!   - las cuotas de tarjeta y de préstamo, exactas, cada una en su mes (las
 //!     atrasadas, en el mes actual);
-//!   - los servicios y los impuestos de cada tarjeta, estimados con el
-//!     promedio de sus últimos tres pagos;
+//!   - los servicios y los impuestos de cada tarjeta, estimados con su
+//!     último pago (el de este mes si ya se pagó), como los meses
+//!     proyectados de Pagos y del Resumen (`finance_model::estimates`);
 //!   - los otros gastos, estimados con el promedio de los últimos tres meses
 //!     completos que tienen gastos.
 //!
-//! Las estimaciones van marcadas y no salen de esta vista: Pagos y el
-//! Resumen nunca muestran el importe de un servicio antes de pagarlo.
+//! Las estimaciones van marcadas. Pagos y el Resumen las muestran solo en
+//! los meses proyectados: en el mes actual, un servicio no tiene importe
+//! hasta pagarlo.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -24,7 +26,7 @@ use crate::finance_model::{self as model, cents, Movement, PurchaseState};
 /// Months shown before the current one, and after it.
 const PAST_MONTHS: i32 = 5;
 const NEXT_MONTHS: i32 = 3;
-/// How many payments, or complete months, an estimate averages.
+/// How many complete months the estimate of the other expenses averages.
 const AVERAGE_OF: usize = 3;
 const PESOS: &str = "ARS";
 
@@ -152,21 +154,9 @@ pub fn finance_metrics(app: crate::host::AppHandle, payload: MetricsPayload) -> 
 
 type Amounts = BTreeMap<ExpenseKind, i128>;
 
-/// The average of the last payments of each thing (a service, a card's
-/// taxes), in pesos: what a payment of it costs, more or less.
-fn last_payments_average(connection: &Connection, column: &str, month_column: &str) -> FinanceCommandResult<HashMap<String, i128>> {
-    let mut statement = connection.prepare(&format!(
-        "SELECT {column}, amount FROM finance_movements WHERE {column} IS NOT NULL AND currency=?1 ORDER BY {month_column} DESC, date DESC, created_at DESC"
-    ))?;
-    let rows = statement.query_map([PESOS], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
-    let mut last: HashMap<String, Vec<i128>> = HashMap::new();
-    for (id, amount) in rows {
-        let amounts = last.entry(id).or_default();
-        if amounts.len() < AVERAGE_OF {
-            amounts.push(cents(&amount));
-        }
-    }
-    Ok(last.into_iter().map(|(id, amounts)| (id, amounts.iter().sum::<i128>() / amounts.len() as i128)).collect())
+/// The estimates in pesos, by id: what is in dollars does not count.
+fn in_pesos(estimates: &HashMap<String, model::Estimate>) -> HashMap<String, i128> {
+    estimates.iter().filter(|(_, estimate)| estimate.currency == PESOS).map(|(id, estimate)| (id.clone(), cents(&estimate.amount))).collect()
 }
 
 /// What a month is expected to cost on top of what is paid: the unpaid
@@ -235,8 +225,9 @@ pub(crate) fn metrics(connection: &Connection, current: &str) -> FinanceCommandR
     let loans = model::loan_states(connection)?;
     let taxes = model::card_taxes_payments(connection)?;
     let cards = model::list_cards(connection)?;
-    let services = last_payments_average(connection, "service_id", "service_month")?;
-    let card_taxes = last_payments_average(connection, "card_id", "card_month")?;
+    let estimates = model::estimates(connection, current)?;
+    let services = in_pesos(&estimates.services);
+    let card_taxes = in_pesos(&estimates.card_taxes);
     let expected = Expected { purchases: &purchases, loans: &loans, taxes: &taxes, cards: &cards, services: &services, card_taxes: &card_taxes, other: average_of(ExpenseKind::Other) };
 
     let mut months = Vec::new();
@@ -315,7 +306,7 @@ fn metrics_month(month: &str, offset: i32, paid: &Amounts, expected: &Amounts) -
 fn notes(complete_months: usize, unknown_services: bool) -> Vec<String> {
     let mut notes = vec![
         "En pesos: lo que está en dólares no entra.".to_string(),
-        "Lo que viene: las cuotas de tarjetas y préstamos son las que vencen cada mes; los servicios y los impuestos de las tarjetas se estiman con el promedio de sus últimos 3 pagos.".to_string(),
+        "Lo que viene: las cuotas de tarjetas y préstamos son las que vencen cada mes; los servicios y los impuestos de las tarjetas se estiman con su último pago (el de este mes, si ya lo pagaste).".to_string(),
     ];
     notes.push(match complete_months {
         0 => "Los otros gastos todavía no se estiman: no hay meses completos con gastos.".to_string(),
