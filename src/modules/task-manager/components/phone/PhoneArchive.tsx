@@ -8,7 +8,8 @@ import { KebabIcon, PhoneIcon } from './phoneIcons'
 type ArchiveKind = 'finished' | 'cancelled'
 
 interface PhoneArchiveProps {
-  boardName: string
+  /** Null: the archive of every board. */
+  boardName: string | null
   finished: TaskArchiveRow[]
   cancelled: TaskArchiveRow[]
   onRestore: (taskPath: string) => void
@@ -17,7 +18,7 @@ interface PhoneArchiveProps {
 
 const PAGE = 20
 
-/** «Mobile · Completadas y Canceladas»: the archive of the board. */
+/** «Mobile · Completadas y Canceladas»: the archive of the board, or of all of them. */
 export function PhoneArchive({ boardName, finished, cancelled, onRestore, onDelete }: PhoneArchiveProps) {
   const [kind, setKind] = useState<ArchiveKind>('finished')
   const [query, setQuery] = useState('')
@@ -36,7 +37,7 @@ export function PhoneArchive({ boardName, finished, cancelled, onRestore, onDele
       <header className="tmp-header tmp-header--plain">
         <div className="tmp-title-row">
           <h1 className="tmp-screen-title">Archivo</h1>
-          <span className="tmp-muted tmp-small">tablero {boardName}</span>
+          <span className="tmp-muted tmp-small">{boardName === null ? 'todos los tableros' : `tablero ${boardName}`}</span>
         </div>
         <div className="tmp-segment tmp-segment--lg" role="tablist" aria-label="Archivo">
           {tabs.map((tab) => (
@@ -74,7 +75,7 @@ export function PhoneArchive({ boardName, finished, cancelled, onRestore, onDele
             <span className="tmp-row-text">
               <span className="tmp-archive-title">{row.title}</span>
               <span className="tmp-archive-meta">
-                <span><span className="tmp-dot tmp-dot--sm" style={row.groupColor ? { background: row.groupColor } : undefined} />{row.group || 'Sin grupo'}</span>
+                <span><span className="tmp-dot tmp-dot--sm" style={row.boardColor ? { background: row.boardColor } : undefined} />{row.board}</span>
                 <span className={`tmp-list-prio tmp-prio--${priorityTone(row.priority)}`}><span className="tmp-prio-dot" />{row.priority}</span>
               </span>
             </span>
@@ -94,7 +95,7 @@ export function PhoneArchive({ boardName, finished, cancelled, onRestore, onDele
       {selected ? (
         <PhoneSheet label="Acciones" onClose={() => setSelected(null)}>
           <div className="tmp-sheet-head">
-            <span className="tmp-sheet-kicker">{kind === 'finished' ? 'Completada' : 'Cancelada'} · de {selected.group || 'Sin grupo'}</span>
+            <span className="tmp-sheet-kicker">{kind === 'finished' ? 'Completada' : 'Cancelada'} · {selected.board}</span>
             <span className="tmp-sheet-heading">{selected.title}</span>
           </div>
           <div className="tmp-facts">
@@ -104,7 +105,7 @@ export function PhoneArchive({ boardName, finished, cancelled, onRestore, onDele
           </div>
           <button type="button" className="tmp-btn tmp-btn--primary tmp-btn--wide tmp-btn--tall" onClick={() => { onRestore(selected.taskPath); setSelected(null) }}>
             <PhoneIcon name="restore" size={16} strokeWidth={2.4} />
-            Recuperar a {selected.group || 'Sin grupo'}
+            Recuperar a Pendiente
           </button>
           <button type="button" className="tmp-btn tmp-btn--danger tmp-btn--wide" onClick={() => { onDelete(selected.taskPath); setSelected(null) }}>
             <PhoneIcon name="trash" size={16} />

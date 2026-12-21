@@ -1,7 +1,7 @@
 import { memo } from 'react'
 import type { TaskItem } from '../../types/taskManagerTypes'
 import { useFlash, useNow } from '../card/cardHooks'
-import { formatElapsed, isBlocked, isPending, isRunning, liveDedicatedHours, plainTextPreview, priorityLabel, priorityTone, summarizeTime } from '../card/taskDisplay'
+import { formatElapsed, isBlocked, isClosed, isPending, isRunning, liveDedicatedHours, plainTextPreview, priorityLabel, priorityTone, summarizeTime } from '../card/taskDisplay'
 import { KebabIcon, PauseIcon, PhoneIcon, PlayIcon } from './phoneIcons'
 import { PersonStack, TimeRing } from './phoneParts'
 
@@ -16,9 +16,11 @@ export interface PhoneCardProps {
   onOpenPriority: (task: TaskItem) => void
   onOpenMenu: (task: TaskItem) => void
   onOpenDetail: (task: TaskItem) => void
+  onOpenWorkflow: (task: TaskItem) => void
   onStart: (task: TaskItem) => void
   onPause: (task: TaskItem) => void
   onFinish: (task: TaskItem) => void
+  onReopen: (task: TaskItem) => void
 }
 
 function peopleLabel(names: string[]): string {
@@ -38,9 +40,11 @@ export const PhoneCard = memo(function PhoneCard({
   onOpenPriority,
   onOpenMenu,
   onOpenDetail,
+  onOpenWorkflow,
   onStart,
   onPause,
   onFinish,
+  onReopen,
 }: PhoneCardProps) {
   const running = isRunning(task)
   const now = useNow(running)
@@ -72,7 +76,7 @@ export const PhoneCard = memo(function PhoneCard({
         {isBlocked(task) ? (
           <span className="tmp-chip tmp-chip--blocked tmp-pop">
             <PhoneIcon name="lock" size={11} strokeWidth={2.6} />
-            Bloqueada
+            Bloqueado
           </span>
         ) : null}
         <span className="tmp-grow" />
@@ -95,6 +99,12 @@ export const PhoneCard = memo(function PhoneCard({
           <span>{task.blockNote}</span>
         </div>
       ) : null}
+      {task.workflow ? (
+        <button type="button" className="tmp-list-workflow" aria-label={`Workflow ${task.workflow.name}: ${task.workflow.step}`} onClick={() => onOpenWorkflow(task)}>
+          <PhoneIcon name="workflow" size={13} />
+          <span>{task.workflow.step || task.workflow.name}</span>
+        </button>
+      ) : null}
       <div className="tmp-card-foot">
         {people.length ? (
           <span className="tmp-card-people">
@@ -113,6 +123,12 @@ export const PhoneCard = memo(function PhoneCard({
           <button type="button" className="tmp-run-btn" onClick={() => onStart(task)}>
             <PlayIcon />
             Iniciar
+          </button>
+        ) : null}
+        {isClosed(task) ? (
+          <button type="button" className="tmp-run-btn" onClick={() => onReopen(task)}>
+            <PhoneIcon name="restore" size={13} strokeWidth={2.4} />
+            Reabrir
           </button>
         ) : null}
         {running ? (

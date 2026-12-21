@@ -30,7 +30,7 @@ function ganttRow(letter: string, critical: boolean): GanttRow {
 function tableRow(letter: string, index: number): CpmRow {
   const critical = letter !== 'C'
   return {
-    taskPath: path(letter), letter, title: `Tarea ${letter}`, group: 'Sprint actual', groupColor: '#4FD1C5',
+    taskPath: path(letter), letter, title: `Tarea ${letter}`, state: 'Pendiente', stateLabel: 'Pendiente',
     unestimatedNote: letter === 'C' ? 'sin estimar (9 h por defecto)' : null,
     people: letter === 'C' ? [] : [{ name: 'Gabriel Díaz', initials: 'GD', color: '#4FD1C5' }],
     unassignedLabel: letter === 'C' ? 'Sin asignar' : null,

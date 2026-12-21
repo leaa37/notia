@@ -13,14 +13,14 @@ export interface TaskFilters {
   priority: TaskPriority | ''
   project: string
   person: string
-  /** Column of origin, in Completadas and Canceladas. */
-  group: string
+  /** Board, in the Tabla, Completadas and Canceladas. */
+  board: string
 }
 
-export const NO_TASK_FILTERS: TaskFilters = { query: '', state: '', priority: '', project: '', person: '', group: '' }
+export const NO_TASK_FILTERS: TaskFilters = { query: '', state: '', priority: '', project: '', person: '', board: '' }
 
 export function hasTaskFilters(filters: TaskFilters): boolean {
-  return Boolean(filters.query.trim() || filters.state || filters.priority || filters.project || filters.person || filters.group)
+  return Boolean(filters.query.trim() || filters.state || filters.priority || filters.project || filters.person || filters.board)
 }
 
 /** Text compared without case or accents. */
@@ -49,18 +49,14 @@ export function taskFilterOptions(tasks: readonly TaskItem[]): { projects: strin
 function matches(task: TaskItem, filters: TaskFilters): boolean {
   if (filters.state && task.state !== filters.state) return false
   if (filters.priority && task.priority !== filters.priority) return false
+  if (filters.board && folded(task.board) !== folded(filters.board)) return false
   if (filters.project && folded(task.project ?? '') !== folded(filters.project)) return false
   const people = task.assignees ?? []
   if (filters.person && !people.some((person) => folded(person) === folded(filters.person))) return false
   const words = folded(filters.query).split(/\s+/).filter(Boolean)
   if (words.length === 0) return true
-  const text = folded([task.title, task.preview, task.detail, task.project ?? '', ...people].join(' '))
+  const text = folded([task.title, task.preview, task.detail, task.project ?? '', task.workflow?.step ?? '', ...people].join(' '))
   return words.every((word) => text.includes(word))
-}
-
-/** The parent a subtask names, as the board finds it: by file name or title. */
-function parentKey(name: string): string {
-  return name.trim().toLowerCase()
 }
 
 /**
@@ -69,29 +65,17 @@ function parentKey(name: string): string {
  */
 export function filterTasks(tasks: readonly TaskItem[], filters: TaskFilters): TaskItem[] {
   if (!hasTaskFilters(filters)) return tasks as TaskItem[]
-  const parentOf = (task: TaskItem) => (task.parentTaskName.trim() ? parentKey(task.parentTaskName) : null)
   const kept = new Set<string>()
   for (const task of tasks) {
-    if (!matches(task, filters)) continue
-    kept.add(task.filePath)
-    const parent = parentOf(task)
-    if (parent) {
-      for (const candidate of tasks) {
-        if (parentKey(candidate.fileName) === parent || parentKey(candidate.title) === parent) kept.add(candidate.filePath)
-      }
-    }
+    if (matches(task, filters)) kept.add(task.parentPath ?? task.filePath)
   }
-  const keptParents = new Set(
-    tasks.filter((task) => kept.has(task.filePath) && !task.parentTaskName.trim())
-      .flatMap((task) => [parentKey(task.fileName), parentKey(task.title)]),
-  )
-  return tasks.filter((task) => kept.has(task.filePath) || (parentOf(task) !== null && keptParents.has(parentOf(task)!)))
+  return tasks.filter((task) => kept.has(task.parentPath ?? task.filePath))
 }
 
 /** Values the finished or cancelled rows use, for their filters. */
-export function archiveFilterOptions(rows: readonly TaskArchiveRow[]): { groups: string[]; projects: string[]; people: string[] } {
+export function archiveFilterOptions(rows: readonly TaskArchiveRow[]): { boards: string[]; projects: string[]; people: string[] } {
   return {
-    groups: distinct(rows.map((row) => row.group)),
+    boards: distinct(rows.map((row) => row.board)),
     projects: distinct(rows.map((row) => row.project ?? '')),
     people: distinct(rows.flatMap((row) => row.assignees)),
   }
@@ -103,15 +87,15 @@ export function filterArchiveRows(rows: readonly TaskArchiveRow[], filters: Task
   const words = folded(filters.query).split(/\s+/).filter(Boolean)
   return rows.filter((row) => {
     if (filters.priority && row.priority !== filters.priority) return false
-    if (filters.group && folded(row.group) !== folded(filters.group)) return false
+    if (filters.board && folded(row.board) !== folded(filters.board)) return false
     if (filters.project && folded(row.project ?? '') !== folded(filters.project)) return false
     if (filters.person && !row.assignees.some((person) => folded(person) === folded(filters.person))) return false
-    const text = folded([row.title, row.group, row.project ?? '', ...row.assignees].join(' '))
+    const text = folded([row.title, row.board, row.project ?? '', ...row.assignees].join(' '))
     return words.every((word) => text.includes(word))
   })
 }
 
-/** Quick filters of the phone's «Lista». */
+/** Quick filters of the phone's «Tabla». */
 export type QuickFilter = 'all' | 'mine' | 'progress' | 'urgent'
 
 /** Whether a task passes a quick filter; `me` is the viewer's name on the board. */

@@ -93,8 +93,11 @@ export function NotiaModalShell({
     previousFocusRef.current = document.activeElement instanceof HTMLElement
       ? document.activeElement
       : null
+    // A dialog whose first field is what the person came for marks it with
+    // `data-autofocus`: `autoFocus` would lose the focus to the panel.
     const panel = panelRef.current
-    panel?.focus({ preventScroll: true })
+    const target = panel?.querySelector<HTMLElement>('[data-autofocus]') ?? panel
+    target?.focus({ preventScroll: true })
     return () => {
       const previous = previousFocusRef.current
       if (previous && document.contains(previous)) {
@@ -103,6 +106,14 @@ export function NotiaModalShell({
       previousFocusRef.current = null
     }
   }, [open])
+
+  // A control that goes away when touched (a finished step, a list that turns
+  // into a form) takes the focus with it, and Escape would stop closing.
+  useEffect(() => {
+    if (open && document.activeElement === document.body) {
+      panelRef.current?.focus({ preventScroll: true })
+    }
+  })
 
   if (!open) {
     return null

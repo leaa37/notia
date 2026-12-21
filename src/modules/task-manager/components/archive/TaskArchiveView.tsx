@@ -25,14 +25,12 @@ const COPY = {
   finished: {
     title: 'Completadas',
     section: 'Tareas completadas',
-    groupHeader: 'Grupo',
     empty: 'No hay tareas completadas.',
     noMatch: 'Ninguna tarea completada coincide con la búsqueda o los filtros.',
   },
   cancelled: {
     title: 'Canceladas',
     section: 'Tareas canceladas',
-    groupHeader: 'Grupo de origen',
     empty: 'No hay tareas canceladas.',
     noMatch: 'Ninguna tarea cancelada coincide con la búsqueda o los filtros.',
   },
@@ -171,7 +169,7 @@ export function TaskArchiveView({ kind, rows, total, onOpen, onRestore, onDelete
                     </th>
                   ) : null}
                   <th scope="col" className={canEdit ? undefined : 'is-first'}>Tarea</th>
-                  <th scope="col" className="tm-archive-col-group">{copy.groupHeader}</th>
+                  <th scope="col" className="tm-archive-col-board">Tablero</th>
                   <th scope="col" className="tm-archive-col-priority">Prioridad</th>
                   <th scope="col" className="tm-archive-col-hours">Dedicado / Est.</th>
                   <th scope="col" className="tm-archive-col-period">Período</th>
@@ -211,7 +209,7 @@ export function TaskArchiveView({ kind, rows, total, onOpen, onRestore, onDelete
                         </span>
                       </td>
                       <td>
-                        <GroupLabel group={row.group} color={row.groupColor} />
+                        <BoardLabel board={row.board} color={row.boardColor} />
                       </td>
                       <td>
                         <span className="tm-archive-priority" data-priority={PRIORITY_TONE[row.priority]}>
@@ -267,7 +265,7 @@ export function TaskArchiveView({ kind, rows, total, onOpen, onRestore, onDelete
                 <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9l6 6 6-6" /></svg>
               </button>
             ) : null}
-            {kind === 'cancelled' && canEdit ? <span>Recuperar devuelve la tarea a su grupo de origen.</span> : null}
+            {kind === 'cancelled' && canEdit ? <span>Recuperar devuelve la tarea a Pendiente.</span> : null}
           </div>
         </>
       ) : (
@@ -289,23 +287,11 @@ export function TaskArchiveView({ kind, rows, total, onOpen, onRestore, onDelete
   )
 }
 
-function GroupLabel({ group, color }: { group: string; color: string | null }) {
-  if (!group.trim()) {
-    return (
-      <span className="tm-archive-group is-none">
-        <span className="tm-archive-group-dot is-none" aria-hidden="true" />
-        Sin grupo
-      </span>
-    )
-  }
+function BoardLabel({ board, color }: { board: string; color: string | null }) {
   return (
-    <span className="tm-archive-group">
-      <span
-        className="tm-archive-group-dot"
-        aria-hidden="true"
-        style={color ? { background: color } : undefined}
-      />
-      {group}
+    <span className="tm-archive-board">
+      <span className="tm-archive-board-dot" aria-hidden="true" style={color ? { background: color } : undefined} />
+      {board}
     </span>
   )
 }

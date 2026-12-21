@@ -1,7 +1,7 @@
 /*
  * Tablero: one row of 288 px columns that scrolls sideways. Below 640 px of
- * view width each column snaps into place. Colors come from the tokens; the
- * column color arrives as data in --tm-col.
+ * view width each column snaps into place. Colors come from the tokens, the
+ * one of each column by its state (`data-state`).
  */
 
 .tm-kanban {
@@ -60,24 +60,6 @@
   border-bottom: 1px solid var(--tm-hairline);
 }
 
-.tm-col-title {
-  min-width: 0;
-  margin: 0;
-  overflow: hidden;
-  color: var(--tm-text);
-  font-family: var(--tareas-font-display);
-  font-size: 14.5px;
-  font-weight: 600;
-  letter-spacing: -0.005em;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tm-col-btn {
-  width: 28px;
-  height: 28px;
-}
-
 .tm-col-vertical {
   max-height: 400px;
   overflow: hidden;
@@ -132,30 +114,6 @@
   color: var(--tm-text);
 }
 
-.tm-col-new {
-  display: inline-flex;
-  flex: 0 0 200px;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  height: 48px;
-  border: 1.5px dashed var(--tm-hairline-strong);
-  border-radius: 12px;
-  background: transparent;
-  font-size: 13px;
-  font-weight: 500;
-  transition: border-color 0.15s, color 0.15s;
-}
-
-:where(.tm-kanban) .tm-col-new {
-  color: var(--tm-muted);
-}
-
-:where(.tm-kanban) .tm-col-new:hover {
-  border-color: var(--tm-teal);
-  color: var(--tm-text);
-}
-
 .tm-drop-slot {
   height: 44px;
   flex-shrink: 0;
@@ -165,8 +123,7 @@
   background: color-mix(in srgb, var(--tm-teal) 8%, transparent);
 }
 
-.tm-coarse .tm-col-add,
-.tm-coarse .tm-col-new {
+.tm-coarse .tm-col-add {
   min-height: 44px;
 }
 
@@ -187,10 +144,6 @@
     flex-basis: 46px;
     width: 46px;
     min-height: 360px;
-  }
-
-  .tm-col-new {
-    scroll-snap-align: start;
   }
 }
 

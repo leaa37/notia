@@ -1,0 +1,342 @@
+/*
+ * Task Manager dialogs with fields: new task, import and workflows. They sit
+ * inside TaskManagerModal; colors come only from taskManagerTokens.css.
+ */
+
+.tmd {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  color: var(--tm-text);
+  font-family: var(--tareas-font-text);
+  font-size: 14px;
+}
+
+.tareas-dialog:has(> .tmd) {
+  overflow: hidden;
+}
+
+.tmd :focus-visible {
+  outline: 2px solid var(--tm-teal);
+  outline-offset: 1px;
+}
+
+.tmd-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 12px 14px 20px;
+  border-bottom: 1px solid var(--tm-hairline);
+}
+
+.tmd-header-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.tmd-header h2 {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--tareas-font-display);
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.tmd-header p {
+  margin: 4px 0 0;
+  color: var(--tm-muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.tmd-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  padding: 18px 20px;
+  overflow-y: auto;
+  scrollbar-color: var(--tm-hairline) transparent;
+  scrollbar-width: thin;
+}
+
+.tmd-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  align-content: start;
+}
+
+.tmd-grid > .is-wide {
+  grid-column: 1 / -1;
+}
+
+.tmd-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--tm-hairline);
+}
+
+.tmd-grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.tmd-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tmd-label {
+  color: var(--tm-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.tmd-hint,
+.tmd-muted {
+  margin: 0;
+  color: var(--tm-muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.tmd-input,
+.tmd-select select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--tm-hairline);
+  border-radius: 9px;
+  outline: 0;
+  background: var(--tm-ink);
+  color: var(--tm-text);
+  font: inherit;
+  transition: border-color 0.15s;
+}
+
+.tmd-input:focus,
+.tmd-select select:focus {
+  border-color: var(--tm-teal);
+}
+
+.tmd-input::placeholder {
+  color: var(--tm-muted);
+}
+
+.tmd-textarea {
+  height: auto;
+  min-height: 92px;
+  padding: 10px 12px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.tmd-select {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+
+.tmd-select select {
+  padding-right: 32px;
+  appearance: none;
+  text-overflow: ellipsis;
+}
+
+.tmd-select option {
+  background: var(--tm-panel);
+  color: var(--tm-text);
+}
+
+.tmd-select > svg {
+  position: absolute;
+  top: 50%;
+  right: 12px;
+  color: var(--tm-muted);
+  pointer-events: none;
+  transform: translateY(-50%);
+}
+
+.tmd-icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--tm-muted);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.tmd-icon-button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.tmd-icon-button:not(:disabled):hover {
+  background: var(--tm-selected);
+  color: var(--tm-text);
+}
+
+.tmd-icon-button.is-danger:not(:disabled):hover {
+  color: var(--tm-coral);
+}
+
+.tmd-error {
+  margin: 0;
+  color: var(--tm-coral);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.tmd-error--bar {
+  padding: 8px 20px;
+  border-top: 1px solid var(--tm-hairline);
+}
+
+.tmd-notice {
+  margin: 0;
+  padding: 9px 12px;
+  border: 1px solid color-mix(in srgb, var(--tm-amber) 40%, var(--tm-hairline));
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--tm-amber) 8%, transparent);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+/* Import */
+
+.tmd-source {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--tm-hairline);
+  border-radius: 10px;
+  background: var(--tm-panel);
+}
+
+.tmd-source > svg {
+  flex-shrink: 0;
+  color: var(--tm-teal);
+}
+
+.tmd-source .tmd-grow {
+  display: flex;
+  flex-basis: 140px;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tmd-source strong {
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+
+.tmd-summary {
+  margin: 0;
+  font-weight: 600;
+}
+
+.tmd-list {
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--tm-hairline);
+  border-radius: 10px;
+  list-style: none;
+}
+
+.tmd-list > li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  padding: 4px 6px 4px 12px;
+}
+
+.tmd-list > li + li {
+  border-top: 1px solid var(--tm-hairline);
+}
+
+.tmd-list > li > svg {
+  flex-shrink: 0;
+  color: var(--tm-teal);
+}
+
+.tmd-list > li > :last-child:not(button) {
+  margin-right: 6px;
+}
+
+.tmd-tag {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--tm-teal) var(--tm-wash), transparent);
+  color: var(--tm-teal);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.tmd-details {
+  border: 1px solid var(--tm-hairline);
+  border-radius: 10px;
+}
+
+.tmd-details > summary {
+  padding: 11px 12px;
+  color: var(--tm-muted);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tmd-plain {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  margin: 0;
+  padding: 0 14px 12px 30px;
+  overflow-y: auto;
+  color: var(--tm-muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+@media (pointer: coarse) {
+  .tmd-input,
+  .tmd-select select,
+  .tmd-icon-button {
+    min-height: 44px;
+  }
+
+  .tmd-icon-button {
+    width: 44px;
+  }
+
+  .tmd-details > summary {
+    padding: 14px 12px;
+  }
+
+  .tmd-footer .notia-button,
+  .tmd-source .notia-button {
+    min-height: 44px;
+  }
+}

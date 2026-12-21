@@ -3,63 +3,18 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { TaskKanbanView, type TaskKanbanViewProps } from '../board/TaskKanbanView'
 import type { TaskBoardExecuteResult, TaskBoardIntent } from '../../services/taskManagerService'
-import type { Board, Group, TaskItem } from '../../types/taskManagerTypes'
+import type { TaskItem } from '../../types/taskManagerTypes'
+import { COLUMNS, listsOf, makeBoard, makeTask as task, taskPath } from '../../testFixtures'
 
-const BOARD: Board = {
-  name: 'default',
-  color: '#6C8EFF',
-  activityHoursPerDay: 9,
-  plan: {
-    dayStartMinutes: 540,
-    dayEndMinutes: 1080,
-    workDays: [true, true, true, true, true, false, false],
-    sprintWeeks: 2,
-    sprintStartWeekday: 0,
-    divisionsPerYear: 4,
-    divisionPrefix: 'Q',
-    yearStartMonth: 1,
-  },
+const BOARD = makeBoard('default', {
   members: [
     { name: 'Gabriel Miuzzi', color: '#4FD1C5', initials: 'GM', isOwner: true, isMe: true, taskCount: 1, role: 'Vos · Propietario' },
     { name: 'José Pérez', color: '#6C8EFF', initials: 'JP', isOwner: false, isMe: false, taskCount: 0, role: 'Miembro' },
   ],
   projects: [{ name: 'Remesas', color: '#A78BFA', taskCount: 1 }],
-  counts: { active: 1, inProgress: 0, pending: 1 },
-  nextMemberColor: '#A78BFA',
-  nextProjectColor: '#D9B44A',
-}
-
-const GROUPS: Group[] = [
-  { name: 'Sprint', color: '#4FD1C5', board: 'default', kind: 'current-sprint', taskCount: 1 },
-  { name: 'Hecho', color: '#A78BFA', board: 'default', kind: 'review', taskCount: 2 },
-]
-
-function task(name: string, overrides: Partial<TaskItem> = {}): TaskItem {
-  return {
-    id: `id-${name}`,
-    filePath: `tm/default/${name}.md`,
-    path: `tm/default/${name}.md`,
-    fileName: name,
-    title: name,
-    detail: '',
-    state: 'Pendiente',
-    startDate: '',
-    endDate: '',
-    dynamicEndDate: false,
-    board: 'default',
-    group: 'Sprint',
-    priority: 'Media',
-    dedicatedHours: 0,
-    estimatedHours: 0,
-    deviationHours: 0,
-    parentTaskName: '',
-    order: 0,
-    preview: '',
-    ...overrides,
-  }
-}
-
-const PATH = 'tm/default/Tarea.md'
+})
+const BOARDS = [BOARD, makeBoard('Equipo')]
+const PATH = taskPath('Tarea')
 
 function renderCard(overrides: Partial<TaskItem> = {}, extra: TaskItem[] = [], props: Partial<TaskKanbanViewProps> = {}) {
   const main = task('Tarea', overrides)
@@ -71,22 +26,20 @@ function renderCard(overrides: Partial<TaskItem> = {}, extra: TaskItem[] = [], p
     onComment: vi.fn(),
     onOpenPeoplePanel: vi.fn(),
     onToggleCollapsed: vi.fn(),
-    onCreateTask: vi.fn(),
+    onNewTask: vi.fn(),
+    onOpenWorkflow: vi.fn(),
   }
   const view = render(
     <TaskKanbanView
       board={BOARD}
-      groups={GROUPS}
+      boards={BOARDS}
+      columns={COLUMNS}
+      lists={listsOf(all, BOARDS)}
       tasks={all}
-      allTasks={all}
-      searchActive={false}
+      visible={null}
       showDescriptions
-      collapsed={{ Hecho: false }}
+      collapsed={{}}
       flashTaskId={null}
-      canEdit
-      onCreateGroup={vi.fn()}
-      onEditGroup={vi.fn()}
-      onDeleteGroup={vi.fn()}
       onIntent={onIntent}
       {...handlers}
       {...props}
@@ -115,7 +68,7 @@ describe('TaskCard actions', () => {
     cleanup()
 
     const running = renderCard({ state: 'En progreso', startedAtUnixMs: Date.now() - 65_000 })
-    expect(within(running.card()).getByText(/En progreso · 1:0\d/)).toBeTruthy()
+    expect(within(running.card()).getByText(/1:0\d/)).toBeTruthy()
     fireEvent.click(within(running.card()).getByRole('button', { name: 'Pausar' }))
     expect(running.onIntent).toHaveBeenLastCalledWith({ kind: 'pause-task', taskPath: PATH })
   })
@@ -148,7 +101,7 @@ describe('TaskCard actions', () => {
     const { card, onComment } = renderCard({ state: 'Bloqueada', blockNote: 'Esperando a Federico' })
     expect(within(card()).queryByRole('button', { name: 'Iniciar' })).toBeNull()
     expect(within(card()).queryByRole('button', { name: 'Finalizar' })).toBeNull()
-    expect(within(card()).getByText('Bloqueada')).toBeTruthy()
+    expect(within(card()).getByRole('button', { name: 'Desbloquear' })).toBeTruthy()
     expect(within(card()).getByText('Esperando a Federico')).toBeTruthy()
     fireEvent.click(within(card()).getByRole('button', { name: 'Agregar comentario' }))
     expect(onComment).toHaveBeenCalledTimes(1)
@@ -221,7 +174,7 @@ describe('TaskCard project', () => {
 
     fireEvent.click(within(card()).getByRole('button', { name: 'Proyecto: Remesas. Cambiar' }))
     fireEvent.click(screen.getByRole('button', { name: 'Administrar proyectos del tablero' }))
-    expect(onOpenPeoplePanel).toHaveBeenCalledWith('projects')
+    expect(onOpenPeoplePanel).toHaveBeenCalledWith('projects', 'default')
   })
 })
 
@@ -288,18 +241,46 @@ describe('TaskCard time', () => {
 })
 
 describe('TaskCard menu', () => {
-  it('moves the task with the «Mover a» submenu; Escape goes back', () => {
-    const { onIntent, card } = renderCard({}, [task('Otra', { group: 'Hecho' })])
+  it('changes the state from its submenu; Escape goes back', () => {
+    const { onIntent, card } = renderCard()
     const menu = openMenu(card())
-    fireEvent.click(within(menu).getByRole('menuitem', { name: /Mover a/ }))
-    expect(within(menu).getByRole('menuitemradio', { name: /Sprint/ }).getAttribute('aria-checked')).toBe('true')
-    expect(within(menu).getByRole('menuitemradio', { name: /Hecho/ }).textContent).toContain('2')
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /Cambiar estado/ }))
+    expect(within(menu).getAllByRole('menuitemradio').map((item) => item.textContent)).toEqual([
+      expect.stringContaining('Pendiente'),
+      expect.stringContaining('En progreso'),
+      expect.stringContaining('Bloqueado'),
+      expect.stringContaining('Completado'),
+      expect.stringContaining('Cancelado'),
+    ])
+    expect(within(menu).getByRole('menuitemradio', { name: /Pendiente/ }).getAttribute('aria-checked')).toBe('true')
     fireEvent.keyDown(menu, { key: 'Escape' })
     expect(within(menu).getByRole('menuitem', { name: /Renombrar/ })).toBeTruthy()
-    fireEvent.click(within(menu).getByRole('menuitem', { name: /Mover a/ }))
-    fireEvent.click(within(menu).getByRole('menuitemradio', { name: /Hecho/ }))
-    expect(onIntent).toHaveBeenCalledWith({ kind: 'move-task', taskPath: PATH, group: 'Hecho' })
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /Cambiar estado/ }))
+    fireEvent.click(within(menu).getByRole('menuitemradio', { name: /Bloqueado/ }))
+    expect(onIntent).toHaveBeenCalledWith({ kind: 'change-state', taskPath: PATH, state: 'Bloqueada' })
     expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it('moves the task to another board, but not a subtask', () => {
+    const { onIntent, card } = renderCard()
+    const menu = openMenu(card())
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /Mover a otro tablero/ }))
+    fireEvent.click(within(menu).getByRole('menuitemradio', { name: /Equipo/ }))
+    expect(onIntent).toHaveBeenCalledWith({ kind: 'move-task-to-board', taskPath: PATH, board: 'Equipo' })
+  })
+
+  it('marks a task as urgent and opens its workflow', () => {
+    const { onIntent, card, onOpenWorkflow } = renderCard({ workflow: { workflowId: 'w', name: 'Ciclo', status: 'active', step: 'Desarrollar' } })
+    fireEvent.click(within(openMenu(card())).getByRole('menuitem', { name: /Marcar urgente/ }))
+    expect(onIntent).toHaveBeenCalledWith({ kind: 'mark-urgent', taskPath: PATH })
+    fireEvent.click(within(card()).getByRole('button', { name: 'Workflow Ciclo: Desarrollar. Abrir' }))
+    expect(onOpenWorkflow).toHaveBeenCalledWith(expect.objectContaining({ filePath: PATH }))
+  })
+
+  it('reopens a finished task', () => {
+    const { onIntent, card } = renderCard({ state: 'Finalizada' })
+    fireEvent.click(within(openMenu(card())).getByRole('menuitem', { name: 'Reabrir' }))
+    expect(onIntent).toHaveBeenCalledWith({ kind: 'change-state', taskPath: PATH, state: 'Pendiente' })
   })
 
   it('lists the state actions of each state', () => {
@@ -424,12 +405,12 @@ describe('TaskCard rename and open', () => {
 
 describe('TaskCard subtasks', () => {
   const subtasks = [
-    task('Sub uno', { parentTaskName: 'Tarea', state: 'Finalizada', order: 1 }),
-    task('Sub dos', { parentTaskName: 'Tarea', order: 2 }),
+    task('Sub uno', { parentPath: PATH, state: 'Finalizada', order: 1 }),
+    task('Sub dos', { parentPath: PATH, order: 2 }),
   ]
 
   it('toggles, opens, deletes and adds subtasks', () => {
-    const { onIntent, onOpenTask, card } = renderCard({ subtaskDone: 1, subtaskTotal: 2 }, subtasks)
+    const { onIntent, onOpenTask, card } = renderCard({ subtaskDone: 1, subtaskTotal: 2, subtaskPaths: subtasks.map((subtask) => subtask.filePath) }, subtasks)
     const toggle = within(card()).getByRole('button', { name: 'Subtareas: 1 de 2 completas' })
     expect(toggle.textContent).toContain('1/2')
     fireEvent.click(toggle)
@@ -449,7 +430,7 @@ describe('TaskCard subtasks', () => {
   })
 
   it('keeps subtasks out of the columns', () => {
-    renderCard({ subtaskDone: 1, subtaskTotal: 2 }, subtasks)
+    renderCard({ subtaskDone: 1, subtaskTotal: 2, subtaskPaths: subtasks.map((subtask) => subtask.filePath) }, subtasks)
     expect(screen.queryByRole('article', { name: 'Sub dos' })).toBeNull()
   })
 })

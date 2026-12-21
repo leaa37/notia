@@ -4,9 +4,9 @@ import type {
   TaskBoardMember,
   TaskBoardPlan,
   TaskBoardProject,
-  TaskColumnKind,
   TaskPersonChip,
 } from './taskBoardTypes'
+import type { TaskWorkflowChipData } from './taskWorkflowTypes'
 
 export interface Board {
   name: string
@@ -21,17 +21,6 @@ export interface Board {
   /** Color the next person or project of the board gets. */
   nextMemberColor: string
   nextProjectColor: string
-}
-
-export interface Group {
-  name: string
-  color: string
-  board?: string
-  kind: TaskColumnKind
-  /** «Sprint 21 · 12 oct – 25 oct» for sprint and division columns. */
-  hint?: string
-  /** Open root tasks of the column. */
-  taskCount: number
 }
 
 export type TaskState = (typeof TASK_STATES)[number]
@@ -76,12 +65,12 @@ export interface TaskItem {
   endDate: string
   dynamicEndDate: boolean
   board: string
-  group: string
   priority: TaskPriority | ''
   dedicatedHours: number
   estimatedHours: number
   deviationHours: number
-  parentTaskName: string
+  /** Logical path of its task; none for a task. */
+  parentPath?: string | null
   order: number
   preview: string
   contexto?: string
@@ -101,30 +90,22 @@ export interface TaskItem {
   blockNote?: string
   /** Logical paths of the tasks this one waits for. */
   dependencies?: string[]
+  /** Subtasks in their order, the cancelled ones too. */
+  subtaskPaths?: string[]
   /** Subtasks of a root task: done and total. */
   subtaskDone?: number
   subtaskTotal?: number
+  /** Workflow it follows; null without one. */
+  workflow?: TaskWorkflowChipData | null
 }
 
-export interface TaskFormData {
-  title: string
-  detail: string
-  state: TaskState
-  endDate: string
-  dynamicEndDate: boolean
+/** What «Nueva tarea» starts with. */
+export interface NewTaskPreset {
   board: string
-  group: string
-  priority: TaskPriority | ''
-  estimatedHours: number
-  parentTaskName: string
-  contexto?: string
-  project: string
-  assignees: string[]
+  state?: TaskState
+  /** Task it will be a subtask of. */
+  parentPath?: string
 }
-
-export type TaskCreationRequest =
-  | { kind: 'task'; group?: string }
-  | { kind: 'subtask'; parentTaskName: string; group?: string }
 
 export type PomodoroPhase = 'work' | 'short-break' | 'long-break'
 export type PomodoroRunState = 'idle' | 'running' | 'paused'
@@ -166,7 +147,6 @@ export interface PomodoroLogEntry {
 export interface TaskManagerSettings {
   activeVaultPath: string | null
   boards: Board[]
-  groups: Group[]
   pomodoro: PomodoroState
   activeTab: string
 }

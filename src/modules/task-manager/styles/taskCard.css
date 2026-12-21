@@ -1,8 +1,9 @@
 /*
- * Task card and the pieces the board and the list share: chips, triggers,
+ * Task card and the pieces the board and the table share: chips, triggers,
  * the time ring, popovers, the fixed task menu and the subtasks panel.
- * Colors come only from taskManagerTokens.css; column, project and person
- * colors arrive as data in --tm-col, --tm-dot and --tm-person.
+ * Colors come only from taskManagerTokens.css, the one of a state by
+ * `data-state`; project, board and person colors arrive as data in --tm-dot
+ * and --tm-person.
  */
 
 :where(.tm-kanban, .tm-list) {
@@ -96,7 +97,7 @@
   flex-shrink: 0;
   box-sizing: border-box;
   border-radius: 50%;
-  background: var(--tm-dot, var(--tm-muted));
+  background: var(--tm-dot, var(--tm-state, var(--tm-muted)));
 }
 
 .tm-dot--8 {
@@ -114,7 +115,7 @@
   height: 10px;
   flex-shrink: 0;
   border-radius: 3px;
-  background: var(--tm-dot, var(--tm-muted));
+  background: var(--tm-dot, var(--tm-state, var(--tm-muted)));
 }
 
 .tm-check {
@@ -142,13 +143,29 @@
   width: 100%;
   height: 3px;
   flex-shrink: 0;
-  background: var(--tm-col, var(--tm-muted));
+  background: var(--tm-state, var(--tm-muted));
   transform-origin: left center;
   animation: tm-stripe 0.7s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
 }
 
-.is-ungrouped .tm-stripe {
-  background: repeating-linear-gradient(90deg, var(--tm-muted) 0 6px, transparent 6px 10px);
+/* Heads of columns and groups */
+
+.tm-col-title {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--tm-text);
+  font-family: var(--tareas-font-display);
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tm-col-btn {
+  width: 28px;
+  height: 28px;
 }
 
 /* Reveal on hover; always shown to a finger */
@@ -161,8 +178,6 @@
 
 .tm-card:hover .tm-reveal,
 .tm-card:focus-within .tm-reveal,
-.tm-lrow:hover .tm-reveal,
-.tm-lrow:focus-within .tm-reveal,
 .tm-subrow:hover .tm-sreveal,
 .tm-subrow:focus-within .tm-sreveal,
 .tm-reveal.is-forced,
@@ -515,7 +530,9 @@
 }
 
 .tm-prio-btn:hover .tm-pchev,
-.tm-prio-btn[aria-expanded='true'] .tm-pchev {
+.tm-prio-btn[aria-expanded='true'] .tm-pchev,
+.tm-state-btn:hover .tm-pchev,
+.tm-state-btn[aria-expanded='true'] .tm-pchev {
   width: 9px;
   opacity: 1;
 }
@@ -548,7 +565,7 @@
   color: var(--tm-priority-low);
 }
 
-/* Status chip */
+/* State: the running clock of a card and the state of a row */
 
 .tm-status {
   display: inline-flex;
@@ -557,42 +574,45 @@
   height: 20px;
   flex-shrink: 0;
   padding: 0 7px;
+  border: 0;
   border-radius: 5px;
+  background: color-mix(in srgb, var(--tm-state, var(--tm-muted)) var(--tm-wash), transparent);
   font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-.tm-status--list {
+:where(.tm-kanban, .tm-list) .tm-status {
+  color: var(--tm-state, var(--tm-muted));
+}
+
+/* Slate alone is too dark for text. */
+:where(.tm-kanban, .tm-list) .tm-status[data-state='cancelled'] {
+  color: var(--tm-muted);
+}
+
+.tm-state-btn {
+  position: relative;
   height: 24px;
+  max-width: 100%;
   padding: 0 8px;
   border-radius: 6px;
   font-size: 12px;
+  transition: filter 0.15s, box-shadow 0.15s;
 }
 
-.tm-status.is-running {
-  color: var(--tm-teal);
-  background: color-mix(in srgb, var(--tm-teal) 12%, transparent);
-}
-
-.tm-status.is-blocked {
-  gap: 5px;
-  color: var(--tm-coral);
-  background: color-mix(in srgb, var(--tm-coral) 12%, transparent);
-}
-
-.tm-status.is-pending {
-  color: var(--tm-muted);
-  background: var(--tm-raised);
-  font-weight: 500;
+.tm-state-btn:hover {
+  filter: brightness(1.18);
+  box-shadow: 0 0 0 1px currentColor inset;
 }
 
 .tm-status-dot {
   width: 6px;
   height: 6px;
+  flex-shrink: 0;
   border-radius: 50%;
-  background: var(--tm-muted);
+  background: currentColor;
 }
 
 .tm-dot-pulse {
@@ -606,6 +626,49 @@
 
 .tm-pop-in {
   animation: tm-pop 0.38s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+
+/* Workflow: the step the task is on */
+
+.tm-wf-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--tm-hairline);
+  border-radius: 6px;
+  background: transparent;
+  font-size: 11.5px;
+  font-weight: 500;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+:where(.tm-kanban, .tm-list) .tm-wf-chip {
+  color: var(--tm-text);
+}
+
+.tm-wf-chip svg {
+  flex-shrink: 0;
+  color: var(--tm-teal);
+}
+
+.tm-wf-chip[data-status='finished'] svg {
+  color: var(--tm-sage);
+}
+
+.tm-wf-chip[data-status='missing'] svg,
+.tm-wf-chip[data-status='lost'] svg {
+  color: var(--tm-amber);
+}
+
+.tm-wf-chip:hover {
+  border-color: var(--tm-hairline-strong);
+  background: var(--tm-selected);
 }
 
 /* Project, people, time triggers */
@@ -767,18 +830,13 @@
 
 .tm-time-trigger--list {
   gap: 7px;
-  height: 34px;
-  padding: 0 8px 0 3px;
-  margin-left: -3px;
-  border-radius: 17px;
-  color: var(--tm-text);
-  font-size: 12px;
+  height: 28px;
+  padding: 0 8px;
+  margin-left: -8px;
+  border-radius: 7px;
+  font-size: 12.5px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-}
-
-.tm-time-short strong {
-  font-weight: 600;
 }
 
 .tm-ring {
@@ -874,7 +932,6 @@
   transform: rotate(90deg);
 }
 
-.tm-comment-btn--list,
 .tm-run-btn--list {
   width: 30px;
   height: 30px;
@@ -932,9 +989,6 @@
   flex-direction: column;
   cursor: default;
   animation: tm-sub-in 0.22s ease-out backwards;
-}
-
-.tm-subs--card {
   gap: 1px;
   margin-top: 2px;
   padding: 9px 6px 6px;
@@ -943,29 +997,11 @@
   border-radius: 9px;
 }
 
-.tm-subs--list {
-  padding: 2px 14px 10px 40px;
-  background: color-mix(in srgb, var(--tm-ink) 45%, transparent);
-}
-
 .tm-subs-head {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 0 4px 6px;
-}
-
-.tm-subs--list .tm-subs-head {
-  gap: 10px;
-  height: 30px;
-  padding: 0 8px;
-}
-
-.tm-subs--list .tm-subs-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .tm-bar {
@@ -978,10 +1014,6 @@
   flex: 1;
   height: 4px;
   border-radius: 2px;
-}
-
-.tm-subs--list .tm-bar--subs {
-  flex: 0 0 120px;
 }
 
 .tm-bar--time {
@@ -1032,24 +1064,6 @@
   background: var(--tm-raised);
 }
 
-.tm-subs--list .tm-subrow {
-  align-items: center;
-  gap: 10px;
-  min-height: 38px;
-  padding: 0 8px 0 22px;
-}
-
-.tm-subrow-guide {
-  position: absolute;
-  top: 0;
-  bottom: 50%;
-  left: 6px;
-  width: 10px;
-  border-left: 1.5px solid var(--tm-hairline);
-  border-bottom: 1.5px solid var(--tm-hairline);
-  border-bottom-left-radius: 6px;
-}
-
 .tm-checkbox {
   position: relative;
   display: inline-flex;
@@ -1069,10 +1083,6 @@
 
 :where(.tm-kanban, .tm-list) .tm-checkbox {
   color: var(--tm-on-teal);
-}
-
-.tm-subs--list .tm-checkbox {
-  margin-top: 0;
 }
 
 .tm-checkbox:hover {
@@ -1127,22 +1137,10 @@
   text-decoration-color: var(--tm-hairline-strong);
 }
 
-:where(.tm-kanban, .tm-list) .tm-subs--list .tm-subrow-text {
-  overflow: hidden;
-  font-size: 13px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .tm-sub-delete {
   width: 22px;
   height: 22px;
   border-radius: 6px;
-}
-
-.tm-subs--list .tm-sub-delete {
-  width: 26px;
-  height: 26px;
 }
 
 .tm-sub-delete:hover {
@@ -1167,6 +1165,10 @@
   border-color: var(--tm-teal);
 }
 
+.tm-subadd input:focus-visible {
+  outline: none;
+}
+
 .tm-subadd svg {
   flex-shrink: 0;
 }
@@ -1180,17 +1182,6 @@
   color: var(--tm-text);
   font: inherit;
   font-size: 12.5px;
-}
-
-.tm-subs--list .tm-subadd {
-  height: 34px;
-  max-width: 520px;
-  margin: 4px 0 0 22px;
-  padding: 0 10px;
-}
-
-.tm-subs--list .tm-subadd input {
-  font-size: 13px;
 }
 
 /* Popovers and menus */
@@ -1660,6 +1651,7 @@
 .tm-coarse .tm-subs-toggle,
 .tm-coarse .tm-people-trigger,
 .tm-coarse .tm-qchip,
+.tm-coarse .tm-hours,
 .tm-coarse .tm-time-trigger--list {
   min-width: 44px;
   min-height: 44px;
@@ -1675,6 +1667,8 @@
 
 /* Small chips keep their look; their tap area grows around them. */
 .tm-coarse .tm-prio-btn::after,
+.tm-coarse .tm-state-btn::after,
+.tm-coarse .tm-wf-chip::after,
 .tm-coarse .tm-project-trigger::after,
 .tm-coarse .tm-checkbox::after,
 .tm-coarse .tm-time-trigger--card::after {

@@ -1,0 +1,559 @@
+/*
+ * Tabla: one foldable group per board, a grid row per task and its subtasks
+ * under it. Under 1080 px of width (a tablet, a narrow window) each task takes
+ * two lines, so its actions stay in view. Colors come from the tokens; the color of a board arrives as
+ * data in --tm-dot and the one of a state by `data-state`.
+ */
+
+.tm-list {
+  container: tm-list / inline-size;
+  min-width: 0;
+}
+
+.tm-list-scroll {
+  margin-top: 16px;
+  padding-bottom: 14px;
+  animation: tm-view-in 0.42s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+
+.tm-list-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tm-lhead,
+.tm-lrow {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) 156px 104px 72px 72px 78px 200px;
+  align-items: center;
+  gap: 12px;
+}
+
+.tm-lhead {
+  height: 26px;
+  padding: 0 15px 0 11px;
+  color: var(--tm-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.tm-lhead > span:nth-child(5),
+.tm-lhead > span:nth-child(6) {
+  text-align: right;
+}
+
+.tm-lhead > span:last-child {
+  text-align: right;
+}
+
+.tm-lgroup {
+  background: var(--tm-panel);
+  border: 1px solid var(--tm-hairline);
+  border-radius: 12px;
+  animation: tm-view-in 0.42s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+  transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
+}
+
+.tm-lgroup.is-drop {
+  border-color: var(--tm-teal);
+  background: color-mix(in srgb, var(--tm-teal) 6%, var(--tm-panel));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--tm-teal) 12%, transparent);
+}
+
+.tm-lgroup.is-dragging {
+  opacity: 0.45;
+}
+
+.tm-lgroup-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 46px;
+  padding: 0 10px 0 4px;
+}
+
+.tm-lgroup-head[draggable='true'] {
+  cursor: grab;
+}
+
+.tm-lgroup-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  transition: background 0.15s;
+}
+
+.tm-lgroup-toggle:not(:disabled):hover {
+  background: var(--tm-raised);
+}
+
+.tm-lgroup-toggle > .tm-chev-rot {
+  color: var(--tm-muted);
+}
+
+.tm-lgroup-toggle.is-open .tm-chev-rot {
+  transform: rotate(90deg);
+}
+
+.tm-lgroup-add,
+.tm-lmore,
+.tm-lnew-board {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  flex-shrink: 0;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background 0.15s, color 0.15s;
+}
+
+:where(.tm-list) :is(.tm-lgroup-add, .tm-lmore, .tm-lnew-board) {
+  color: var(--tm-muted);
+}
+
+:where(.tm-list) :is(.tm-lgroup-add, .tm-lmore, .tm-lnew-board):hover {
+  background: var(--tm-raised);
+  color: var(--tm-text);
+}
+
+.tm-lmore {
+  margin: 4px 0 6px 36px;
+  align-self: flex-start;
+}
+
+.tm-lnew-board {
+  justify-content: center;
+  height: 44px;
+  border: 1.5px dashed var(--tm-hairline-strong);
+  border-radius: 12px;
+}
+
+.tm-lgroup-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.tm-lrow {
+  position: relative;
+  min-height: 46px;
+  padding: 7px 14px 7px 10px;
+  border-top: 1px solid var(--tm-hairline);
+  animation: tm-row-in 0.36s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+  transition: background 0.12s, opacity 0.15s;
+}
+
+.tm-lrow[data-drag-path] {
+  cursor: grab;
+}
+
+.tm-lrow:hover {
+  background: var(--tm-raised);
+}
+
+.tm-lrow.is-raised {
+  z-index: 40;
+}
+
+.tm-lrow.is-flash {
+  animation: tm-row-flash 1s ease-out;
+}
+
+.tm-lrow.is-leaving {
+  overflow: hidden;
+  pointer-events: none;
+  animation: tm-row-leave 0.32s ease-in forwards;
+}
+
+.tm-lrow.is-dragging {
+  opacity: 0.35;
+}
+
+.tm-lrow.is-closed .tm-title-btn {
+  color: var(--tm-muted);
+  text-decoration: line-through;
+  text-decoration-color: var(--tm-hairline-strong);
+}
+
+.tm-lrow .tm-person {
+  box-shadow: 0 0 0 2px var(--tm-panel);
+}
+
+/* Subtasks: indented under their task, with its line at the left. */
+
+.tm-lsubs {
+  position: relative;
+  background: color-mix(in srgb, var(--tm-ink) 35%, var(--tm-panel));
+}
+
+/* The last block follows the rounded corners of its board. */
+.tm-lgroup-body > :last-child {
+  border-radius: 0 0 11px 11px;
+}
+
+.tm-lsubs::before {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  bottom: 0;
+  left: 18px;
+  width: 2px;
+  background: var(--tm-hairline);
+  content: '';
+}
+
+.tm-lrow.is-subtask .tm-grip {
+  margin-left: 18px;
+}
+
+.tm-lrow.is-subtask .tm-lcell-title {
+  padding-left: 20px;
+}
+
+.tm-lsubs .tm-subadd {
+  height: 40px;
+  margin: 0;
+  padding: 6px 14px 8px 58px;
+  border: 0;
+  border-top: 1px solid var(--tm-hairline);
+  border-radius: 0;
+  background: transparent;
+}
+
+/* Inside the table it has no box of its own: the row shows the focus. */
+.tm-lsubs .tm-subadd:focus-within {
+  background: color-mix(in srgb, var(--tm-teal) 10%, transparent);
+}
+
+.tm-grip {
+  display: inline-flex;
+  color: var(--tm-hairline-strong);
+}
+
+.tm-lrow:hover .tm-grip {
+  color: var(--tm-muted);
+}
+
+.tm-lcell-title {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.tm-lcell-title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.tm-title--list {
+  display: block;
+  flex: 0 1 auto;
+  overflow: hidden;
+  font-size: 13.5px;
+}
+
+.tm-lmeta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.tm-lmeta .tm-wf-chip {
+  flex: 0 1 auto;
+  max-width: 240px;
+  align-self: center;
+}
+
+.tm-lmeta .tm-project-trigger--list,
+.tm-lmeta .tm-people-trigger--list {
+  height: 24px;
+  margin-left: 0;
+  padding: 0 6px;
+  color: var(--tm-muted);
+  font-size: 12px;
+}
+
+.tm-lmeta .tm-people-trigger--list {
+  padding-left: 2px;
+}
+
+.tm-lmeta .tm-field-project {
+  flex: 0 1 auto;
+  max-width: 180px;
+}
+
+.tm-lmeta .tm-person--md {
+  width: 20px;
+  height: 20px;
+  font-size: 8.5px;
+}
+
+.tm-ldesc {
+  flex: 1;
+  color: var(--tm-muted);
+  font-size: 12px;
+}
+
+.tm-lblock {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--tm-coral);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.tm-lblock svg {
+  flex-shrink: 0;
+}
+
+.tm-lcell {
+  display: flex;
+  min-width: 0;
+}
+
+.tm-hours {
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  outline: 0;
+  background: transparent;
+  color: var(--tm-text);
+  font: inherit;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.tm-hours:hover {
+  border-color: var(--tm-hairline);
+}
+
+.tm-hours:focus {
+  border-color: var(--tm-teal);
+  background: var(--tm-ink);
+}
+
+/* The dot of the plugin: empty, half or full. */
+.tm-pct-dot {
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  border: 1.5px solid var(--tm-teal);
+  border-radius: 50%;
+}
+
+.tm-pct-dot[data-fill='empty'] {
+  border-color: var(--tm-hairline-strong);
+}
+
+.tm-pct-dot[data-fill='partial'] {
+  background: linear-gradient(90deg, var(--tm-teal) 50%, transparent 50%);
+}
+
+.tm-pct-dot[data-fill='full'] {
+  background: var(--tm-teal);
+}
+
+.tm-pct-dot.is-over {
+  border-color: var(--tm-coral);
+  background: var(--tm-coral);
+}
+
+.tm-lactions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.tm-lkebab {
+  width: 30px;
+  height: 30px;
+}
+
+.tm-urgent-btn:hover {
+  color: var(--tm-coral);
+}
+
+.tm-lslot {
+  height: 4px;
+  margin: 0 14px;
+  border-radius: 2px;
+  background: var(--tm-teal);
+}
+
+.tm-lempty {
+  padding: 14px 16px;
+  border-top: 1px solid var(--tm-hairline);
+  color: var(--tm-muted);
+  font-size: 12.5px;
+}
+
+.tm-lempty--alone {
+  border: 1px dashed var(--tm-hairline);
+  border-radius: 12px;
+  text-align: center;
+}
+
+.tm-coarse .tm-lhead,
+.tm-coarse .tm-lrow {
+  grid-template-columns: 18px minmax(0, 1fr) 156px 104px 72px 72px 78px 276px;
+}
+
+.tm-coarse .tm-lgroup-add,
+.tm-coarse .tm-lgroup-toggle,
+.tm-coarse .tm-lmore {
+  min-height: 44px;
+}
+
+.tm-coarse .tm-lgroup-head {
+  min-height: 52px;
+}
+
+@container tm-list (max-width: 1079px) {
+  .tm-lhead {
+    display: none;
+  }
+
+  /* Title and actions; under them state, priority and hours. */
+  .tm-lrow {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 12px;
+    padding-block: 9px;
+  }
+
+  .tm-lrow > .tm-grip {
+    width: 18px;
+  }
+
+  .tm-lrow > .tm-lcell-title {
+    flex: 1 1 0;
+  }
+
+  /* Ends the first line. */
+  .tm-lrow::after {
+    order: 1;
+    flex-basis: 100%;
+    content: '';
+  }
+
+  .tm-lrow > .tm-lcell {
+    flex: none;
+    order: 2;
+  }
+
+  .tm-lrow > .tm-lcell:nth-of-type(3) {
+    margin-left: 30px;
+  }
+
+  .tm-lrow.is-subtask > .tm-lcell:nth-of-type(3) {
+    margin-left: 68px;
+  }
+
+  /* Without the header, each field of hours carries its name. */
+  .tm-lrow > .tm-lcell:has(> .tm-hours) {
+    align-items: center;
+    gap: 2px;
+    color: var(--tm-muted);
+    font-size: 11.5px;
+  }
+
+  .tm-lrow > .tm-lcell:nth-of-type(5)::before {
+    content: 'Dedicado';
+  }
+
+  .tm-lrow > .tm-lcell:nth-of-type(6)::before {
+    content: 'Estimado';
+  }
+
+  .tm-lcell > .tm-hours {
+    width: 52px;
+    text-align: left;
+  }
+}
+
+@container tm-list (max-width: 640px) {
+  .tm-list-scroll {
+    margin-top: 12px;
+  }
+}
+
+@keyframes tm-view-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes tm-row-in {
+  from {
+    opacity: 0;
+    transform: translateX(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes tm-row-flash {
+  0% {
+    background: color-mix(in srgb, var(--tm-teal) 20%, transparent);
+  }
+  100% {
+    background: transparent;
+  }
+}
+
+@keyframes tm-row-leave {
+  0% {
+    opacity: 1;
+    max-height: 90px;
+  }
+  55% {
+    opacity: 0;
+    transform: translateX(28px);
+    max-height: 90px;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(28px);
+    max-height: 0;
+    min-height: 0;
+    padding-top: 0;
+    padding-bottom: 0;
+    border-top-width: 0;
+  }
+}

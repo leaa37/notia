@@ -1,16 +1,17 @@
-import { callBackend as callTransport } from '../../../services/transport'
+import { backendSupports, callBackend as callTransport } from '../../../services/transport'
 import type {
   TaskArchive,
+  TaskBoardList,
   TaskBoardPlan,
   TaskBoardPlanPreview,
-  TaskColumnKind,
-  TaskColumnKindOption,
   TaskPaletteColor,
+  TaskStateColumn,
 } from '../types/taskBoardTypes'
+import type { TaskImportFolder, TaskImportPreview } from '../types/taskImportTypes'
+import type { TaskWorkflow, TaskWorkflowPreview, TaskWorkflowView } from '../types/taskWorkflowTypes'
 import type { ManagementRequest, ManagementView } from '../types/managementTypes'
 import type {
   Board,
-  Group,
   PomodoroDurations,
   PomodoroPhase,
   PomodoroLogEntry,
@@ -34,11 +35,15 @@ export interface TaskManagerBackendContext {
 /** Board view rendered by the interface, as projected by the backend. */
 export interface TaskManagerSnapshot {
   generation: number
+  /** Boards in the order of the table. */
   boards: Board[]
-  groups: Group[]
+  /** The five states: the columns of every board. */
+  columns: TaskStateColumn[]
+  /** Tasks of each board, in the order of `boards`. */
+  lists: TaskBoardList[]
   tasks: TaskItem[]
   pomodoroEntries: PomodoroLogEntry[]
-  /** Ticket paths of each panel (board name, finished or cancelled). */
+  /** Ticket paths of each panel (table, board name, finished or cancelled). */
   panelPaths: Record<string, string[]>
   /** Rows of Completadas and Canceladas, newest first. */
   archive: TaskArchive
@@ -46,13 +51,15 @@ export interface TaskManagerSnapshot {
   cancelledCount: number
   /** Colors boards, people and projects can take. */
   palette: TaskPaletteColor[]
-  columnKinds: TaskColumnKindOption[]
+  /** Workflow templates of the library. */
+  workflows: TaskWorkflow[]
 }
 
 export const EMPTY_TASK_MANAGER_SNAPSHOT: TaskManagerSnapshot = {
   generation: 0,
   boards: [],
-  groups: [],
+  columns: [],
+  lists: [],
   tasks: [],
   pomodoroEntries: [],
   panelPaths: {},
@@ -60,7 +67,7 @@ export const EMPTY_TASK_MANAGER_SNAPSHOT: TaskManagerSnapshot = {
   finishedCount: 0,
   cancelledCount: 0,
   palette: [],
-  columnKinds: [],
+  workflows: [],
 }
 
 export type TaskBoardIntent =
@@ -69,45 +76,39 @@ export type TaskBoardIntent =
     board: string
     title: string
     detail: string
-    group: string
     priority: TaskPriority | null
     state: TaskState
-    parentTaskName: string
+    /** Path of its task, for a subtask; empty, a task. */
+    parentPath: string
     endDate: string
     dynamicEndDate: boolean
     estimatedHours: number
     project: string
     assignees: string[]
-  }
-  | {
-    kind: 'edit-task'
-    taskPath: string
-    title: string
-    detail: string
-    state: TaskState
-    priority: TaskPriority | null
-    group: string
-    endDate: string
-    dynamicEndDate: boolean
-    estimatedHours: number
-    parentTaskName: string
-    project: string
-    assignees: string[]
+    /** Workflow it starts; empty, none. */
+    workflowId: string
   }
   | { kind: 'change-state'; taskPath: string; state: TaskState }
   | { kind: 'change-priority'; taskPath: string; priority: TaskPriority }
-  | { kind: 'set-dedicated-hours'; taskPath: string; hours: number }
+  /** Urgente, En progreso and first of its list. */
   | { kind: 'mark-urgent'; taskPath: string }
   | { kind: 'delete-task'; taskPath: string }
   | { kind: 'add-comment'; taskPath: string; comment: string }
-  | { kind: 'place-task'; taskPath: string; orderedPaths: string[]; group: string; parentTaskName: string }
+  /** A drop: the destination list as shown, and the state of its column. */
+  | { kind: 'place-task'; taskPath: string; orderedPaths: string[]; state?: TaskState }
+  /** Takes the task and its subtasks to the end of another board. */
+  | { kind: 'move-task-to-board'; taskPath: string; board: string }
   | { kind: 'create-board'; name: string; color: string; activityHoursPerDay: number; contexto: string; plan?: TaskBoardPlan }
   | { kind: 'update-board'; previousName: string; name: string; color: string; activityHoursPerDay: number; contexto: string; plan?: TaskBoardPlan }
   | { kind: 'delete-board'; name: string }
-  | { kind: 'create-group'; board: string; name: string; color: string; columnKind?: TaskColumnKind }
-  | { kind: 'update-group'; previousBoard: string; previousName: string; name: string; color: string; columnKind?: TaskColumnKind }
-  | { kind: 'delete-group'; board: string; name: string }
-  | { kind: 'reorder-groups'; board: string; groupNames: string[] }
+  | { kind: 'move-board'; name: string; direction: 'up' | 'down' }
+  | { kind: 'reorder-boards'; names: string[] }
+  // Workflows. A task starts one over; an empty id takes it out.
+  | { kind: 'set-task-workflow'; taskPath: string; workflowId: string }
+  | { kind: 'advance-workflow'; taskPath: string; branch?: string }
+  | { kind: 'go-to-workflow-step'; taskPath: string; stepId: string }
+  | { kind: 'save-workflow'; workflow: TaskWorkflow }
+  | { kind: 'delete-workflow'; workflowId: string }
   // Card actions. Finish, cancel and delete answer with an undo token.
   | { kind: 'start-task'; taskPath: string }
   | { kind: 'pause-task'; taskPath: string }
@@ -115,8 +116,6 @@ export type TaskBoardIntent =
   | { kind: 'cancel-task'; taskPath: string }
   | { kind: 'unblock-task'; taskPath: string }
   | { kind: 'rename-task'; taskPath: string; title: string }
-  /** Appends the task to the end of a column (Bloqueado blocks it). */
-  | { kind: 'move-task'; taskPath: string; group: string }
   | { kind: 'duplicate-task'; taskPath: string }
   /** An empty project takes it out; an unknown one is created in the board. */
   | { kind: 'set-task-project'; taskPath: string; project: string }
@@ -136,7 +135,6 @@ export type TaskBoardIntent =
   | { kind: 'remove-board-member'; board: string; name: string }
   | { kind: 'add-board-project'; board: string; name: string; color: string }
   | { kind: 'remove-board-project'; board: string; name: string }
-  | { kind: 'move-group'; board: string; name: string; direction: 'left' | 'right' }
 
 /** What the person or the countdown asks of the Pomodoro timer. */
 export type PomodoroAction =
@@ -299,6 +297,40 @@ export interface TaskDetail {
 /** Description and comments of a ticket (`task_detail_view` in Rust). */
 export function readTaskDetail(context: TaskManagerBackendContext, taskPath: string): Promise<TaskDetail> {
   return callBackend<TaskDetail>('task_manager_task_detail', { payload: { context, logicalPath: taskPath } })
+}
+
+/** The workflow panel of a task: diagram, what can be done and its history. */
+export function readTaskWorkflowView(context: TaskManagerBackendContext, taskPath: string): Promise<TaskWorkflowView> {
+  return callBackend<TaskWorkflowView>('task_manager_workflow_view', { payload: { context, logicalPath: taskPath } })
+}
+
+/** Problems and diagram of the template being edited; saves nothing. */
+export function readTaskWorkflowPreview(context: TaskManagerBackendContext, workflow: TaskWorkflow): Promise<TaskWorkflowPreview> {
+  return callBackend<TaskWorkflowPreview>('task_manager_workflow_preview', { payload: { context, workflow } })
+}
+
+/** A published board has nothing to import from. */
+export function canImportTasks(): boolean {
+  return backendSupports('task_manager_import_preview')
+}
+
+/** From a browser there is no folder picker: the import reads the open library. */
+export function canPickTaskImportFolder(): boolean {
+  return backendSupports('task_manager_import_pick_folder')
+}
+
+/** The system's folder picker; null when the person cancels. */
+export function pickTaskImportFolder(): Promise<TaskImportFolder | null> {
+  return callBackend<TaskImportFolder | null>('task_manager_import_pick_folder', {})
+}
+
+/** What the import would bring. Without a folder it reads the library itself. */
+export function readTaskImportPreview(context: TaskManagerBackendContext, folder: string | null): Promise<TaskImportPreview> {
+  return callBackend<TaskImportPreview>('task_manager_import_preview', { payload: { context, folder } })
+}
+
+export function importTasks(context: TaskManagerBackendContext, folder: string | null): Promise<{ changed: boolean; summary: string }> {
+  return callBackend<{ changed: boolean; summary: string }>('task_manager_import_apply', { payload: { context, folder } })
 }
 
 export function readTaskMarkdownSource(

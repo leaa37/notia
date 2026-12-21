@@ -30,6 +30,11 @@
   --tm-priority-high: var(--tm-amber);
   --tm-priority-medium: var(--tm-periwinkle);
   --tm-priority-low: var(--tm-sage);
+  --tm-state-pending: var(--tm-amber);
+  --tm-state-in-progress: var(--tm-teal);
+  --tm-state-blocked: var(--tm-coral);
+  --tm-state-completed: var(--tm-sage);
+  --tm-state-cancelled: var(--tm-slate);
   --tm-wash: 15%;
   --tareas-font-display: 'Space Grotesk', 'Segoe UI', system-ui, sans-serif;
   --tareas-font-text: 'Public Sans', 'Segoe UI', system-ui, sans-serif;
@@ -42,3 +47,10 @@
   --tm-shadow: rgba(22, 32, 46, 0.22);
   --tm-wash: 10%;
 }
+
+/* The color of a state, for whatever is inside: columns, chips and dots. */
+.tareas-root [data-state='pending'] { --tm-state: var(--tm-state-pending); }
+.tareas-root [data-state='in-progress'] { --tm-state: var(--tm-state-in-progress); }
+.tareas-root [data-state='blocked'] { --tm-state: var(--tm-state-blocked); }
+.tareas-root [data-state='completed'] { --tm-state: var(--tm-state-completed); }
+.tareas-root [data-state='cancelled'] { --tm-state: var(--tm-state-cancelled); }

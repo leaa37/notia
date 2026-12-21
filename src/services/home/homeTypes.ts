@@ -52,8 +52,6 @@ export interface HomeNotes {
   pending: number
 }
 
-export type HomeTaskChip = HomePriority | 'blocked'
-
 export interface HomeTask {
   /** Logical path: the ticket's identity for the Pomodoro. */
   filePath: string
@@ -61,7 +59,7 @@ export interface HomeTask {
   path: string
   title: string
   meta: string
-  chip: HomeTaskChip
+  chip: HomePriority
   chipLabel: string
 }
 
@@ -74,8 +72,8 @@ export interface HomeFocus {
 
 export interface HomeTasks {
   completed: number
-  sprint: number
-  review: number
+  inProgress: number
+  pending: number
   blocked: number
   urgentCount: number
   urgent: HomeTask[]

@@ -459,6 +459,11 @@
   border-color: var(--tm-teal);
 }
 
+/* The box around the field shows the focus. */
+.tm-search input:focus-visible {
+  outline: none;
+}
+
 .tm-search input {
   flex: 1;
   min-width: 0;
@@ -573,6 +578,14 @@
 .tm-empty {
   margin: 40px auto;
   color: var(--tm-muted);
+  text-align: center;
+}
+
+.tm-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
 }
 
 .tm-conflict {

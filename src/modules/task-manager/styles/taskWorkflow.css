@@ -1,0 +1,416 @@
+/*
+ * Workflow of a task and the editor of templates. The steps take the color
+ * of their state from the tokens: done, current, next and pending.
+ */
+
+.twf-current {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+}
+
+.twf-current strong {
+  font-family: var(--tareas-font-display);
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.twf-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.twf-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  max-width: 100%;
+  padding: 8px 16px;
+  border: 1px solid var(--tm-teal);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--tm-teal);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.twf-action svg {
+  flex-shrink: 0;
+}
+
+.twf-action:not(:disabled):hover {
+  background: color-mix(in srgb, var(--tm-teal) 12%, transparent);
+}
+
+.twf-action.is-primary {
+  background: var(--tm-teal);
+  color: var(--tm-on-teal);
+}
+
+.twf-action.is-primary:not(:disabled):hover {
+  background: var(--tm-teal-hover);
+}
+
+.twf-action:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.twf-done {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--tm-sage);
+  font-weight: 600;
+}
+
+.twf-assign {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.twf-assign .tmd-select {
+  flex: 1 1 220px;
+}
+
+/* Diagram */
+
+.twf-graph {
+  flex-shrink: 0;
+  max-height: min(52vh, 520px);
+  padding: 14px;
+  overflow: auto;
+  border: 1px solid var(--tm-hairline);
+  border-radius: 10px;
+  background: var(--tm-ink);
+  text-align: center;
+  scrollbar-color: var(--tm-hairline) transparent;
+  scrollbar-width: thin;
+}
+
+.twf-graph.is-loading {
+  color: var(--tm-muted);
+  font-size: 12.5px;
+}
+
+.twf-graph svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.twf-graph-fallback {
+  max-height: 240px;
+  margin: 0;
+  overflow: auto;
+  color: var(--tm-muted);
+  font-size: 12px;
+}
+
+.twf-graph g.node :is(rect, polygon, path, circle) {
+  fill: var(--tm-raised) !important;
+  stroke: var(--tm-hairline-strong) !important;
+}
+
+.twf-graph g.node.done :is(rect, polygon, path, circle) {
+  stroke: var(--tm-sage) !important;
+}
+
+.twf-graph g.node.current :is(rect, polygon, path, circle) {
+  fill: color-mix(in srgb, var(--tm-teal) 22%, var(--tm-raised)) !important;
+  stroke: var(--tm-teal) !important;
+  stroke-width: 3px !important;
+}
+
+.twf-graph g.node.next :is(rect, polygon, path, circle) {
+  stroke: var(--tm-teal) !important;
+  stroke-dasharray: 5 4;
+}
+
+.twf-graph.is-clickable g.node:not(.current) {
+  cursor: pointer;
+}
+
+.twf-graph.is-clickable g.node:not(.current):hover :is(rect, polygon, path, circle) {
+  fill: var(--tm-selected) !important;
+}
+
+/* History */
+
+.twf-history {
+  max-height: 240px;
+  margin: 0;
+  padding: 0 12px 8px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.twf-history li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 0;
+  border-top: 1px solid var(--tm-hairline);
+  font-size: 13px;
+}
+
+.twf-history svg {
+  flex-shrink: 0;
+  margin-top: 3px;
+  color: var(--tm-sage);
+}
+
+.twf-history li[data-action='decision'] svg {
+  color: var(--tm-periwinkle);
+}
+
+.twf-history li[data-action='jump'] svg {
+  color: var(--tm-amber);
+}
+
+.twf-history strong {
+  display: block;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.twf-history small,
+.twf-history time {
+  color: var(--tm-muted);
+  font-size: 12px;
+}
+
+.twf-history time {
+  flex-shrink: 0;
+}
+
+/* Templates */
+
+.twf-open {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 0;
+  border: 0;
+  background: transparent;
+  color: var(--tm-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.twf-open strong {
+  max-width: 100%;
+  font-weight: 600;
+}
+
+.twf-open small {
+  color: var(--tm-muted);
+  font-size: 12px;
+}
+
+.twe {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 20px;
+}
+
+.twe-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.twe-nodes {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.twe-node {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--tm-hairline);
+  border-left: 3px solid var(--tm-teal);
+  border-radius: 10px;
+  background: var(--tm-panel);
+}
+
+.twe-node[data-kind='decision'] {
+  border-left-color: var(--tm-periwinkle);
+}
+
+.twe-node-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.twe-node-head .tmd-select select {
+  height: 34px;
+  font-size: 13px;
+}
+
+.twe-number {
+  min-width: 18px;
+  color: var(--tm-muted);
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.twe-start {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--tm-muted);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.twe-start input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--tm-teal);
+}
+
+.twe-link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.twe-link .tmd-select {
+  flex: 1;
+}
+
+.twe-link .tmd-label {
+  flex-shrink: 0;
+}
+
+.twe-branch {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 14px minmax(0, 1.3fr) auto;
+  align-items: center;
+  gap: 8px;
+  color: var(--tm-muted);
+}
+
+.twe-adds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.twe-add {
+  display: inline-flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1.5px dashed var(--tm-hairline-strong);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--tm-muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.15s, color 0.15s;
+}
+
+.twe-add.is-small {
+  flex: none;
+  align-self: flex-start;
+  min-height: 32px;
+}
+
+.twe-add:hover {
+  border-color: var(--tm-teal);
+  color: var(--tm-text);
+}
+
+.twe-preview {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.twe-preview .twf-graph {
+  max-height: 60dvh;
+}
+
+.twe-problems {
+  max-height: 160px;
+  padding: 10px 12px 10px 28px;
+  border: 1px solid color-mix(in srgb, var(--tm-amber) 40%, var(--tm-hairline));
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--tm-amber) 8%, transparent);
+  color: var(--tm-text);
+}
+
+@media (max-width: 860px) {
+  .twe {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .twe-preview {
+    position: static;
+  }
+}
+
+@media (max-width: 520px) {
+  /* On its own line, so the three buttons of the task stay together. */
+  .tmd-footer .twf-manage {
+    flex-basis: 100%;
+  }
+
+  .twe-branch {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .twe-branch > svg {
+    display: none;
+  }
+
+  .twe-branch > .tmd-select {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+}
+
+@media (pointer: coarse) {
+  .twf-action,
+  .twe-add,
+  .twe-add.is-small,
+  .twe-start,
+  .twe-node-head .tmd-select select {
+    min-height: 44px;
+  }
+}

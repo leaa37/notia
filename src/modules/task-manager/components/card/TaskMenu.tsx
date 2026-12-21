@@ -1,19 +1,18 @@
 import type { CSSProperties } from 'react'
-import type { TaskItem } from '../../types/taskManagerTypes'
+import type { TaskStateColumn } from '../../types/taskBoardTypes'
+import type { Board, TaskItem } from '../../types/taskManagerTypes'
 import { FixedMenu } from './FixedMenu'
 import { Icon, type IconName } from './icons'
-import { assignedNames, formatHourNumber, isBlocked, isRunning, priorityLabel, priorityTone } from './taskDisplay'
+import { assignedNames, formatHourNumber, isBlocked, isClosed, isRunning, priorityLabel, priorityTone, stateColumnOf } from './taskDisplay'
 import { useTaskActions } from './taskInteractions'
-import type { MenuState, MoveTarget } from './taskViewTypes'
+import type { MenuState } from './taskViewTypes'
 
 interface TaskMenuProps {
   task: TaskItem
   menu: MenuState
-  /** Column the task is in, for the header dot and «Mover a». */
-  column: MoveTarget | null
-  targets: MoveTarget[]
+  columns: TaskStateColumn[]
+  boards: Board[]
   expanded: boolean
-  subtaskHint: string
 }
 
 type MenuEntry =
@@ -30,12 +29,11 @@ type MenuEntry =
     arrow?: boolean
   }
 
-/** The ⋯ menu of a task, with the «Mover a» submenu. */
-export function TaskMenu({ task, menu, column, targets, expanded, subtaskHint }: TaskMenuProps) {
+/** What the ⋯ menu offers for the task as it is now. */
+function useMenuEntries(task: TaskItem, columns: TaskStateColumn[], boards: Board[], expanded: boolean): MenuEntry[] {
   const actions = useTaskActions()
-  const close = () => actions.closeMenu(true)
   const run = (action: () => void) => () => {
-    close()
+    actions.closeMenu(true)
     action()
   }
   const openPop = (kind: 'people' | 'project' | 'time') => () => {
@@ -43,29 +41,44 @@ export function TaskMenu({ task, menu, column, targets, expanded, subtaskHint }:
     actions.openPop(task, kind)
   }
   const path = task.filePath
-  const people = assignedNames(task)
+  const isSubtask = Boolean(task.parentPath)
+  const closed = isClosed(task)
   const entries: MenuEntry[] = []
   const item = (entry: Omit<Extract<MenuEntry, { kind: 'item' }>, 'kind'>) => entries.push({ kind: 'item', ...entry })
   const separator = (id: string) => entries.push({ kind: 'separator', id: `sep-${id}` })
+  const finish = () => {
+    actions.closeMenu(true)
+    actions.leave(task, 'finish')
+  }
 
-  if (isRunning(task)) {
+  if (closed) {
+    item({ id: 'reopen', label: 'Reabrir', icon: 'undo', tone: 'teal-icon', run: run(() => actions.changeState(task, 'Pendiente')) })
+  } else if (isRunning(task)) {
     item({ id: 'pause', label: 'Pausar', icon: 'pause', run: run(() => void actions.send({ kind: 'pause-task', taskPath: path }, path)) })
-    item({ id: 'finish', label: 'Finalizar', icon: 'check', tone: 'teal', run: () => actions.leave(task, 'finish') })
+    item({ id: 'finish', label: 'Finalizar', icon: 'check', tone: 'teal', run: finish })
   } else if (isBlocked(task)) {
     item({ id: 'unblock', label: 'Desbloquear', icon: 'play', run: run(() => void actions.send({ kind: 'unblock-task', taskPath: path }, path)) })
   } else {
     item({ id: 'start', label: 'Iniciar', icon: 'play', tone: 'teal-icon', run: run(() => void actions.send({ kind: 'start-task', taskPath: path }, path)) })
-    item({ id: 'finish', label: 'Finalizar', icon: 'check', run: () => actions.leave(task, 'finish') })
+    item({ id: 'finish', label: 'Finalizar', icon: 'check', run: finish })
   }
-  separator('state')
+  if (!closed) {
+    item({
+      id: 'urgent',
+      label: 'Marcar urgente',
+      icon: 'bolt',
+      hint: 'va primera',
+      run: run(() => void actions.send({ kind: 'mark-urgent', taskPath: path }).then((ok) => { if (ok) actions.flashTask(path) })),
+    })
+  }
+  separator('run')
   item({
-    id: 'rename',
-    label: 'Renombrar',
-    icon: 'pencil',
-    run: () => {
-      actions.closeMenu(false)
-      actions.startRename(task)
-    },
+    id: 'state',
+    label: 'Cambiar estado',
+    icon: 'state',
+    hint: stateColumnOf(columns, task.state)?.label ?? '',
+    arrow: true,
+    run: () => actions.showMenuView('state'),
   })
   item({
     id: 'priority',
@@ -76,8 +89,27 @@ export function TaskMenu({ task, menu, column, targets, expanded, subtaskHint }:
     arrow: true,
     run: () => actions.showMenuView('prio'),
   })
-  item({ id: 'move', label: 'Mover a', icon: 'move', hint: column?.name ?? '', arrow: true, run: () => actions.showMenuView('move') })
+  if (!isSubtask && boards.length > 1) {
+    item({ id: 'board', label: 'Mover a otro tablero', icon: 'board', arrow: true, run: () => actions.showMenuView('board') })
+  }
+  item({
+    id: 'workflow',
+    label: 'Workflow',
+    icon: 'workflow',
+    hint: task.workflow?.step ?? '',
+    run: run(() => actions.openWorkflow(task)),
+  })
   separator('move')
+  item({
+    id: 'rename',
+    label: 'Renombrar',
+    icon: 'pencil',
+    run: () => {
+      actions.closeMenu(false)
+      actions.startRename(task)
+    },
+  })
+  const people = assignedNames(task)
   item({ id: 'people', label: 'Asignar personas', icon: 'people', hint: people.length ? String(people.length) : '', run: openPop('people') })
   item({ id: 'project', label: 'Cambiar proyecto', icon: 'folder', hint: task.project ?? '', run: openPop('project') })
   item({
@@ -87,15 +119,17 @@ export function TaskMenu({ task, menu, column, targets, expanded, subtaskHint }:
     hint: task.estimatedHours > 0 ? `${formatHourNumber(task.estimatedHours)} h` : '',
     run: openPop('time'),
   })
-  item({
-    id: 'subtasks',
-    label: expanded ? 'Ocultar subtareas' : 'Subtareas',
-    icon: 'checklist',
-    hint: subtaskHint,
-    run: run(() => actions.toggleExpanded(task)),
-  })
-  separator('edit')
-  item({ id: 'duplicate', label: 'Duplicar', icon: 'copy', run: run(() => void actions.send({ kind: 'duplicate-task', taskPath: path }, path)) })
+  if (!isSubtask) {
+    item({
+      id: 'subtasks',
+      label: expanded ? 'Ocultar subtareas' : 'Subtareas',
+      icon: 'checklist',
+      hint: task.subtaskTotal ? `${task.subtaskDone ?? 0}/${task.subtaskTotal}` : '',
+      run: run(() => actions.toggleExpanded(task)),
+    })
+    separator('edit')
+    item({ id: 'duplicate', label: 'Duplicar', icon: 'copy', run: run(() => void actions.send({ kind: 'duplicate-task', taskPath: path }, path)) })
+  }
   separator('duplicate')
   if (isBlocked(task)) {
     item({ id: 'block-note', label: 'Motivo del bloqueo', icon: 'alert', run: () => actions.showMenuView('block-note') })
@@ -103,60 +137,93 @@ export function TaskMenu({ task, menu, column, targets, expanded, subtaskHint }:
   item({ id: 'source', label: 'Editar nota', icon: 'note', run: run(() => actions.editSource(task)) })
   item({ id: 'comment', label: 'Agregar comentario', icon: 'commentPlain', run: run(() => actions.comment(task)) })
   separator('notes')
-  item({ id: 'cancel', label: 'Desestimar', icon: 'cancel', hint: 'a Canceladas', run: () => actions.leave(task, 'cancel') })
+  if (!closed) {
+    item({ id: 'cancel', label: 'Desestimar', icon: 'cancel', hint: 'a Canceladas', run: () => actions.leave(task, 'cancel') })
+  }
   item({ id: 'delete', label: 'Eliminar', icon: 'trash', tone: 'coral', run: () => actions.leave(task, 'delete') })
+  return entries
+}
 
-  const isMove = menu.view === 'move'
+interface ChoiceOption {
+  key: string
+  label: string
+  /** Color of its square: a state key or the color of a board. */
+  stateKey?: string
+  color?: string
+  count?: number
+  current: boolean
+  pick: () => void
+}
+
+/** The ⋯ menu of a task, with its «Cambiar estado» and «Mover a otro tablero» submenus. */
+export function TaskMenu({ task, menu, columns, boards, expanded }: TaskMenuProps) {
+  const actions = useTaskActions()
+  const entries = useMenuEntries(task, columns, boards, expanded)
+  const isChoice = menu.view === 'state' || menu.view === 'board'
+  const heading = menu.view === 'state' ? 'Cambiar estado' : 'Mover a otro tablero'
+  const options: ChoiceOption[] = menu.view === 'state'
+    ? columns.map((column) => ({
+      key: column.key,
+      label: column.label,
+      stateKey: column.key,
+      current: column.state === task.state,
+      pick: () => actions.changeState(task, column.state),
+    }))
+    : boards.map((board) => ({
+      key: board.name,
+      label: board.name,
+      color: board.color,
+      count: board.counts.active,
+      current: board.name === task.board,
+      pick: () => actions.moveToBoard(task, board.name),
+    }))
   return (
     <FixedMenu
       anchor={menu.anchor}
       align={menu.align}
-      width={264}
-      estimatedHeight={isMove ? 60 + targets.length * 36 : 500}
+      width={menu.direct ? 210 : 264}
+      estimatedHeight={isChoice ? 60 + options.length * 36 : 540}
       role="menu"
-      ariaLabel={`Opciones de ${task.title}`}
+      ariaLabel={menu.direct ? `Estado de ${task.title}` : `Opciones de ${task.title}`}
       trigger={menu.trigger}
       focusKey={menu.view}
       onClose={actions.closeMenu}
-      onEscape={isMove ? () => actions.showMenuView('menu') : undefined}
+      onEscape={isChoice && !menu.direct ? () => actions.showMenuView('menu') : undefined}
       className="tm-task-menu"
     >
-      {isMove ? (
+      {isChoice ? (
         <>
-          <button type="button" role="menuitem" className="tm-mi tm-fmenu-back" onClick={() => actions.showMenuView('menu')}>
-            <Icon name="chevronLeft" size={12} strokeWidth={2.6} />
-            Mover a
-          </button>
-          {targets.map((target) => {
-            const current = target.key === column?.key
-            return (
-              <button
-                key={target.key}
-                type="button"
-                role="menuitemradio"
-                aria-checked={current}
-                data-autofocus={current ? true : undefined}
-                className={`tm-mi${current ? ' is-selected' : ''}`}
-                onClick={() => {
-                  close()
-                  if (!current) actions.moveTo(task, target.name)
-                }}
-              >
-                <span className="tm-square" style={{ '--tm-dot': target.color } as CSSProperties} />
-                <span className="tm-grow tm-ellipsis">{target.name}</span>
-                <span className="tm-mi-count">{target.count}</span>
-                {current ? <Icon name="check" size={14} strokeWidth={2.6} className="tm-check" /> : null}
-              </button>
-            )
-          })}
+          {menu.direct ? <span className="tm-caps tm-fmenu-caption">Estado</span> : (
+            <button type="button" role="menuitem" className="tm-mi tm-fmenu-back" onClick={() => actions.showMenuView('menu')}>
+              <Icon name="chevronLeft" size={12} strokeWidth={2.6} />
+              {heading}
+            </button>
+          )}
+          {options.map((option) => (
+            <button
+              key={option.key}
+              type="button"
+              role="menuitemradio"
+              aria-checked={option.current}
+              data-autofocus={option.current ? true : undefined}
+              data-state={option.stateKey}
+              className={`tm-mi${option.current ? ' is-selected' : ''}`}
+              onClick={() => {
+                actions.closeMenu(true)
+                if (!option.current) option.pick()
+              }}
+            >
+              <span className="tm-square" style={option.color ? ({ '--tm-dot': option.color } as CSSProperties) : undefined} />
+              <span className="tm-grow tm-ellipsis">{option.label}</span>
+              {option.count !== undefined ? <span className="tm-mi-count">{option.count}</span> : null}
+              {option.current ? <Icon name="check" size={14} strokeWidth={2.6} className="tm-check" /> : null}
+            </button>
+          ))}
         </>
       ) : (
         <>
-          <span className="tm-fmenu-head">
-            <span
-              className={`tm-dot tm-dot--8${column?.color ? '' : ' is-empty'}`}
-              style={column?.color ? ({ '--tm-dot': column.color } as CSSProperties) : undefined}
-            />
+          <span className="tm-fmenu-head" data-state={stateColumnOf(columns, task.state)?.key}>
+            <span className="tm-dot tm-dot--8" />
             <span className="tm-ellipsis">{task.title}</span>
           </span>
           {entries.map((entry) => (entry.kind === 'separator' ? (

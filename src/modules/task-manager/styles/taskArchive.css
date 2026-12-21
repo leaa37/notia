@@ -1,6 +1,6 @@
 /*
  * Completadas y Canceladas: the archive table of the Task Manager.
- * Colors come only from taskManagerTokens.css; group colors arrive as data.
+ * Colors come only from taskManagerTokens.css; board colors arrive as data.
  */
 .tm-archive {
   container-type: inline-size;
@@ -190,7 +190,7 @@
   box-sizing: border-box;
 }
 
-.tm-archive-col-group {
+.tm-archive-col-board {
   width: 170px;
 }
 
@@ -278,7 +278,7 @@
   text-underline-offset: 3px;
 }
 
-.tm-archive-group {
+.tm-archive-board {
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -287,22 +287,13 @@
   white-space: nowrap;
 }
 
-.tm-archive-group.is-none {
-  color: var(--tm-muted);
-}
-
-.tm-archive-group-dot {
+.tm-archive-board-dot {
   width: 8px;
   height: 8px;
   flex-shrink: 0;
   border-radius: 50%;
   box-sizing: border-box;
   background: var(--tm-muted);
-}
-
-.tm-archive-group-dot.is-none {
-  background: transparent;
-  border: 1.5px dashed var(--tm-muted);
 }
 
 .tm-archive-priority {

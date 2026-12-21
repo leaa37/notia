@@ -1,42 +1,53 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { readTaskDetail, type TaskBoardIntent, type TaskDetail, type TaskManagerBackendContext } from '../../services/taskManagerService'
-import type { Board, TaskItem, TaskPriority } from '../../types/taskManagerTypes'
+import type { TaskStateColumn } from '../../types/taskBoardTypes'
+import type { Board, TaskItem, TaskPriority, TaskState } from '../../types/taskManagerTypes'
 import { useNow } from '../card/cardHooks'
 import {
   formatElapsed,
   formatHourNumber,
   isBlocked,
+  isClosed,
   isPending,
   isRunning,
   liveDedicatedHours,
   plainTextPreview,
   priorityLabel,
   priorityTone,
+  stateColumnOf,
   stepHours,
   summarizeTime,
 } from '../card/taskDisplay'
-import type { MoveTarget } from '../card/taskViewTypes'
 import { PhoneSheet, PhoneSheetTitle } from './PhoneSheet'
-import { PriorityChoices } from './PhoneTaskSheet'
+import { BoardChoices, PriorityChoices, StateChoices } from './PhoneTaskSheet'
 import { KebabIcon, PauseIcon, PhoneIcon, PlayIcon, type PhoneIconName } from './phoneIcons'
 
 export interface PhoneTaskDetailProps {
   /** The task as the board sends it; null once it left the open tasks. */
   task: TaskItem | null
   subtasks: TaskItem[]
+  /** The task this one is a subtask of. */
+  parent: TaskItem | null
+  /** The board of the task. */
   board: Board
-  columnColor: string
-  targets: MoveTarget[]
+  boards: Board[]
+  columns: TaskStateColumn[]
+  /** Where «Volver» goes. */
+  backLabel: string
+  backColor: string
   context: TaskManagerBackendContext | null
   /** Changes with every board the backend sends: the comments are read again. */
   generation: number
   onIntent: (intent: TaskBoardIntent) => Promise<unknown>
   onBack: () => void
   onOpenNote: (task: TaskItem) => void
+  onOpenWorkflow: (task: TaskItem) => void
+  /** Another task: a subtask, or the task it belongs to. */
+  onOpenDetail: (taskPath: string) => void
   onUndo: () => void
 }
 
-type Sheet = 'prio' | 'menu' | 'move' | 'project' | 'people' | null
+type Sheet = 'prio' | 'state' | 'menu' | 'board' | 'project' | 'people' | null
 type Ending = 'finish' | 'cancel' | 'delete'
 
 const QUICK_ESTIMATES = [1, 2, 4, 8, 16]
@@ -54,14 +65,19 @@ function fold(value: string): string {
 export function PhoneTaskDetail({
   task: liveTask,
   subtasks,
+  parent,
   board,
-  columnColor,
-  targets,
+  boards,
+  columns,
+  backLabel,
+  backColor,
   context,
   generation,
   onIntent,
   onBack,
   onOpenNote,
+  onOpenWorkflow,
+  onOpenDetail,
   onUndo,
 }: PhoneTaskDetailProps) {
   // The last task seen: a finished task still shows while its banner offers «Deshacer».
@@ -78,6 +94,8 @@ export function PhoneTaskDetail({
   const commentRef = useRef<HTMLTextAreaElement>(null)
   const running = task ? isRunning(task) : false
   const now = useNow(running)
+  // Empty while no time is running, even in progress.
+  const elapsed = task ? formatElapsed(task, now) : ''
   const path = task?.filePath ?? ''
 
   useEffect(() => {
@@ -89,10 +107,11 @@ export function PhoneTaskDetail({
     return () => { active = false }
   }, [context, generation, path])
 
-  // Back from a finished task when its undo window is over and the board no longer has it.
+  // Open again: it was undone or reopened.
+  const isOpen = liveTask !== null && !isClosed(liveTask)
   useEffect(() => {
-    if (liveTask) setEnding(null)
-  }, [liveTask])
+    if (isOpen) setEnding(null)
+  }, [isOpen])
 
   const description = useMemo(
     () => (detail?.description ?? '').split(/\n\s*\n/).map(plainTextPreview).filter(Boolean),
@@ -110,12 +129,25 @@ export function PhoneTaskDetail({
     )
   }
 
+  const closeSheet = () => {
+    setSheet(null)
+    setPickerQuery('')
+  }
   const send = (intent: TaskBoardIntent) => void onIntent(intent).catch(() => undefined)
   const end = (kind: Ending) => {
     setSheet(null)
     setEnding(kind)
-    send({ kind: kind === 'finish' ? 'finish-task' : kind === 'cancel' ? 'cancel-task' : 'delete-task', taskPath: path })
+    void onIntent({ kind: kind === 'finish' ? 'finish-task' : kind === 'cancel' ? 'cancel-task' : 'delete-task', taskPath: path })
+      .catch(() => setEnding(null))
   }
+  const changeState = (state: TaskState) => {
+    closeSheet()
+    if (state === task.state) return
+    if (state === 'Finalizada') end('finish')
+    else if (state === 'Cancelada') end('cancel')
+    else send({ kind: 'change-state', taskPath: path, state })
+  }
+  const column = stateColumnOf(columns, task.state)
   const time = summarizeTime(liveDedicatedHours(task, now), task.estimatedHours)
   const tone = priorityTone(task.priority)
   const people = task.people ?? []
@@ -151,20 +183,18 @@ export function PhoneTaskDetail({
       .then(() => context && readTaskDetail(context, path).then(setDetail))
       .catch(() => setNewComment(comment))
   }
-  const closeSheet = () => {
-    setSheet(null)
-    setPickerQuery('')
-  }
   const query = fold(pickerQuery)
   const projects = board.projects.filter((project) => !query || fold(project.name).includes(query))
   const canCreateProject = sheet === 'project' && query.length > 0 && !board.projects.some((project) => fold(project.name) === query)
   const members = board.members.filter((member) => !query || fold(member.name).includes(query))
 
   const menu: Array<{ label: string; icon: PhoneIconName; hint?: string; danger?: boolean; run: () => void }> = [
-    ...(targets.length ? [{ label: 'Mover a otra columna', icon: 'arrowRight' as const, hint: task.group || 'Sin grupo', run: () => setSheet('move') }] : []),
+    { label: 'Cambiar estado', icon: 'state', hint: column?.label, run: () => setSheet('state') },
+    ...(!task.parentPath && boards.length > 1 ? [{ label: 'Mover a otro tablero', icon: 'board' as const, hint: task.board, run: () => setSheet('board') }] : []),
+    { label: 'Workflow', icon: 'workflow', hint: task.workflow?.step, run: () => { closeSheet(); onOpenWorkflow(task) } },
     { label: 'Abrir nota', icon: 'note', run: () => { closeSheet(); onOpenNote(task) } },
-    { label: 'Duplicar', icon: 'copy', run: () => { closeSheet(); send({ kind: 'duplicate-task', taskPath: path }) } },
-    { label: 'Desestimar', icon: 'cancel', hint: 'a Canceladas', run: () => end('cancel') },
+    ...(task.parentPath ? [] : [{ label: 'Duplicar', icon: 'copy' as const, run: () => { closeSheet(); send({ kind: 'duplicate-task', taskPath: path }) } }]),
+    ...(isClosed(task) ? [] : [{ label: 'Desestimar', icon: 'cancel' as const, hint: 'a Canceladas', run: () => end('cancel') }]),
     { label: 'Eliminar', icon: 'trash', danger: true, run: () => end('delete') },
   ]
 
@@ -173,8 +203,8 @@ export function PhoneTaskDetail({
       <header className="tmp-detail-head">
         <button type="button" className="tmp-back" onClick={onBack}>
           <PhoneIcon name="chevronLeft" size={20} strokeWidth={2.2} />
-          <span className="tmp-dot" style={{ background: columnColor }} />
-          {task.group || 'Sin grupo'}
+          <span className="tmp-dot" style={{ background: backColor }} />
+          {backLabel}
         </button>
         <span className="tmp-grow" />
         <button
@@ -195,15 +225,22 @@ export function PhoneTaskDetail({
 
       <main className="tmp-main tmp-main--detail">
         <div className="tmp-detail-intro tmp-sec">
+          {parent ? (
+            <button type="button" className="tmp-detail-parent" onClick={() => onOpenDetail(parent.filePath)}>Subtarea de <strong>{parent.title}</strong></button>
+          ) : null}
           <div className="tmp-detail-chips">
             <button type="button" className={`tmp-prio tmp-prio--${tone} tmp-prio--lg`} aria-label={`Prioridad ${priorityLabel(task.priority)}. Cambiar`} onClick={() => setSheet('prio')}>
               <span className="tmp-prio-dot" />
               {priorityLabel(task.priority)}
               <PhoneIcon name="chevronDown" size={11} strokeWidth={3} />
             </button>
-            {running ? <span className="tmp-chip tmp-chip--run tmp-chip--lg tmp-pop"><span className="tmp-pulse-dot" />En progreso · {formatElapsed(task, now)}</span> : null}
-            {isPending(task) ? <span className="tmp-chip tmp-chip--idle tmp-chip--lg tmp-pop"><span className="tmp-dot tmp-dot--muted" />Pendiente</span> : null}
-            {isBlocked(task) ? <span className="tmp-chip tmp-chip--blocked tmp-chip--lg tmp-pop"><PhoneIcon name="lock" size={12} strokeWidth={2.6} />Bloqueada</span> : null}
+            <button type="button" className="tmp-state-chip tmp-state-chip--lg" data-state={column?.key} aria-label={`Estado ${column?.label ?? task.state}. Cambiar`} onClick={() => setSheet('state')}>
+              {running ? <span className="tmp-pulse-dot" /> : null}
+              {isBlocked(task) ? <PhoneIcon name="lock" size={12} strokeWidth={2.6} /> : null}
+              {column?.label}
+              {elapsed ? <span className="tmp-tabular">· {elapsed}</span> : null}
+              <PhoneIcon name="chevronDown" size={11} strokeWidth={3} />
+            </button>
           </div>
           {editing === null ? (
             <div className="tmp-detail-title-row">
@@ -241,6 +278,11 @@ export function PhoneTaskDetail({
             <PhoneIcon name="folder" size={16} className="tmp-project-icon" />
             <span>{task.project || 'Agregar proyecto'}</span>
             <PhoneIcon name="chevronDown" size={13} strokeWidth={2.4} className="tmp-muted" />
+          </button>
+          <button type="button" className={`tmp-detail-project${task.workflow ? '' : ' is-empty'}`} onClick={() => onOpenWorkflow(task)}>
+            <PhoneIcon name="workflow" size={16} className="tmp-project-icon" />
+            <span>{task.workflow ? task.workflow.step || task.workflow.name : 'Agregar workflow'}</span>
+            <PhoneIcon name="chevronRight" size={13} strokeWidth={2.4} className="tmp-muted" />
           </button>
           {description.map((paragraph, index) => <p key={index} className="tmp-detail-desc">{paragraph}</p>)}
         </div>
@@ -297,7 +339,7 @@ export function PhoneTaskDetail({
           </div>
         </section>
 
-        <section className="tmp-panel tmp-panel--subs tmp-sec" aria-labelledby="tmp-subs-title" style={{ animationDelay: '200ms' }}>
+        {task.parentPath ? null : <section className="tmp-panel tmp-panel--subs tmp-sec" aria-labelledby="tmp-subs-title" style={{ animationDelay: '200ms' }}>
           <div className="tmp-subs-head">
             <h2 id="tmp-subs-title" className="tmp-panel-title">Subtareas</h2>
             <span className="tmp-subs-bar"><span style={{ width: `${subtasks.length ? (doneSubtasks / subtasks.length) * 100 : 0}%` }} /></span>
@@ -317,7 +359,7 @@ export function PhoneTaskDetail({
                 >
                   {done ? <PhoneIcon name="check" size={14} strokeWidth={3.6} /> : null}
                 </button>
-                <span className={`tmp-sub-title${done ? ' is-done' : ''}`}>{subtask.title}</span>
+                <button type="button" className={`tmp-sub-title${done ? ' is-done' : ''}`} onClick={() => onOpenDetail(subtask.filePath)}>{subtask.title}</button>
                 <button type="button" className="tmp-icon-btn tmp-sub-remove" aria-label={`Eliminar subtarea ${subtask.title}`} onClick={() => send({ kind: 'delete-task', taskPath: subtask.filePath })}>
                   <PhoneIcon name="close" size={13} strokeWidth={2.6} />
                 </button>
@@ -335,7 +377,7 @@ export function PhoneTaskDetail({
             />
             {newSubtask.trim() ? <button type="button" className="tmp-btn tmp-btn--primary tmp-btn--xs tmp-pop" onClick={addSubtask}>Agregar</button> : null}
           </label>
-        </section>
+        </section>}
 
         <section className="tmp-panel tmp-sec" aria-labelledby="tmp-comments-title" style={{ animationDelay: '260ms' }}>
           <h2 id="tmp-comments-title" className="tmp-panel-title">Comentarios <span className="tmp-muted tmp-small">{detail?.comments.length ?? 0}</span></h2>
@@ -384,6 +426,9 @@ export function PhoneTaskDetail({
         {!ending && isBlocked(task) ? (
           <button type="button" className="tmp-btn tmp-btn--outline tmp-btn--bar" onClick={() => send({ kind: 'unblock-task', taskPath: path })}><PhoneIcon name="unlock" size={16} strokeWidth={2.2} />Desbloquear</button>
         ) : null}
+        {!ending && isClosed(task) ? (
+          <button type="button" className="tmp-btn tmp-btn--outline tmp-btn--bar" onClick={() => changeState('Pendiente')}><PhoneIcon name="restore" size={16} strokeWidth={2.2} />Reabrir</button>
+        ) : null}
       </div>
 
       {sheet === 'prio' ? (
@@ -406,29 +451,23 @@ export function PhoneTaskDetail({
           </div>
         </PhoneSheet>
       ) : null}
-      {sheet === 'move' ? (
-        <PhoneSheet label="Mover a" onClose={closeSheet}>
-          <PhoneSheetTitle title="Mover a" onBack={() => setSheet('menu')} />
-          <div className="tmp-group" role="radiogroup" aria-label="Columnas">
-            {targets.map((target) => {
-              const current = target.name === task.group
-              return (
-                <button
-                  key={target.key}
-                  type="button"
-                  role="radio"
-                  aria-checked={current}
-                  className={`tmp-row${current ? ' is-current' : ''}`}
-                  onClick={() => { closeSheet(); if (!current) send({ kind: 'move-task', taskPath: path, group: target.name }) }}
-                >
-                  <span className="tmp-square" style={{ background: target.color }} />
-                  <span className="tmp-row-label">{target.name}</span>
-                  <span className="tmp-row-value">{target.count}</span>
-                  {current ? <PhoneIcon name="check" size={17} strokeWidth={2.6} className="tmp-tick" /> : null}
-                </button>
-              )
-            })}
-          </div>
+      {sheet === 'state' ? (
+        <PhoneSheet label="Estado" onClose={closeSheet}>
+          <PhoneSheetTitle title="Estado" />
+          <StateChoices columns={columns} current={task.state} onPick={changeState} />
+        </PhoneSheet>
+      ) : null}
+      {sheet === 'board' ? (
+        <PhoneSheet label="Mover a otro tablero" onClose={closeSheet}>
+          <PhoneSheetTitle title="Mover a otro tablero" onBack={() => setSheet('menu')} />
+          <BoardChoices
+            boards={boards}
+            current={task.board}
+            onPick={(name) => {
+              closeSheet()
+              if (name !== task.board) send({ kind: 'move-task-to-board', taskPath: path, board: name })
+            }}
+          />
         </PhoneSheet>
       ) : null}
       {sheet === 'project' || sheet === 'people' ? (

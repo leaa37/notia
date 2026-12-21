@@ -2,10 +2,14 @@ import type { ReactNode } from 'react'
 import type { TaskBoardViewMode } from '../../services/taskManagerStorage'
 import { PhoneIcon, type PhoneIconName } from './phoneIcons'
 
+/** What the phone shows of the tasks: every board, or one of them. */
+export type PhoneView = 'table' | TaskBoardViewMode
+
 interface PhoneHeaderProps {
+  /** Name of the board, or «Todos los tableros» in the Tabla. */
   boardName: string
   boardColor: string
-  /** Active tasks of the board, next to its name; none hides it. */
+  /** Active tasks, next to the name; none hides it. */
   boardCount: number | null
   onOpenBoards: () => void
   /** «Buscar»: none hides the button (Management). */
@@ -18,15 +22,15 @@ interface PhoneHeaderProps {
   }
   /** «Editar tablero»: none when the board cannot be edited here. */
   onEditBoard?: () => void
-  viewMode: TaskBoardViewMode
-  onViewModeChange: (mode: TaskBoardViewMode) => void
-  /** Column chips or quick filters under the views. */
+  view: PhoneView
+  onViewChange: (view: PhoneView) => void
+  /** State chips or quick filters under the views. */
   children?: ReactNode
 }
 
-const VIEWS: Array<{ mode: TaskBoardViewMode; label: string; icon: PhoneIconName }> = [
+const VIEWS: Array<{ mode: PhoneView; label: string; icon: PhoneIconName }> = [
+  { mode: 'table', label: 'Tabla', icon: 'list' },
   { mode: 'board', label: 'Tablero', icon: 'board' },
-  { mode: 'list', label: 'Lista', icon: 'list' },
   { mode: 'management', label: 'Management', icon: 'management' },
 ]
 
@@ -38,14 +42,14 @@ export function PhoneHeader({
   onOpenBoards,
   search,
   onEditBoard,
-  viewMode,
-  onViewModeChange,
+  view: currentView,
+  onViewChange,
   children,
 }: PhoneHeaderProps) {
   return (
     <header className="tmp-header">
       <div className="tmp-header-row">
-        <button type="button" className="tmp-board-pick" aria-label={`Tablero ${boardName}. Cambiar`} onClick={onOpenBoards}>
+        <button type="button" className="tmp-board-pick" aria-label={`${boardName}. Cambiar de tablero`} onClick={onOpenBoards}>
           <span className="tmp-board-dot" style={{ background: boardColor }} />
           <span className="tmp-board-name">{boardName}</span>
           {boardCount !== null ? <span className="tmp-board-count">{boardCount}</span> : null}
@@ -85,14 +89,14 @@ export function PhoneHeader({
       ) : null}
       <div className="tmp-segment" role="group" aria-label="Vista">
         {VIEWS.map((view) => {
-          const current = view.mode === viewMode
+          const current = view.mode === currentView
           return (
             <button
               key={view.mode}
               type="button"
               className={`tmp-segment-btn${current ? ' is-on' : ''}`}
               aria-pressed={current}
-              onClick={() => onViewModeChange(view.mode)}
+              onClick={() => onViewChange(view.mode)}
             >
               <PhoneIcon name={view.icon} size={14} strokeWidth={view.mode === 'management' ? 2.2 : 2} />
               {view.label}

@@ -14,7 +14,7 @@ interface HomeTasksCardProps {
   phone?: boolean
 }
 
-/** The usual columns of the Task Manager, the most urgent tickets and the Pomodoro. */
+/** The states of the Task Manager, the most urgent tickets and the Pomodoro. */
 export function HomeTasksCard({ card, library, onOpenBoard, onOpenTask, phone = false }: HomeTasksCardProps) {
   const tasks = card.data
   return (
@@ -31,12 +31,12 @@ export function HomeTasksCard({ card, library, onOpenBoard, onOpenTask, phone = 
         <>
           <div className="home-stats">
             <button type="button" className="home-stat" onClick={onOpenBoard}>
-              <b className="home-stat__value--accent">{tasks.sprint}</b>
-              <span>Sprint actual</span>
+              <b className="home-stat__value--accent">{tasks.inProgress}</b>
+              <span>En progreso</span>
             </button>
             <button type="button" className="home-stat" onClick={onOpenBoard}>
-              <b>{tasks.review}</b>
-              <span>En revisión</span>
+              <b>{tasks.pending}</b>
+              <span>{tasks.pending === 1 ? 'Pendiente' : 'Pendientes'}</span>
             </button>
             <button type="button" className="home-stat" onClick={onOpenBoard}>
               <b className={tasks.blocked > 0 ? 'home-stat__value--urgent' : undefined}>{tasks.blocked}</b>

@@ -15,6 +15,7 @@ import type {
   ManagementView,
   PersonChip,
 } from '../../types/managementTypes'
+import { STATE_KEYS } from '../card/taskDisplay'
 import '../../styles/taskManagement.css'
 
 export interface TaskManagementViewProps {
@@ -568,9 +569,9 @@ function CpmTableRow({ row, highlight, canEdit, open, onOpenTask, onEdit }: {
               {row.title}
             </button>
           ) : <span className="tm-mgmt__task-title">{row.title}</span>}
-          <span className="tm-mgmt__task-group">
-            <span className="tm-mgmt__dot" style={{ background: row.groupColor }} />
-            {row.group}
+          <span className="tm-mgmt__task-state">
+            <span className="tm-mgmt__dot" data-state={STATE_KEYS[row.state]} />
+            {row.stateLabel}
             {row.unestimatedNote ? <span className="tm-mgmt__warn">· {row.unestimatedNote}</span> : null}
           </span>
         </span>

@@ -3626,7 +3626,7 @@ Gestor de credenciales cifradas. El cifrado ocurre 100% en el frontend (Web Cryp
 ### 2.7 Task Manager
 
 #### Descripción
-Sistema completo de gestión de tareas con tableros, dos vistas (Kanban y tabla), y temporizador Pomodoro. La persistencia no usa un archivo JSON centralizado para las tareas: cada una vive como un archivo Markdown individual con frontmatter YAML dentro de una estructura de carpetas bajo `task-mannager/` (o `task-manager/` como fallback). Los metadatos compartidos de tableros y grupos se guardan en `.notia-task-manager.json` con `version: 1`; `localStorage` vía `taskManagerStorage.ts` conserva la caché y las preferencias de presentación.
+Gestión de tareas por tableros: una Tabla con todos los tableros, el Tablero por estados y Management de cada uno, workflows por tarea, Completadas, Canceladas y Pomodoro. Cada tarea es un archivo Markdown con frontmatter YAML bajo `task-manager/` (o `task-mannager/`). Los metadatos de los tableros (nombre, color, orden, calendario, personas y proyectos) y las plantillas de workflow se guardan en `.notia-task-manager.json`; `localStorage` solo conserva preferencias de presentación. El detalle vigente está en «Task Manager: la Tabla, los estados y los workflows del plugin de Obsidian», al final del documento.
 
 Cada `Board` contiene `contexto`. El diálogo de creación/edición lo exige y `reconcileBoardMarkdownContext()` recorre todos los `.md` bajo la carpeta del tablero, preserva cuerpo y propiedades existentes, y actualiza únicamente `contexto`. La vista Markdown bloquea la edición manual de esa propiedad dentro de un tablero. Las tareas nuevas escriben el contexto del tablero y las bibliotecas existentes reciben `#Personal` como fallback durante la normalización. La edición aplica el nuevo `Board` después de finalizar la sincronización y rehidratación del snapshot, evitando que una recarga inmediata restaure el contexto anterior; la metadata persistida y el estado visible quedan alineados.
 
@@ -3660,39 +3660,25 @@ La autenticación y autorización vigentes de ese flujo son las descritas en el 
 - Sesiones Pomodoro: inicio/pausa/reset con timestamp.
 
 #### Salidas
-- Archivos `.md` individuales con YAML frontmatter (`tarea`, `estado`, `tablero`, `contexto`, `equipo`, `prioridad`, `parent`, `childs`, `tags`, `fechaFin`, `horasEstimadas`, etc.) persistidos en el filesystem.
+- Archivos `.md` individuales con YAML frontmatter (`id`, `tarea`, `estado`, `tablero`, `contexto`, `prioridad`, `parent`, `childs`, `tags`, `order`, horas, `workflow`, `workflow_current`, `workflow_history`, etc.) persistidos en el filesystem.
 - Comentarios al final del cuerpo del ticket con el encabezado `## Comentario - DD/MM/YYYY HH:MM - Autor` y el texto debajo; `detalle` se escribe vacío porque el detalle vive en el cuerpo (ver la sección de esta iteración sobre el store de Task Manager).
-- Archivo `task-mannager/PomodoroLog.md` con registro histórico de sesiones Pomodoro.
-- Archivos de índice (`TaskIndex.md`, `FinishedTaskIndex.md`, `CancelledTaskIndex.md`) que listan las tareas de cada tablero.
-- Estado UI en componentes locales (`useState`), metadata compartida en `.notia-task-manager.json` y caché/preferencias locales en `taskManagerStorage.ts`.
+- Archivo `pomodoro.md`, dentro de la carpeta de Task Manager, con las fases del Pomodoro.
+- Índice de cada tablero (`*TaskIndex.md`) con sus tareas.
+- Metadata compartida en `.notia-task-manager.json`; en `taskManagerStorage.ts`, solo la vista elegida y los grupos y columnas plegados de este dispositivo.
 - URL LAN temporal y editable para los tableros seleccionados en `taskManagerPublicationSettingsStorage.ts`; deja de responder al cambiar la selección o cerrar Notia. Requiere que el Firewall de Windows permita Notia en redes privadas.
 
 #### Pasos del proceso
 
-1. **Carga inicial**: al abrir Task Manager, `vaultRuntime.ts` resuelve el directorio raíz (`task-mannager/` o `task-manager/`) y escanea vía `filesystemEngine.readMarkdownDocuments()` para obtener todos los archivos `.md` del workspace.
-2. **Parseo**: cada archivo `.md` se lee con `read_library_file`. El `frontmatterEngine.ts` extrae metadatos YAML. Las relaciones padre-hijo se resuelven por los campos `parent` / `childs` (strings o arrays de wikilinks). El `taskEngine.ts` convierte los documentos en `TaskItem[]`.
-3. **Vistas**: `TaskBoardView.tsx` renderiza la vista Kanban; `TaskTableView.tsx` renderiza la vista de tabla. Ambas consumen el mismo snapshot de tareas. El contenedor `.tareas-board` es una grilla CSS `repeat(auto-fill, minmax(min(272px, 100%), 1fr))`: cada grupo mide al menos 272 px (o el ancho completo en pantallas más angostas) y los que no entran pasan a la fila siguiente, sin scroll horizontal. Los grupos llegan ordenados por su campo `order`: `library_snapshot` los ordena al proyectar el estado (internamente se indexan por id), así que `reorder-groups` se refleja en la vista. Todo el `.tareas-group` es zona de soltado para grupos y el grupo arrastrado ocupa la posición del destino. El arrastre táctil (`pointerType === 'touch'`, pulsación larga de `TOUCH_DRAG_DELAY_MS`) toma una tarea o un encabezado de grupo (`data-drag-group`); mientras está activo, un listener `touchmove` no pasivo sobre `.tareas-board` bloquea el scroll para que el navegador no cancele el puntero, y antes de la pulsación larga los toques desplazan la página normalmente. Mover tickets: cada columna (`.tareas-group`) tiene un único manejador de dragover/drop para tareas, compartido por mouse y toque (`resolveTaskDropTarget`). La posición es el índice entre las demás tareas visibles del grupo, sin contar la arrastrada, y se calcula comparando el puntero con el centro vertical de cada tarjeta; el hueco se inserta en ese índice, por lo que la disposición no oscila. Soltar usa la posición mostrada (`taskDropTargetRef`), no la recalcula; soltar donde la tarea ya está no envía nada. La lista enviada en `place-task` sale de las tareas visibles, sin las finalizadas o canceladas ocultas. Las subtareas corrigen el índice cuando bajan dentro del mismo padre. Mientras `place-task` está en curso, `applyPendingPlacement` muestra la tarea en su destino; es solo presentación y el snapshot recargado del backend la reemplaza, también si la operación falla. Cubierto por `TaskBoardView.test.tsx`. El arrastre táctil resuelve el destino con `elementFromPoint`, por lo que no depende de la disposición.
-
-   **Uso con los dedos (2026-09-28, corregido en Android).** Antes, en el WebView de Android no se podían mover tickets con el dedo. Había tres causas: la pulsación larga sobre un elemento `draggable` arrancaba el arrastre nativo del sistema y cancelaba el puntero; el tablero capturaba el dedo apenas se apoyaba, así que un toque corto perdía su clic (plegar grupos, «+ Subtarea», «+ Nueva tarea»); y la pulsación larga podía seleccionar texto. Ahora:
-   - **Arrastre nativo solo con mouse:** `coarseInput` sigue el tipo del último puntero (`pointerdown`, sembrado con `(pointer: coarse)`). Con dedo o lápiz, tarjetas, encabezados de grupo y subtareas se renderizan con `draggable="false"`.
-   - **Pulsación larga:** vale para `touch` y `pen`. El tablero captura el puntero recién cuando la pulsación larga se vuelve arrastre (`setPointerCapture` en el temporizador), así los toques cortos llegan a lo que tocaron. Un enlace (el título) puede iniciar el arrastre; los botones y campos, no.
-   - **Subtareas:** se reordenan con pulsación larga dentro de su tarea (`data-subtask-path`, `data-parent-task`, `resolveTouchSubtaskTarget`), con las mismas reglas que con el mouse.
-   - **Desplazamiento automático:** cerca del borde superior o inferior (72 px) del contenedor que desplaza el tablero (`scrollParent`), el tablero se desplaza hasta 18 px por cuadro con `requestAnimationFrame` y el destino se recalcula.
-   - **Etiqueta del dedo:** `.tareas-touch-ghost`, con el nombre de lo arrastrado, sigue al dedo mediante `transform` sin volver a renderizar el tablero.
-   - **Alternativa visible al arrastre:** la etiqueta **Mover** de cada tarjeta abre un menú con Subir, Bajar y «A otro grupo» (los grupos configurados menos el propio). Usa `place-task` igual que soltar (`handleMoveTask`: al final del grupo destino, o un lugar arriba o abajo).
-   - **Horas dedicadas:** con el dedo se editan con un toque (con mouse sigue siendo doble clic).
-   - **Menús que ya no se recortan:** los de la tarjeta (estado, prioridad, Mover) ya no quedan cortados por `content-visibility`, `contain: paint` ni `overflow: hidden`. Esas propiedades se liberan con `:has(.tareas-card-meta-menu)` mientras hay un menú abierto.
-   - **CSS táctil:** con puntero grueso, tarjetas, subtareas y encabezados no seleccionan texto, las opciones de los menús miden 44 px y «Mover» 36 px.
-   - **Validación:** `TaskBoardView.test.tsx` suma que el arrastre nativo queda solo para el mouse, que un toque corto pliega el grupo sin capturar el puntero, el menú Mover (subir, bajar y cambiar de grupo) y la subtarea arrastrada con el dedo. Además se manejó el tablero en Chromium con toques emulados por DevTools: la pulsación larga y el arrastre movieron una tarea a otro grupo, el toque plegó un grupo, «Mover → Bloqueado» movió la tarea y el tablero se desplazó solo (584 px) con el dedo en el borde. Falta probarlo en la tablet.
-4. **Edición**: el usuario modifica tareas (estado, prioridad, subtareas, comentarios, fecha de fin). Cada cambio re-serializa el frontmatter YAML + Markdown del `.md` afectado y se escribe vía `vaultRuntime.writeFileContent()`.
-5. **Archivado**: al completar o cancelar una tarea, `taskManagerService.moveTaskByState()` la mueve a la carpeta `finished/` o `cancelled/` respectivamente, actualizando su frontmatter.
-6. **Sincronización de índices**: `syncTaskIndexesAndMetadata()` reconstruye los archivos `TaskIndex.md` de cada tablero, sincroniza tags y recalcula fechas de fin según horas de actividad del tablero.
-7. **Pomodoro**: el panel Pomodoro gestiona un timer local (25 min trabajo / 5 min descanso). Al completar una sesión, `pomodoroLogEngine.ts` registra la entrada en `task-mannager/PomodoroLog.md` con timestamp y duración.
+1. **Lectura**: `useTaskManager` pide `task_manager_board_view`. Rust (`task_manager_store.rs`) lee los Markdown de la carpeta, por filesystem o SAF, y arma la vista (`task_manager_ui.rs`): tableros, columnas de estado, tareas, archivo, workflows y paleta.
+2. **Vistas**: la Tabla, el Tablero, Management, Completadas, Canceladas y Pomodoro dibujan esa misma vista. `TaskManagerApp` elige la versión de escritorio o la del teléfono por el ancho de su contenedor.
+3. **Cambios**: cada acción manda una `TaskBoardIntent` a `task_manager_board_execute`. `task_board_actions.rs` la convierte en mutaciones validadas y el store escribe solo los archivos afectados, reconstruye el índice y avisa con `task-manager-changed`.
+4. **Archivado**: una tarea completada o cancelada pasa a la carpeta de finalizadas o canceladas de su tablero.
+5. **Pomodoro**: el temporizador corre en Rust (`task_manager_pomodoro`).
 
 #### Dependencias
-- **Frontend**: módulo `src/modules/task-manager/` (componentes, engines, hooks, services, types).
-- **Services**: `vaultRuntime.ts`, `taskManagerService.ts`, `taskManagerStorage.ts`, `taskManagerVaultCache.ts`, `filesystemEngine.ts`.
-- **Engines**: `frontmatterEngine.ts`, `taskEngine.ts`, `taskIndexEngine.ts`, `pomodoroLogEngine.ts`, `scheduleEngine.ts`, `completionEngine.ts`.
+- **Frontend**: módulo `src/modules/task-manager/` (`components`, `hooks`, `services`, `types`, `utils`, `styles`).
+- **Dominio** (`backend-core`): `task_manager_tools`, `task_manager_ui`, `task_board_actions`, `task_workflow`, `task_manager_import`, `task_board_plan`, `task_planner`, `task_management_view`, `task_detail_view` y `task_board_tool_input`.
+- **Adaptadores** (`app`): `task_manager_store`, `task_manager_fs` (disco o SAF), `task_manager_commands`, `task_manager_import` y `task_manager_publication*`.
 
 ---
 
@@ -5200,51 +5186,67 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    Start([Usuario abre Task Manager]) --> ResolveRoot["vaultRuntime.ts<br/>resolveTaskWorkspaceRuntimeRoot()"]
-    ResolveRoot --> ReadMD["readMarkdownDocuments()<br/>lee todos .md de task-mannager/"]
-    ReadMD --> Parse["taskEngine.ts + frontmatterEngine.ts<br/>parse YAML frontmatter → TaskItem[]"]
-    Parse --> Render["TaskBoardView.tsx / TaskTableView.tsx<br/>Kanban o Tabla"]
-    Render --> UserAction{"¿Acción del usuario?"}
-    UserAction -->|Crear/Editar tarea| UpdateTask["taskManagerService.ts<br/>createTask / updateTaskFrontmatter"]
-    UserAction -->|Cambiar estado| MoveState["moveTaskByState()<br/>mover a finished/ o cancelled/"]
-    UserAction -->|Pomodoro| Timer["Iniciar timer 25min"]
-    UpdateTask --> WriteTask["writeFileContent()<br/>serializa frontmatter + body"]
-    MoveState --> SyncIndex["syncTaskIndexesAndMetadata()<br/>reconstruye TaskIndex.md"]
-    Timer -->|Completado| AddSession["pomodoroLogEngine.ts<br/>appendPomodoroLogEntry()"]
-    AddSession --> WriteLog["writeFileContent()<br/>PomodoroLog.md"]
-    WriteTask --> Render
-    SyncIndex --> Render
-    WriteLog --> End([Fin])
+    Start([Usuario abre Task Manager]) --> View["useTaskManager.ts<br/>task_manager_board_view"]
+    View --> Store["task_manager_store.rs<br/>lee los .md y .notia-task-manager.json"]
+    Store --> Project["task_manager_ui.rs<br/>project_board_view_for()"]
+    Project --> Render["Tabla / Tablero / Management / Archivo / Pomodoro"]
+    Render --> Action{"¿Acción del usuario?"}
+    Action -->|Tarea, tablero o workflow| Intent["task_manager_board_execute<br/>TaskBoardIntent"]
+    Action -->|Ver un workflow| Graph["task_manager_workflow_view<br/>diagrama y acciones"]
+    Action -->|Importar| Import["task_manager_import_preview<br/>task_manager_import_apply"]
+    Intent --> Resolve["task_board_actions.rs<br/>mutaciones + deshacer"]
+    Import --> Resolve
+    Resolve --> Write["task_manager_store.rs<br/>escribe los .md afectados e índices"]
+    Write --> Changed["evento task-manager-changed"]
+    Changed --> View
+    Graph --> Render
 ```
 
 **Diagrama de arquitectura de componentes:**
 
 ```mermaid
 graph LR
-    subgraph TaskView["Vista: Task Manager"]
-        TaskBoardUI["TaskBoardView.tsx<br/>(Kanban)"]
-        TaskTableUI["TaskTableView.tsx<br/>(Tabla)"]
-        TaskCard["TaskCard.tsx"]
-        PomodoroPanel["PomodoroPanel.tsx"]
+    subgraph React["React: src/modules/task-manager/components"]
+        App["TaskManagerApp.tsx"]
+        Table["table/TaskTableView.tsx"]
+        Kanban["board/TaskKanbanView.tsx"]
+        Management["management/TaskManagementView.tsx"]
+        Phone["phone/TaskManagerPhone.tsx"]
+        Workflow["workflow/*"]
+        ImportDialog["dialogs/TaskImportDialog.tsx"]
     end
 
-    subgraph TaskModule["Módulo Task Manager"]
-        TaskComponents["components/"]
-        TaskEngines["engines/<br/>{frontmatterEngine | taskEngine | taskIndexEngine | pomodoroLogEngine | scheduleEngine | completionEngine}"]
-        TaskHooks["hooks/<br/>useTaskManager.ts"]
-        TaskServices["services/<br/>{vaultRuntime | taskManagerService | taskManagerStorage}"]
-        TaskTypes["types/<br/>taskManagerTypes.ts"]
+    subgraph Core["Rust: backend-core"]
+        UI["task_manager_ui"]
+        Actions["task_board_actions"]
+        Engine["task_workflow"]
+        Importer["task_manager_import"]
+        Planner["task_planner / task_management_view"]
     end
 
-    TaskBoardUI --> TaskCard
-    TaskTableUI --> TaskCard
-    TaskBoardUI --> PomodoroPanel
-    TaskTableUI --> PomodoroPanel
-    TaskBoardUI --> TaskComponents
-    TaskTableUI --> TaskComponents
-    TaskComponents --> TaskEngines
-    TaskEngines --> TaskServices
-    TaskServices -->|invoke| FSEngine["filesystemEngine.ts"]
+    subgraph Adapters["Rust: app"]
+        Commands["task_manager_commands"]
+        ImportCmd["task_manager_import"]
+        StoreRs["task_manager_store"]
+        FS["task_manager_fs (disco o SAF)"]
+    end
+
+    App --> Table
+    App --> Kanban
+    App --> Management
+    App --> Phone
+    App --> Workflow
+    App --> ImportDialog
+    App -->|taskManagerService.ts| Commands
+    ImportDialog --> ImportCmd
+    Commands --> UI
+    Commands --> Actions
+    Commands --> Engine
+    Commands --> Planner
+    ImportCmd --> Importer
+    Commands --> StoreRs
+    ImportCmd --> StoreRs
+    StoreRs --> FS
 ```
 
 **Diagrama de secuencia específico:**
@@ -5252,66 +5254,24 @@ graph LR
 ```mermaid
 sequenceDiagram
     actor User
-    participant TaskUI as TaskBoardView.tsx
-    participant Vault as vaultRuntime.ts
-    participant TaskSvc as taskManagerService.ts
-    participant Frontmatter as frontmatterEngine.ts
-    participant FSEngine as filesystemEngine.ts
-    participant Tauri as Tauri API
-    participant RustCmd as filesystem::commands
-    participant RustFS as desktop.rs / android_saf.rs
+    participant UI as TaskTableView.tsx
+    participant Hook as useTaskManager.ts
+    participant Cmd as task_manager_commands.rs
+    participant Core as task_board_actions.rs
+    participant Store as task_manager_store.rs
 
-    User->>TaskUI: Abrir Task Manager
-    TaskUI->>Vault: readMarkdownFiles(runtimeRoot.rootPath)
-    Vault->>FSEngine: readMarkdownDocuments(path)
-    FSEngine->>Tauri: invoke('read_markdown_files')
-    Tauri->>RustCmd: Deserializar
-    RustCmd->>RustFS: Escaneo recursivo .md
-    RustFS-->>RustCmd: Vec<MarkdownFileDocument>
-    RustCmd-->>Tauri: JSON serializado
-    Tauri-->>FSEngine: Promise
-    FSEngine-->>Vault: documents[]
-    Vault-->>TaskSvc: getTasks(documents)
-    TaskSvc-->>Frontmatter: parseMarkdownFrontmatter()
-    Frontmatter-->>TaskUI: TaskItem[]
-
-    User->>TaskUI: Crear nueva tarea
-    TaskUI->>TaskSvc: createTask(vaultPath, formData, tasks)
-    TaskSvc->>TaskSvc: buildTaskContent() con YAML frontmatter
-    TaskSvc->>Vault: createMarkdownFile(parentDir, fileName)
-    Vault->>FSEngine: createLibraryEntry(path, name, 'note')
-    FSEngine->>Tauri: invoke('create_library_entry')
-    Tauri->>RustCmd: Deserializar
-    RustCmd->>RustFS: fs::write
-    RustFS-->>RustCmd: ok
-    RustCmd-->>Tauri: {ok}
-    Tauri-->>FSEngine: Promise
-    FSEngine-->>Vault: Confirmación
-    TaskSvc->>Vault: writeFileContent(path, content)
-    Vault->>FSEngine: writeTextFile(path, content)
-    FSEngine->>Tauri: invoke('write_library_file')
-    Tauri->>RustCmd: Deserializar
-    RustCmd->>RustFS: fs::write
-    RustFS-->>RustCmd: ok
-    RustCmd-->>Tauri: {ok}
-    Tauri-->>FSEngine: Promise
-    FSEngine-->>Vault: Confirmación
-    Vault-->>TaskUI: Re-render Kanban/Tabla
-
-    User->>TaskUI: Cambiar estado a "Finalizada"
-    TaskUI->>TaskSvc: moveTaskByState(vaultPath, task, 'Finalizada')
-    TaskSvc->>Vault: moveEntry(source, target/finished/)
-    Vault->>FSEngine: library_entry_operation(move)
-    FSEngine->>Tauri: invoke('library_entry_operation')
-    Tauri->>RustCmd: Deserializar
-    RustCmd->>RustFS: fs::rename
-    RustFS-->>RustCmd: ok
-    RustCmd-->>Tauri: {ok}
-    Tauri-->>FSEngine: Promise
-    FSEngine-->>Vault: Confirmación
-    TaskSvc->>TaskSvc: syncTaskIndexesAndMetadata()
-    TaskSvc->>Vault: writeFileContent(TaskIndex.md, updatedIndex)
-    Vault-->>TaskUI: Re-render
+    User->>UI: Finalizar una tarea
+    UI->>Hook: send({ kind: 'finish-task', taskPath })
+    Hook->>Cmd: task_manager_board_execute
+    Cmd->>Store: snapshot de la biblioteca
+    Cmd->>Core: resolve_board_intent_outcome()
+    Core-->>Cmd: mutaciones y plan de deshacer
+    Cmd->>Store: valida, escribe el .md y lo mueve a finalizadas
+    Store-->>Cmd: ok
+    Cmd-->>Hook: { changed, undo: { token, kind, title } }
+    Cmd-->>Hook: evento task-manager-changed
+    Hook->>Cmd: task_manager_board_view
+    Cmd-->>UI: vista nueva y aviso «Deshacer»
 ```
 
 ---
@@ -8426,7 +8386,7 @@ Inicio sigue el lienzo «Notia — Inicio» (claude.ai/artifact/Cj5v78Dckwt2jtR1
 | Tarjeta | Fuente | Qué deriva Rust |
 |---|---|---|
 | `agenda`, `notes` | `agenda::home_data(app, context, 7)` | Arma los 7 días desde hoy, con punto en los días con eventos. Toma los eventos que no terminaron («Lun 28», o «Vie 2 oct» si caen en otro mes), su rango y la etiqueta de prioridad. Suma el anotador: los pendientes y los marcados hoy. |
-| `tasks` | `task_manager_commands::owner_board_view` y `owner_pomodoro_task` | **Abiertas**: Pendiente, En progreso o Bloqueada. **Columnas**: cuenta Sprint actual y En revisión por el nombre del grupo, sin mayúsculas ni acentos. **Bloqueadas**: por estado o por estar en un grupo «Bloquead…». **Urgentes**: las 5 primeras por prioridad, fecha de fin y título, con chip y `meta` (grupo o tablero, y estado). **`focus`**: el ticket que tiene elegido el Pomodoro o, si no hay, el abierto más urgente (`selected: false`). |
+| `tasks` | `task_manager_commands::owner_board_view` y `owner_pomodoro_task` | **Abiertas**: Pendiente, En progreso o Bloqueada. **Contadores**: En progreso, Pendientes y Bloqueadas, por estado. **Urgentes**: las 5 primeras por prioridad, fecha de fin y título, con el chip de su prioridad y `meta` («Tablero · Estado»). **`focus`**: el ticket que tiene elegido el Pomodoro o, si no hay, el abierto más urgente (`selected: false`). |
 | `finance` | `finance_screen::home_summary` | Del mes: gastos, cantidad, % sin categoría, aportes a ahorro, primera reserva, cantidad de «Para revisar» y `reviewPrompt`. «Para revisar» junta los casos guardados, los gastos sin categoría y los resúmenes que no cuadran; `reviewPrompt` es una sola consulta con todo eso, sin elegir respuesta (ver más abajo). |
 | `routine` | `routine::routine_get_dashboard` → `routine_summary` | La semana actual (letra L–D, hecho/total, %, hoy y días futuros) y los hábitos de hoy de cada rutina, con categoría, estado y racha. Suma el % del mes y de la semana, la mejor racha y los pendientes de hoy. |
 | `recent` | `chat_history::recent_chats` (5), `recent_documents::list` (5) y `meeting::current_meeting` | Junta chats, notas y la reunión actual y los ordena por hora local (quedan 5), con «Hoy», «Ayer», «Esta semana» o «12 sep». Los chats llevan el nombre del agente (`chat_agents`) y su `agentFile`; el texto es «Chat · agente X», o «Chat · X» si el nombre ya empieza con «Agente». Las notas que ya no están en el inventario se descartan. Agrega hasta 8 carpetas raíz (`library_inventory::root_folders`) sin las del sistema: `.…`, `chat` y `task-manager`. |
@@ -12148,6 +12108,8 @@ Pedido: que el chat desplegable de IA de la derecha, sobre Meeting, pueda modifi
 
 ## Task Manager rediseñado: tablero, lista, Management y Pomodoro (2026-10-17)
 
+> **Vigencia (2026-12-21):** las columnas propias de cada tablero y sus tipos (`ColumnKind`), la vista Lista, «Sin grupo» y las herramientas de grupos del asistente ya no existen: rige «Task Manager: la Tabla, los estados y los workflows del plugin de Obsidian» (al final del documento). Siguen vigentes Management, el Pomodoro, el calendario, las personas, los proyectos, deshacer y el cronómetro.
+
 Implementa la especificación funcional «Munin · Task Manager» (claude.ai/artifact/8K5aaevmZNo1T6hY62ggxJ) con el diseño del lienzo claude.ai/artifact/QD8PjEfhZyHHTunoRADJ8p. La especificación se escribió sin el contexto del proyecto: se tomó como referencia funcional y se adaptó al modelo existente (tickets Markdown, grupos con nombre, store por biblioteca). El tablero publicado monta el mismo `TaskManagerApp`, así que todo vale también para él.
 
 ### Contraste con la especificación
@@ -12385,6 +12347,8 @@ Pedido: ajustar la barra superior del Task Manager publicado al board «Web publ
 - **CSS retirado.** `.notia-published-titlebar*`, `.notia-publication-status*`, `.notia-published-chat-toggle` y `.notia-published-titlebar-controls` de `notia.css`. `.notia-published-workspace` aísla su apilamiento (`isolation: isolate`) para que nada del tablero tape el menú de la cuenta.
 
 ### Versión mobile del Task Manager (`components/phone/`, `styles/taskPhone.css`)
+
+> **Vigencia (2026-12-21):** en lugar de la Lista está la Tabla de todos los tableros, el Tablero recorre los cinco estados y Ajustes es una hoja. Ver «Task Manager: la Tabla, los estados y los workflows del plugin de Obsidian» (al final del documento).
 
 - **Cuándo.** `TaskManagerApp` mide su raíz con `useNarrowContainer` (borde, como los otros módulos) y bajo 600 px muestra `TaskManagerPhone` en lugar de encabezado, pestañas, filtros y vistas de escritorio. Los diálogos (ticket, comentario, personas, columna, tablero) y los avisos se comparten. Vale para la app y para la publicación.
 - **Secciones.** `PhoneBottomNav`: Tareas, Pomodoro, Archivo (con la cantidad de completadas) y Ajustes (abre `BoardEditDialog`; no aparece sin `canManageBoards`, o sea en la publicación). Dentro de Tareas, `PhoneHeader` (tablero, búsqueda, engranaje) con Tablero / Lista / Management, que se recuerdan por tablero como en escritorio. Si la pestaña activa era Completadas, Canceladas o Pomodoro, el teléfono cambia al primer tablero.
@@ -14781,3 +14745,92 @@ La tarjeta «En qué se fue» del Resumen sirve para ver más o menos en qué se
 - **Web.** Se probó con Playwright contra el mismo servidor (`--static-dir dist`). Enero muestra «≈ $ 535.500 + 1 servicio sin estimar», el desglose y los Total a pagar $ 260.000, $ 160.000 y $ 420.000.
 - **Rust.** `cargo test -p notia-app --lib finance`: 36 pasan. La nueva `the_android_session_says_its_version_and_comes_back_as_the_context` controla que la versión va al lado del contexto y que la sesión con campos de más vuelve a leerse como `FinanceContext`.
 - **Pendiente.** Probarlo en un teléfono contra el servidor real ya actualizado.
+
+## Task Manager: la Tabla, los estados y los workflows del plugin de Obsidian (2026-12-21)
+
+**Pedido.** Adaptar el Task Manager al plugin «Tareas Manager» de Obsidian (`tareas-manager`): su tabla, sus equipos y sus workflows. Decisiones de la persona usuaria:
+
+- La tabla del plugin reemplaza a la Lista. Siguen el Tablero, Management, Pomodoro, personas, proyectos, comentarios y la publicación.
+- Notia conserva su carpeta y su formato, y un importador trae las tareas del plugin.
+- La columna del Tablero es el estado: todos los tableros tienen solo Pendiente, En progreso, Bloqueado, Completado y Cancelado.
+- Cada equipo del plugin es un tablero. La Tabla los muestra a todos; el Tablero, de a uno.
+
+### Correspondencia con el plugin
+
+| Plugin | Notia |
+|---|---|
+| Equipo (nombre, color, orden) | Tablero |
+| `estado` | Columna del Tablero y chip de estado |
+| Tabla con grupos plegables, subtareas y arrastre | Vista **Tabla** (`components/table/`) |
+| Plantillas de workflow de `data.json` | `workflows` de `.notia-task-manager.json`, con el mismo JSON |
+| `workflow`, `workflow_current`, `workflow_history` | Las mismas propiedades en el Markdown de la tarea |
+| `dedicado`, `estimacion` | Horas dedicadas y estimadas de la tarea |
+| Columna «Total» | No existe en la Tabla: quedan Dedicado, Estimado y el porcentaje usado |
+
+Las prioridades son las de Notia; el plugin no tiene «Atrasado».
+
+### Estados (`TaskState::COLUMNS`)
+
+- `TaskGroupDto`, `TaskColumnKind` y las mutaciones e intenciones de grupos se eliminaron. `state_columns()` da a la interfaz las cinco columnas con su clave, su etiqueta y si archiva.
+- El archivo de la tarea escribe lo mismo que antes en `estado` (`Pendiente`, `En progreso`, `Bloqueada`, `Finalizada`, `Cancelada`), así que una versión anterior lo sigue leyendo. Al leer también valen los nombres del plugin (`Bloqueado`, `Completado`, `Cancelado`). Las etiquetas que ve la persona salen de `TaskState::label`.
+- **Tareas existentes.** No hay migración: al leer, una tarea pendiente con `equipo: Bloqueado…` es Bloqueada; las demás quedan con su `estado`. Al guardar, `equipo` se conserva como lo dejó la persona, salvo el de bloqueo, que se quita para que no la vuelva a bloquear. La clasificación por sprint deja de usarse.
+- `place-task` recibe `state`: soltar en Completado finaliza, en Cancelado desestima (con las reglas del cronómetro y deshacer) y en Bloqueado detiene el cronómetro.
+- Finalizar conserva las horas dedicadas; si son cero, toma la estimación.
+- `mark-urgent`: En progreso (una bloqueada sigue bloqueada), al menos Urgente y primera de su lista.
+- `restore-tasks` devuelve a Pendiente.
+- **Management** planifica las tareas abiertas del tablero sin fecha de liberación por columna. Los sprints y las divisiones siguen definiendo sus rangos.
+
+### Tableros
+
+- `.notia-task-manager.json` sigue en `version: 1`. Cada tablero suma `id`, su orden es el de la lista y hay una clave nueva, `workflows`. El `id` evita que renombrar un tablero haga reaparecer el anterior.
+- Intenciones `move-board` y `reorder-boards` (orden de los grupos de la Tabla) y `move-task-to-board` (la tarea va al final del otro tablero con sus subtareas y toma su contexto).
+- El tablero principal `default` solo se lista mientras tenga tareas o sea el único: vacío y al lado de otros no se podía ni usar ni eliminar.
+
+### Workflows (`backend-core/src/task_workflow.rs`)
+
+- **Plantilla** (`TaskWorkflowDto`): `id`, `name`, `start` y `nodes`. Un `step` tiene `next`; una `decision`, `branches` con `label` y `next`. Sin `next`, el workflow termina. Límites: 64 plantillas, 100 nodos y 12 ramas por decisión. `problems()` lista todo lo que falta y `validate()` impide guardar mientras haya algo.
+- **Estado de la tarea** (`TaskWorkflowStateDto`): plantilla, paso actual e historial (hasta 500 eventos `complete`, `decision` o `jump`, con fecha).
+- **Avance.** `advance` completa el paso o elige la rama. `go_to` hace lo mismo si el nodo tocado es el que sigue y, si no, registra un salto. `done_nodes` recorre el historial: volver atrás deja pendiente lo que venía después.
+- **Vista.** `task_manager_workflow_view` devuelve el diagrama Mermaid con las etiquetas escapadas, el estado de cada nodo, qué hace tocarlo, los botones, el historial y las plantillas. `task_manager_workflow_preview` da el diagrama y los problemas de una plantilla sin guardar. Si la plantilla se eliminó o el paso ya no existe, la vista lo dice y ofrece elegir otro.
+- Intenciones: `set-task-workflow`, `advance-workflow`, `go-to-workflow-step`, `save-workflow` y `delete-workflow`. Terminar un workflow no cambia el estado de la tarea.
+- **Interfaz** (`components/workflow/`): `WorkflowGraph` dibuja con el Mermaid de la app y enlaza los nodos por `graphId`; `TaskWorkflowDialog` muestra el recorrido; `WorkflowsDialog` y `WorkflowEditor` editan las plantillas.
+
+### Importador (`backend-core/src/task_manager_import.rs`, `app/src/task_manager_import.rs`)
+
+- **Origen.** La biblioteca abierta o una carpeta elegida, por disco o SAF. Lee `Tareas/**/*.md` y `.obsidian/plugins/tareas-manager/data.json`. Solo lee: no escribe, mueve ni borra nada ahí.
+- **Comandos.** `task_manager_import_pick_folder` (solo en el equipo que corre Notia) guarda la ruta o la URI en Rust y le da a la interfaz un token y el nombre. `task_manager_import_preview` y `task_manager_import_apply` reciben ese token o nada.
+- **Límites.** 5.000 notas de hasta 512 KiB, 12 niveles de carpetas y 2 MiB de `data.json`.
+- **Ids.** El id de cada tarea sale de la ruta de su nota (`obsidian-` más 12 bytes de su SHA-256). Importar otra vez trae solo lo nuevo, y no vuelve a escribir lo que ya se editó en Notia.
+- **Reglas.** Una subtarea va al tablero de su tarea principal; sin ella, o en un ciclo, entra como principal con un aviso. El color del equipo pasa al más parecido de la paleta. Una nota sin propiedades o demasiado larga se omite y la vista previa dice por qué. Se escribe en una sola mutación `Import`.
+- **Lo que no trae.** Los adjuntos no se copian. Las notas originales quedan, así que un `[[enlace]]` al nombre de una tarea puede coincidir con dos notas. Una tarea En progreso llega sin el cronómetro corriendo.
+
+### Asistente, Inicio y publicación
+
+- **Herramientas nuevas:** `get_task_workflow`, `set_task_workflow`, `advance_task_workflow` y `move_task_board`. Se quitaron `create_task_group`, `update_task_group`, `delete_task_group`, `reorder_task_groups` y `move_task_group`.
+- **Inicio** cuenta En progreso, Pendientes y Bloqueadas; el chip de las más urgentes es siempre su prioridad.
+- **Tablero publicado.** Monta el mismo `TaskManagerApp`, con la Tabla de los tableros publicados. El invitado asigna y avanza workflows. No crea, edita, ordena ni elimina tableros, no edita plantillas y no importa: esas acciones no se muestran y Rust las rechaza con `Forbidden`. `task_manager_workflow_view` está en `PUBLISHED_COMMANDS`; los comandos del importador y `task_manager_workflow_preview`, no.
+- **Compilación en Windows.** `ai_chat::run_published_turn` construía el pedido sin el campo `retry`, y ese código solo compila en Windows. Ahora manda `retry: false`.
+
+### Interfaz
+
+- **Tabla.** Debajo de 1.080 px de ancho del módulo cada tarea ocupa dos líneas, sin desplazamiento horizontal. Las terminadas van al final de su tablero, tres a la vista y el resto de a 20. Al filtrar solo quedan los tableros con resultados.
+- **Teléfono.** `PhoneTable` reemplaza a `PhoneList`; `usePhoneTaskSheet` comparte la hoja de acciones entre Tabla, Tablero y detalle. Reordenar tareas a mano no está en el teléfono.
+- **`NotiaModalShell`.** El foco inicial va al elemento `data-autofocus` o, si no hay, al panel. Si el elemento con foco desaparece, el foco vuelve al panel para que Escape siga cerrando el diálogo.
+- **Colores.** Los acentos de `CLAUDE.md` pasaron de columnas a estados.
+
+### Compatibilidad
+
+`.notia-task-manager.json` lo comparten todos los equipos de la biblioteca. Una versión anterior de Notia lo reescribe sin `workflows` ni `id`, y vuelve a mostrar columnas propias. Hay que actualizar todos los equipos y teléfonos antes de crear o importar workflows.
+
+### Validaciones (2026-12-21)
+
+- **Rust.** `cargo test -p notia-backend-core`: 857 pasan. `cargo test -p notia-app`: 447 pasan y fallan 2 que ya fallaban antes (`meeting::tests::a_meeting_whose_session_is_gone_finishes_with_its_lines` y `services::telegram_service::tests::endpoint_accepts_standard_bot_token_shape`).
+- **Publicación (solo Windows).** Se compiló en Linux una copia aparte de ese código: 43 pruebas pasan y 2 fallan por diferencias entre Linux y Windows. No se probó en Windows.
+- **Interfaz.** Vitest completo: 791 pruebas en 154 archivos. `tsc` sin errores. ESLint sin errores en lo que cambió; quedan 4 previos en Meeting y en el editor Mermaid. `vite build` compila la app y la publicación.
+- **De punta a punta.** Con `notia --headless` y Playwright, sobre una biblioteca de prueba con notas inventadas en el formato del plugin:
+  - vista previa e importación de 17 notas, 3 tableros y un workflow de 22 pasos;
+  - crear una tarea con teclado, cambiar el estado desde el menú y arrastrando entre columnas, editar horas en la fila, agregar subtareas, buscar, finalizar y deshacer;
+  - decidir y avanzar un workflow, y editar plantillas con la vista previa;
+  - Management, Completadas, Pomodoro e Inicio;
+  - anchos de escritorio, 1.000 y 820 px y teléfono, en tema oscuro y claro.
+- **Pendiente.** Probar en Windows y en un teléfono o tableta Android: arrastre con el dedo, teclado virtual, elegir la carpeta por SAF e importar desde ahí. Probar el tablero publicado con una sesión real, el asistente con un modelo real y la importación del vault de la persona usuaria.

@@ -1,7 +1,7 @@
 import { APP_STORAGE_KEY } from '../constants/taskManagerConstants'
 
 /*
- * Board preferences of this device: only the active tab. Boards, groups,
+ * Board preferences of this device: only the active tab. Boards,
  * tasks and the Pomodoro timer come from the backend.
  */
 
@@ -44,15 +44,14 @@ export function clearLegacyPomodoroState(): void {
   }
 }
 
-export type TaskBoardViewMode = 'board' | 'list' | 'management'
+export type TaskBoardViewMode = 'board' | 'management'
 
 const VIEW_STORAGE_KEY = 'task-manager:board-views:v1'
 
 interface BoardViewPreferences {
   mode?: TaskBoardViewMode
-  /** Columns folded by the person, by view; empty columns fold by default. */
+  /** Columns folded by the person, by state; empty columns fold by default. */
   collapsedBoard?: Record<string, boolean>
-  collapsedList?: Record<string, boolean>
 }
 
 function readViews(): Record<string, BoardViewPreferences> {
@@ -66,7 +65,9 @@ function readViews(): Record<string, BoardViewPreferences> {
 
 /** How a board was last shown on this device and which columns were folded. */
 export function loadBoardViewPreferences(board: string): BoardViewPreferences {
-  return readViews()[board] ?? {}
+  const stored = readViews()[board] ?? {}
+  // Older versions had a «Lista», now the Tabla of every board.
+  return { ...stored, mode: stored.mode === 'management' ? 'management' : 'board' }
 }
 
 export function saveBoardViewPreferences(board: string, preferences: BoardViewPreferences): void {
@@ -74,6 +75,26 @@ export function saveBoardViewPreferences(board: string, preferences: BoardViewPr
     const views = readViews()
     views[board] = { ...views[board], ...preferences }
     window.localStorage.setItem(VIEW_STORAGE_KEY, JSON.stringify(views))
+  } catch {
+    // Storage failures are non-fatal.
+  }
+}
+
+const TABLE_STORAGE_KEY = 'task-manager:table:v1'
+
+/** Boards the person folded in the Tabla, on this device. */
+export function loadCollapsedTableBoards(): Record<string, boolean> {
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(TABLE_STORAGE_KEY) ?? '{}') as unknown
+    return parsed && typeof parsed === 'object' ? parsed as Record<string, boolean> : {}
+  } catch {
+    return {}
+  }
+}
+
+export function saveCollapsedTableBoards(collapsed: Record<string, boolean>): void {
+  try {
+    window.localStorage.setItem(TABLE_STORAGE_KEY, JSON.stringify(collapsed))
   } catch {
     // Storage failures are non-fatal.
   }

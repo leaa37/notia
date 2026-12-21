@@ -4,11 +4,13 @@ import { PhoneIcon } from './phoneIcons'
 
 interface PhoneBoardsSheetProps {
   boards: Board[]
-  activeBoard: string
+  /** Null: the Tabla, with every board. */
+  activeBoard: string | null
   /** «Editar tablero» and «Nuevo tablero»: none on a published board. */
   onEditBoard?: () => void
   onNewBoard?: () => void
   onSelect: (name: string) => void
+  onSelectTable: () => void
   onClose: () => void
 }
 
@@ -19,11 +21,25 @@ function activeLabel(board: Board): string {
 }
 
 /** «Tableros»: change the board, and edit or create one. */
-export function PhoneBoardsSheet({ boards, activeBoard, onEditBoard, onNewBoard, onSelect, onClose }: PhoneBoardsSheetProps) {
+export function PhoneBoardsSheet({ boards, activeBoard, onEditBoard, onNewBoard, onSelect, onSelectTable, onClose }: PhoneBoardsSheetProps) {
   return (
     <PhoneSheet label="Tableros" onClose={onClose}>
       <PhoneSheetTitle title="Tableros" />
       <div className="tmp-group" role="radiogroup" aria-label="Tableros">
+        <button
+          type="button"
+          role="radio"
+          aria-checked={activeBoard === null}
+          className={`tmp-row tmp-row--board${activeBoard === null ? ' is-current' : ''}`}
+          onClick={onSelectTable}
+        >
+          <span className="tmp-board-initial"><PhoneIcon name="list" size={16} strokeWidth={2.2} /></span>
+          <span className="tmp-row-text">
+            <span className="tmp-row-title">Todos los tableros</span>
+            <span className="tmp-row-sub">Tabla</span>
+          </span>
+          {activeBoard === null ? <PhoneIcon name="check" size={17} strokeWidth={2.6} className="tmp-tick" /> : null}
+        </button>
         {boards.map((board) => {
           const current = board.name === activeBoard
           return (

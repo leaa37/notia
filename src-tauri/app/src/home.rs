@@ -186,7 +186,6 @@ pub(crate) enum HomeTaskChip {
     High,
     Medium,
     Low,
-    Blocked,
 }
 
 #[derive(Debug, Serialize)]
@@ -197,7 +196,7 @@ pub(crate) struct HomeTask {
     /// Path the explorer shows, to open the ticket.
     path: String,
     title: String,
-    /// «Sprint actual · Pendiente».
+    /// «Personal · Bloqueado»: the board and the state.
     meta: String,
     chip: HomeTaskChip,
     chip_label: &'static str,
@@ -284,16 +283,12 @@ fn tasks_summary(view: &TaskBoardViewDto, pomodoro_task: Option<&str>) -> HomeTa
             .into_iter()
             .take(URGENT_TASKS)
             .map(|task| {
-                let (chip, chip_label) = if task.state == TaskState::Blocked {
-                    (HomeTaskChip::Blocked, TaskState::Blocked.label())
-                } else {
-                    match task.priority {
-                        TaskPriority::Overdue => (HomeTaskChip::Overdue, "Atrasado"),
-                        TaskPriority::Urgent => (HomeTaskChip::Urgent, "Urgente"),
-                        TaskPriority::High => (HomeTaskChip::High, "Alta"),
-                        TaskPriority::Medium => (HomeTaskChip::Medium, "Media"),
-                        TaskPriority::Low => (HomeTaskChip::Low, "Baja"),
-                    }
+                let (chip, chip_label) = match task.priority {
+                    TaskPriority::Overdue => (HomeTaskChip::Overdue, "Atrasado"),
+                    TaskPriority::Urgent => (HomeTaskChip::Urgent, "Urgente"),
+                    TaskPriority::High => (HomeTaskChip::High, "Alta"),
+                    TaskPriority::Medium => (HomeTaskChip::Medium, "Media"),
+                    TaskPriority::Low => (HomeTaskChip::Low, "Baja"),
                 };
                 HomeTask {
                     file_path: task.file_path.clone(),
@@ -895,7 +890,7 @@ mod tests {
         assert_eq!(tasks.urgent[3].meta, "Personal · Bloqueado");
         assert_eq!(tasks.urgent[0].meta, "Trabajo · En progreso");
         assert_eq!((tasks.urgent[0].chip, tasks.urgent[0].chip_label), (HomeTaskChip::Urgent, "Urgente"));
-        assert_eq!((tasks.urgent[4].chip, tasks.urgent[4].chip_label), (HomeTaskChip::Blocked, "Bloqueado"));
+        assert_eq!((tasks.urgent[4].chip, tasks.urgent[4].chip_label), (HomeTaskChip::Low, "Baja"));
         assert_eq!(tasks.urgent[0].file_path, "task-manager/Performance.md");
     }
 

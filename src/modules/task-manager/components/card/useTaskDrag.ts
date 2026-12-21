@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react'
 
 /*
- * Dragging a task between columns (or groups of the list) and inside one.
- * A mouse uses the browser's own drag; a finger or a pen drags after a long
- * press. Columns carry `data-drop-group`, draggable cards `data-drag-path`.
- * The view decides what a drop sends; this only tracks the gesture.
+ * Dragging an item between lists and inside one. A mouse uses the browser's
+ * own drag; a finger or a pen drags after a long press. Lists carry
+ * `data-drop-group` and may be nested; items carry `data-drag-path` and
+ * belong to the closest list around them, or to the one `data-drag-list`
+ * names. The view decides what a drop sends; this only tracks the gesture.
  */
 
 const TOUCH_DRAG_DELAY_MS = 350
@@ -15,8 +16,15 @@ const AUTOSCROLL_MAX_STEP_PX = 18
 
 export interface DropTarget {
   column: string
-  /** Index among the other shown tasks of the column. */
+  /** Index among the other shown items of the list. */
   index: number
+}
+
+const DROP_SELECTOR = '[data-drop-group]'
+
+/** The list an item is part of. */
+function listOf(item: HTMLElement): string | undefined {
+  return item.dataset.dragList ?? item.parentElement?.closest<HTMLElement>(DROP_SELECTOR)?.dataset.dropGroup
 }
 
 export interface TaskDragOptions {
@@ -24,6 +32,8 @@ export interface TaskDragOptions {
   /** What scrolls the view sideways (board row, list box). */
   scrollRef: RefObject<HTMLElement | null>
   canDrag: (path: string) => boolean
+  /** Whether the list takes the item; every list does by default. */
+  accepts?: (path: string, column: string) => boolean
   labelOf: (path: string) => string
   onDrop: (path: string, target: DropTarget) => void
   /** A drag that had started ended (dropped or not). */
@@ -137,7 +147,7 @@ export function useTaskDrag(options: TaskDragOptions): TaskDrag {
     if (column === undefined) return null
     let index = 0
     for (const node of columnNode.querySelectorAll<HTMLElement>('[data-drag-path]')) {
-      if (node.dataset.dragPath === draggingPathRef.current) continue
+      if (node.dataset.dragPath === draggingPathRef.current || listOf(node) !== column) continue
       const bounds = node.getBoundingClientRect()
       if (clientY < bounds.top + bounds.height / 2) break
       index += 1
@@ -145,10 +155,17 @@ export function useTaskDrag(options: TaskDragOptions): TaskDrag {
     return { column, index }
   }, [])
 
+  const isAccepted = useCallback((columnNode: HTMLElement): boolean => {
+    const path = draggingPathRef.current
+    const column = columnNode.dataset.dropGroup
+    return path !== null && column !== undefined && (optionsRef.current.accepts?.(path, column) ?? true)
+  }, [])
+
   const resolvePoint = useCallback((clientX: number, clientY: number) => {
-    const column = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>('[data-drop-group]')
+    let column = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>(DROP_SELECTOR) ?? null
+    while (column && !isAccepted(column)) column = column.parentElement?.closest<HTMLElement>(DROP_SELECTOR) ?? null
     return column ? resolveTarget(column, clientY) : null
-  }, [resolveTarget])
+  }, [isAccepted, resolveTarget])
 
   useEffect(() => {
     retargetRef.current = (x, y) => {
@@ -272,11 +289,12 @@ export function useTaskDrag(options: TaskDragOptions): TaskDrag {
   }, [clear])
 
   const onDragOver = useCallback((event: ReactDragEvent<HTMLElement>) => {
-    if (!draggingPathRef.current || touchRef.current) return
+    // An inner list may have taken it already.
+    if (!draggingPathRef.current || touchRef.current || event.defaultPrevented || !isAccepted(event.currentTarget)) return
     event.preventDefault()
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
     setTarget(resolveTarget(event.currentTarget, event.clientY))
-  }, [resolveTarget, setTarget])
+  }, [isAccepted, resolveTarget, setTarget])
 
   const onDragLeave = useCallback((event: ReactDragEvent<HTMLElement>) => {
     if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return
@@ -285,7 +303,7 @@ export function useTaskDrag(options: TaskDragOptions): TaskDrag {
 
   const onDrop = useCallback((event: ReactDragEvent<HTMLElement>) => {
     const path = draggingPathRef.current
-    if (!path || touchRef.current) return
+    if (!path || touchRef.current || event.defaultPrevented || !isAccepted(event.currentTarget)) return
     event.preventDefault()
     const shown = targetRef.current
     const next = shown && shown.column === event.currentTarget.dataset.dropGroup
@@ -294,7 +312,7 @@ export function useTaskDrag(options: TaskDragOptions): TaskDrag {
     nativeRef.current = false
     clear()
     if (next) optionsRef.current.onDrop(path, next)
-  }, [clear, resolveTarget])
+  }, [clear, isAccepted, resolveTarget])
 
   const onPointerDown = useCallback((event: ReactPointerEvent<HTMLElement>) => {
     if (event.pointerType === 'mouse') return

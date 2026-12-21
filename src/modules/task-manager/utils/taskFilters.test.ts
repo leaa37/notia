@@ -14,12 +14,11 @@ function task(fileName: string, extra: Partial<TaskItem> = {}): TaskItem {
     endDate: '',
     dynamicEndDate: true,
     board: 'Equipo',
-    group: 'Sprint',
     priority: 'Media',
     dedicatedHours: 0,
     estimatedHours: 0,
     deviationHours: 0,
-    parentTaskName: '',
+    parentPath: null,
     order: 1,
     preview: '',
     ...extra,
@@ -28,9 +27,9 @@ function task(fileName: string, extra: Partial<TaskItem> = {}): TaskItem {
 
 const TASKS = [
   task('Pagos', { project: 'Remesas', assignees: ['Ana'], priority: 'Alta', preview: 'Integrar el proveedor' }),
-  task('Sandbox', { parentTaskName: 'Pagos', assignees: ['Luis'] }),
+  task('Sandbox', { parentPath: 'task-mannager/equipo/Pagos.md', assignees: ['Luis'] }),
   task('Contratos', { project: 'Corresponsalías', state: 'En progreso', assignees: ['Ana', 'Eva'] }),
-  task('Informe', { parentTaskName: 'Contratos', project: 'Remesas' }),
+  task('Informe', { parentPath: 'task-mannager/equipo/Contratos.md', project: 'Remesas' }),
 ]
 
 const names = (tasks: TaskItem[]) => tasks.map((item) => item.fileName)
@@ -50,6 +49,8 @@ describe('task filters', () => {
     expect(names(filterTasks(TASKS, { ...NO_TASK_FILTERS, state: 'En progreso' }))).toEqual(['Contratos', 'Informe'])
     expect(names(filterTasks(TASKS, { ...NO_TASK_FILTERS, priority: 'Alta' }))).toEqual(['Pagos', 'Sandbox'])
     expect(names(filterTasks(TASKS, { ...NO_TASK_FILTERS, person: 'eva' }))).toEqual(['Contratos', 'Informe'])
+    expect(filterTasks(TASKS, { ...NO_TASK_FILTERS, board: 'otro' })).toEqual([])
+    expect(filterTasks(TASKS, { ...NO_TASK_FILTERS, board: 'equipo' })).toHaveLength(4)
   })
 
   it('keep the parent of a subtask that matches', () => {

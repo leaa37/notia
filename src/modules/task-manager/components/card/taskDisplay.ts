@@ -1,14 +1,12 @@
-import type { Group, TaskItem, TaskPriority } from '../../types/taskManagerTypes'
+import type { TaskBoardList, TaskStateColumn, TaskStateKey } from '../../types/taskBoardTypes'
+import type { TaskItem, TaskPriority, TaskState } from '../../types/taskManagerTypes'
 
 /*
- * What the board and the list show of the tasks the backend projects:
- * grouping into columns, the running clock and the labels of the time ring.
- * Presentation only; Rust decides every result.
+ * What the table and the board show of the tasks the backend projects: the
+ * rows and columns of its lists, the running clock and the labels of the
+ * time ring. Presentation only; Rust decides every result.
  */
 
-export const UNGROUPED_NAME = 'Sin grupo'
-/** Column key of «Sin grupo»; no configured column can be called like this. */
-export const UNGROUPED_KEY = '\u0000sin-grupo'
 /** The card leaves (finish, cancel, delete) in this time before the intent goes. */
 export const LEAVE_MS = 320
 export const FLASH_MS = 1000
@@ -52,6 +50,20 @@ export function isBlocked(task: TaskItem): boolean {
 
 export function isPending(task: TaskItem): boolean {
   return task.state === 'Pendiente'
+}
+
+/** Finished or cancelled. */
+export function isClosed(task: TaskItem): boolean {
+  return task.state === 'Finalizada' || task.state === 'Cancelada'
+}
+
+/** Names the color of a state, where the columns are not at hand. */
+export const STATE_KEYS: Record<TaskStateColumn['state'], TaskStateKey> = {
+  Pendiente: 'pending',
+  'En progreso': 'in-progress',
+  Bloqueada: 'blocked',
+  Finalizada: 'completed',
+  Cancelada: 'cancelled',
 }
 
 /** Dedicated hours with the running time folded in. */
@@ -153,151 +165,98 @@ export function assignedNames(task: TaskItem): string[] {
   return task.assignees ?? []
 }
 
-export interface BoardColumnModel {
-  /** Collapsed state, drop target and React key. */
-  key: string
-  name: string
-  /** Group a drop sends: '' for «Sin grupo». */
-  groupName: string
-  /** Null for «Sin grupo». */
-  group: Group | null
-  color: string
-  count: number
-  /** Root tasks shown, in board order. */
-  tasks: TaskItem[]
-  /** Every open root task of the column, unfiltered, in board order. */
-  allRoots: TaskItem[]
+/** The tasks a view can show, by path, and the subtasks of each one. */
+export interface TaskIndex {
+  taskByPath: ReadonlyMap<string, TaskItem>
+  /** Without the cancelled ones, in their order. */
+  subtasksByParent: ReadonlyMap<string, TaskItem[]>
+}
+
+export function buildTaskIndex(tasks: readonly TaskItem[]): TaskIndex {
+  const taskByPath = new Map(tasks.map((task) => [task.filePath, task]))
+  const subtasksByParent = new Map<string, TaskItem[]>()
+  for (const task of tasks) {
+    const subtasks = (task.subtaskPaths ?? []).flatMap((path) => taskByPath.get(path) ?? []).filter((subtask) => subtask.state !== 'Cancelada')
+    if (subtasks.length) subtasksByParent.set(task.filePath, subtasks)
+  }
+  return { taskByPath, subtasksByParent }
 }
 
 /** A drop sent to the backend, shown in place until it answers. */
 export interface PendingPlacement {
   taskPath: string
+  /** Column or board it was dropped on. */
   column: string
   orderedPaths: string[]
 }
 
-export interface BoardModel {
-  columns: BoardColumnModel[]
-  subtasksByParent: ReadonlyMap<string, TaskItem[]>
-  taskByPath: ReadonlyMap<string, TaskItem>
-  /** Column key of each root task. */
-  columnOfTask: ReadonlyMap<string, string>
+export interface BoardColumnModel extends TaskStateColumn {
+  /** Every task of the board in this state, filtered or not. */
+  count: number
+  /** The tasks the filters keep: in their order, the finished ones newest first. */
+  tasks: TaskItem[]
 }
 
-function isRoot(task: TaskItem): boolean {
-  return !task.parentTaskName.trim()
-}
-
-function isOpen(task: TaskItem): boolean {
-  return task.state !== 'Finalizada' && task.state !== 'Cancelada'
-}
-
-function byOrder(left: TaskItem, right: TaskItem): number {
-  return left.order - right.order
-}
-
-function bucketRoots(tasks: TaskItem[], columnKeyOf: (task: TaskItem) => string): Map<string, TaskItem[]> {
-  const buckets = new Map<string, TaskItem[]>()
-  for (const task of tasks) {
-    if (!isRoot(task) || !isOpen(task)) continue
-    const key = columnKeyOf(task)
-    const list = buckets.get(key)
-    if (list) list.push(task)
-    else buckets.set(key, [task])
-  }
-  for (const list of buckets.values()) list.sort(byOrder)
-  return buckets
-}
-
-/** Shows a drop in its destination column, in the order sent. */
-function placePending(buckets: Map<string, TaskItem[]>, pending: PendingPlacement): void {
-  let moved: TaskItem | undefined
-  for (const [key, list] of buckets) {
-    const kept = list.filter((task) => {
-      if (task.filePath !== pending.taskPath) return true
-      moved = task
-      return false
-    })
-    buckets.set(key, kept)
-  }
-  // Only what this list already shows: a hidden task stays hidden.
-  const present = new Map((buckets.get(pending.column) ?? []).map((task) => [task.filePath, task]))
-  if (moved) present.set(moved.filePath, moved)
-  buckets.set(pending.column, pending.orderedPaths.flatMap((path) => present.get(path) ?? []))
-}
-
-/**
- * Columns of the board with their root tasks; subtasks go under their parent.
- * Tasks whose group is not a column go to «Sin grupo», first, only when there are any.
- */
-export function buildBoardModel(
-  groups: Group[],
-  tasks: TaskItem[],
-  allTasks: TaskItem[],
+/** The columns of a board: one per state, with the tasks of `list` in it. */
+export function buildBoardColumns(
+  columns: readonly TaskStateColumn[],
+  list: TaskBoardList | undefined,
+  index: TaskIndex,
+  /** Paths the filters keep; null keeps every task. */
+  visible: ReadonlySet<string> | null,
   pending: PendingPlacement | null,
-): BoardModel {
-  const names = new Set(groups.map((group) => group.name))
-  const columnKeyOf = (task: TaskItem) => (names.has(task.group) ? task.group : UNGROUPED_KEY)
-  const everything = allTasks.length ? allTasks : tasks
-  const taskByPath = new Map<string, TaskItem>()
-  for (const task of everything) taskByPath.set(task.filePath, task)
-  for (const task of tasks) if (!taskByPath.has(task.filePath)) taskByPath.set(task.filePath, task)
-
-  const visible = bucketRoots(tasks, columnKeyOf)
-  const full = bucketRoots(everything, columnKeyOf)
-  if (pending) {
-    placePending(visible, pending)
-    placePending(full, pending)
-  }
-
-  const columnOfTask = new Map<string, string>()
-  for (const [key, list] of full) for (const task of list) columnOfTask.set(task.filePath, key)
-  for (const [key, list] of visible) for (const task of list) if (!columnOfTask.has(task.filePath)) columnOfTask.set(task.filePath, key)
-
-  const columns: BoardColumnModel[] = groups.map((group) => {
-    const shown = visible.get(group.name) ?? []
+): BoardColumnModel[] {
+  const tasks = [...(list?.openPaths ?? []), ...(list?.closedPaths ?? [])].flatMap((path) => index.taskByPath.get(path) ?? [])
+  const keyOf = (task: TaskItem) => (
+    pending?.taskPath === task.filePath ? pending.column : columns.find((column) => column.state === task.state)?.key
+  )
+  return columns.map((column) => {
+    const inColumn = tasks.filter((task) => keyOf(task) === column.key)
+    const shown = visible ? inColumn.filter((task) => visible.has(task.filePath)) : inColumn
     return {
-      key: group.name,
-      name: group.name,
-      groupName: group.name,
-      group,
-      color: group.color,
-      count: group.taskCount,
-      tasks: shown,
-      allRoots: full.get(group.name) ?? shown,
+      ...column,
+      count: inColumn.length,
+      tasks: pending?.column === column.key ? inOrder(shown, pending.orderedPaths) : shown,
     }
   })
-  const ungroupedShown = visible.get(UNGROUPED_KEY) ?? []
-  const ungroupedAll = full.get(UNGROUPED_KEY) ?? ungroupedShown
-  if (ungroupedShown.length || ungroupedAll.length) {
-    columns.unshift({
-      key: UNGROUPED_KEY,
-      name: UNGROUPED_NAME,
-      groupName: '',
-      group: null,
-      color: '',
-      count: ungroupedAll.length,
-      tasks: ungroupedShown,
-      allRoots: ungroupedAll,
-    })
-  }
+}
 
-  const parentByName = new Map<string, TaskItem>()
-  for (const task of taskByPath.values()) {
-    if (isRoot(task)) parentByName.set(task.fileName.trim().toLowerCase(), task)
-  }
-  const subtasksByParent = new Map<string, TaskItem[]>()
-  for (const task of everything) {
-    if (isRoot(task) || task.state === 'Cancelada') continue
-    const parent = parentByName.get(task.parentTaskName.trim().toLowerCase())
-    if (!parent) continue
-    const list = subtasksByParent.get(parent.filePath)
-    if (list) list.push(task)
-    else subtasksByParent.set(parent.filePath, [task])
-  }
-  for (const list of subtasksByParent.values()) list.sort(byOrder)
+/** Tasks in the order of `paths`; the others keep their place at the end. */
+export function inOrder(tasks: TaskItem[], paths: string[]): TaskItem[] {
+  const place = new Map(paths.map((path, index) => [path, index]))
+  const placeOf = (task: TaskItem) => place.get(task.filePath) ?? paths.length
+  return [...tasks].sort((left, right) => placeOf(left) - placeOf(right))
+}
 
-  return { columns, subtasksByParent, taskByPath, columnOfTask }
+export interface TableGroupModel {
+  /** Name of the board. */
+  board: string
+  open: TaskItem[]
+  /** Finished and cancelled, newest first. */
+  closed: TaskItem[]
+  /** Every task of the board, filtered or not. */
+  count: number
+}
+
+/** The Tabla: the tasks of each board, open first. */
+export function buildTableGroups(
+  lists: readonly TaskBoardList[],
+  index: TaskIndex,
+  visible: ReadonlySet<string> | null,
+  pending: PendingPlacement | null,
+): TableGroupModel[] {
+  const tasksOf = (paths: string[]) => paths
+    .flatMap((path) => index.taskByPath.get(path) ?? [])
+    .filter((task) => !visible || visible.has(task.filePath))
+  return lists.map((list) => {
+    const open = tasksOf(list.openPaths)
+    return {
+      board: list.board,
+      open: pending?.column === list.board ? inOrder(open, pending.orderedPaths) : open,
+      closed: tasksOf(list.closedPaths),
+      count: list.openPaths.length + list.closedPaths.length,
+    }
+  })
 }
 
 /** Done and total subtasks: the backend's counts, or the listed ones. */
@@ -308,27 +267,17 @@ export function subtaskProgress(task: TaskItem, subtasks: readonly TaskItem[]): 
   return { done: subtasks.filter((subtask) => subtask.state === 'Finalizada').length, total: subtasks.length }
 }
 
-/**
- * Order of the destination column after a drop at `visibleIndex` among the
- * other shown tasks. Hidden tasks (search, filters) keep their places. Null
- * when the task would stay where it is.
- */
-export function placementOrder(column: BoardColumnModel, draggedPath: string, visibleIndex: number): string[] | null {
-  const others = column.allRoots.filter((task) => task.filePath !== draggedPath)
-  const shownOthers = column.tasks.filter((task) => task.filePath !== draggedPath)
-  let insertAt = others.length
-  if (visibleIndex < shownOthers.length) {
-    const before = others.findIndex((task) => task.filePath === shownOthers[Math.max(0, visibleIndex)].filePath)
-    if (before >= 0) insertAt = before
-  } else if (shownOthers.length) {
-    const after = others.findIndex((task) => task.filePath === shownOthers[shownOthers.length - 1].filePath)
-    if (after >= 0) insertAt = after + 1
-  }
-  const ordered = others.map((task) => task.filePath)
-  ordered.splice(insertAt, 0, draggedPath)
-  const current = column.allRoots.map((task) => task.filePath)
-  if (current.length === ordered.length && current.every((path, index) => path === ordered[index])) return null
-  return ordered
+/** The shown list after a drop at `index` among the others; null when nothing moves. */
+export function placementOrder(shown: readonly string[], dragged: string, index: number): string[] | null {
+  const ordered = shown.filter((item) => item !== dragged)
+  ordered.splice(Math.min(Math.max(0, index), ordered.length), 0, dragged)
+  const unchanged = shown.length === ordered.length && shown.every((item, position) => item === ordered[position])
+  return unchanged ? null : ordered
+}
+
+/** The state of a task as the interface names it. */
+export function stateColumnOf(columns: readonly TaskStateColumn[], state: TaskState): TaskStateColumn | null {
+  return columns.find((column) => column.state === state) ?? null
 }
 
 export function prefersReducedMotion(): boolean {

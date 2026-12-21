@@ -5,18 +5,6 @@
  * values; it never computes dates, slack or work order.
  */
 
-/** Kind of a column for the planner (`TaskColumnKind`). */
-export type TaskColumnKind =
-  | 'notes'
-  | 'current-sprint'
-  | 'next-sprint'
-  | 'next-division'
-  | 'refine'
-  | 'review'
-  | 'blocked'
-  | 'overdue'
-  | 'custom'
-
 /** Workday, sprints and divisions of a board (`TaskBoardPlanDto`). */
 export interface TaskBoardPlan {
   /** Minutes since midnight, in steps of 30. */
@@ -70,10 +58,26 @@ export interface TaskPaletteColor {
   color: string
 }
 
-/** Column kinds the column dialog offers, with their labels. */
-export interface TaskColumnKindOption {
-  kind: TaskColumnKind
+/** Names the color of a state (`data-state`). */
+export type TaskStateKey = 'pending' | 'in-progress' | 'blocked' | 'completed' | 'cancelled'
+
+/** A state of the tasks: the columns every board has, in order. */
+export interface TaskStateColumn {
+  state: 'Pendiente' | 'En progreso' | 'Bloqueada' | 'Finalizada' | 'Cancelada'
+  key: TaskStateKey
+  /** «Bloqueado», «Completado»…: what the interface shows. */
   label: string
+  /** Finished and cancelled tasks. */
+  archived: boolean
+}
+
+/** The tasks of a board, by path. Subtasks are listed by their task. */
+export interface TaskBoardList {
+  board: string
+  /** Open tasks in the order the person gave them. */
+  openPaths: string[]
+  /** Finished and cancelled tasks, newest first. */
+  closedPaths: string[]
 }
 
 // ---------------------------------------------------------------------------
@@ -139,9 +143,7 @@ export interface TaskArchiveRow {
   path: string
   title: string
   board: string
-  /** Column the task came from; empty, «Sin grupo». */
-  group: string
-  groupColor: string | null
+  boardColor: string | null
   priority: 'Baja' | 'Media' | 'Alta' | 'Urgente' | 'Atrasado'
   project: string | null
   assignees: string[]

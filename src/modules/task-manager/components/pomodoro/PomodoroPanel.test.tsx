@@ -5,30 +5,10 @@ import { PomodoroPanel } from './PomodoroPanel'
 import type { PomodoroPanelProps } from './PomodoroPanel'
 import type { PomodoroAction, PomodoroPreset, PomodoroToday } from '../../services/taskManagerService'
 import type { Board, PomodoroState, TaskItem } from '../../types/taskManagerTypes'
-
-const PLAN: Board['plan'] = {
-  dayStartMinutes: 540,
-  dayEndMinutes: 1080,
-  workDays: [true, true, true, true, true, false, false],
-  sprintWeeks: 2,
-  sprintStartWeekday: 0,
-  divisionsPerYear: 4,
-  divisionPrefix: 'Q',
-  yearStartMonth: 1,
-}
+import { COLUMNS, makeBoard } from '../../testFixtures'
 
 function board(name: string, inProgress: number, pending: number): Board {
-  return {
-    name,
-    color: '#4fd1c5',
-    activityHoursPerDay: 8,
-    plan: PLAN,
-    members: [],
-    projects: [],
-    counts: { active: inProgress + pending, inProgress, pending },
-    nextMemberColor: '#6c8eff',
-    nextProjectColor: '#6c8eff',
-  }
+  return makeBoard(name, { counts: { active: inProgress + pending, inProgress, pending } })
 }
 
 function task(title: string, overrides: Partial<TaskItem> = {}): TaskItem {
@@ -44,12 +24,11 @@ function task(title: string, overrides: Partial<TaskItem> = {}): TaskItem {
     endDate: '',
     dynamicEndDate: false,
     board: 'default',
-    group: 'Sprint Actual',
     priority: 'Alta',
     dedicatedHours: 0,
     estimatedHours: 0,
     deviationHours: 0,
-    parentTaskName: '',
+    parentPath: null,
     order: 0,
     preview: '',
     ...overrides,
@@ -100,8 +79,8 @@ const TODAY: PomodoroToday = {
 const BOARDS = [board('default', 2, 1), board('facultad', 0, 0)]
 const TASKS = [
   task('Reconstrucción de API'),
-  task('Conciliación con Rapipago', { group: 'En Revisión', priority: 'Media' }),
-  task('Software extraccion', { state: 'Pendiente', group: 'A Refinar', priority: 'Urgente' }),
+  task('Conciliación con Rapipago', { priority: 'Media' }),
+  task('Software extraccion', { state: 'Pendiente', priority: 'Urgente' }),
   task('Bloqueada', { state: 'Bloqueada' }),
 ]
 
@@ -114,6 +93,7 @@ function renderPanel(props: Partial<PomodoroPanelProps> = {}) {
       presets={PRESETS}
       today={TODAY}
       boards={BOARDS}
+      columns={COLUMNS}
       tasks={TASKS}
       onAction={onAction}
       onNotify={onNotify}
@@ -220,7 +200,7 @@ describe('PomodoroPanel', () => {
     const { onAction } = renderPanel({ state: pomodoro({ selectedTaskPath: 'task-mannager/default/Software extraccion.md' }) })
     const card = linkedCard()
     expect(within(card).getByText('El foco de esta sesión se registra en esta tarea.')).toBeDefined()
-    expect(within(card).getByText(/default · A Refinar/)).toBeDefined()
+    expect(within(card).getByText(/default · Pendiente/)).toBeDefined()
     expect(within(card).getByRole('button', { name: /Software extraccion.*Vinculada/, pressed: true })).toBeDefined()
     fireEvent.click(within(card).getByRole('button', { name: 'Desvincular' }))
     expect(onAction).toHaveBeenLastCalledWith({ kind: 'select-task', taskPath: null })
@@ -240,7 +220,7 @@ describe('PomodoroPanel', () => {
     expect(within(card).getByRole('button', { name: 'Tablero: facultad. Cambiar' })).toBeDefined()
     expect(within(card).getByText('Sin tareas activas en «facultad»')).toBeDefined()
     expect(within(card).getByText('Reconstrucción de API')).toBeDefined()
-    expect(within(card).getByText(/default · Sprint Actual/)).toBeDefined()
+    expect(within(card).getByText(/default · En progreso/)).toBeDefined()
   })
 
   it('closes the board menu with Escape', () => {

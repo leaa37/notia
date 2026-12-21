@@ -12,8 +12,7 @@ function row(index: number, overrides: Partial<TaskArchiveRow> = {}): TaskArchiv
     path: `task-mannager/default/T${index}.md`,
     title: `Tarea ${index}`,
     board: 'default',
-    group: 'Sprint Actual',
-    groupColor: '#4fd1c5',
+    boardColor: '#4fd1c5',
     priority: 'Media',
     project: null,
     assignees: [],
@@ -58,11 +57,11 @@ const selectionBar = () => screen.getByRole('group', { name: 'Acciones sobre la 
 afterEach(cleanup)
 
 describe('TaskArchiveView', () => {
-  it('shows the rows with their group, priority and muted empty values', () => {
+  it('shows the rows with their board, priority and muted empty values', () => {
     const { container } = renderArchive({
       rows: [
         row(1, { hoursLabel: '6 / 16 h', period: '12 oct – 25 oct', priority: 'Urgente' }),
-        row(2, { group: '', groupColor: null }),
+        row(2, { board: 'Equipo', boardColor: null }),
       ],
       total: 56,
     })
@@ -71,7 +70,7 @@ describe('TaskArchiveView', () => {
     expect(screen.getByText('Más recientes')).toBeDefined()
     expect(screen.getByText('6 / 16 h')).toBeDefined()
     expect(screen.getByText('12 oct – 25 oct')).toBeDefined()
-    expect(screen.getByText('Sin grupo')).toBeDefined()
+    expect(screen.getByText('Equipo')).toBeDefined()
     expect(screen.getByText('—').className).toContain('is-empty')
     expect(screen.getByText('Sin fechas').className).toContain('is-empty')
     expect(container.querySelector('[data-priority="urgent"]')?.textContent).toBe('Urgente')
@@ -167,10 +166,10 @@ describe('TaskArchiveView', () => {
   it('shows every cancelled row with the origin note and icon', () => {
     const { container } = renderArchive({ kind: 'cancelled', rows: rows(25), total: 25 })
     expect(screen.getByRole('heading', { name: 'Canceladas' })).toBeDefined()
-    expect(screen.getByText('Grupo de origen')).toBeDefined()
+    expect(screen.getByRole('columnheader', { name: 'Tablero' })).toBeDefined()
     expect(screen.getAllByRole('row').length).toBe(26)
     expect(screen.getByText('Mostrando 25 de 25')).toBeDefined()
-    expect(screen.getByText('Recuperar devuelve la tarea a su grupo de origen.')).toBeDefined()
+    expect(screen.getByText('Recuperar devuelve la tarea a Pendiente.')).toBeDefined()
     expect(screen.queryByRole('button', { name: /Cargar/ })).toBeNull()
     expect(container.querySelectorAll('.tm-archive-icon.is-cancelled').length).toBe(25)
   })

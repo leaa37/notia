@@ -4,10 +4,16 @@ import { useConfirmationEngine } from '../../../context/confirmation/useConfirma
 import { NotiaButton } from '../../../components/common/NotiaButton'
 import type { LibraryContext } from '../../../services/contexts/libraryContexts'
 import { notiaTimer } from '../../../services/runtime/notiaLogger'
-import type { Group, TaskItem, TaskManagerChatContext, TaskManagerVaultRef } from '../types/taskManagerTypes'
+import type { TaskItem, TaskManagerChatContext, TaskManagerVaultRef } from '../types/taskManagerTypes'
 import type { ManagementRequest } from '../types/managementTypes'
-import type { TaskBoardIntent } from '../services/taskManagerService'
-import { loadBoardViewPreferences, saveBoardViewPreferences, type TaskBoardViewMode } from '../services/taskManagerStorage'
+import { canImportTasks, type TaskBoardIntent } from '../services/taskManagerService'
+import {
+  loadBoardViewPreferences,
+  loadCollapsedTableBoards,
+  saveBoardViewPreferences,
+  saveCollapsedTableBoards,
+  type TaskBoardViewMode,
+} from '../services/taskManagerStorage'
 import {
   archiveFilterOptions,
   filterArchiveRows,
@@ -20,19 +26,22 @@ import {
 import { useTaskManager } from '../hooks/useTaskManager'
 import { DEFAULT_MANAGEMENT_REQUEST, useManagementView } from '../hooks/useManagementView'
 import { TaskManagerHeader } from './shell/TaskManagerHeader'
-import { CANCELLED_TAB_ID, FINISHED_TAB_ID, POMODORO_TAB_ID, TaskManagerTabs } from './shell/TaskManagerTabs'
+import { CANCELLED_TAB_ID, FINISHED_TAB_ID, POMODORO_TAB_ID, TABLE_TAB_ID, TaskManagerTabs } from './shell/TaskManagerTabs'
 import { TaskFilterRow, type FilterField } from './shell/TaskFilterRow'
 import { TaskToasts } from './shell/TaskToasts'
 import { TaskKanbanView } from './board/TaskKanbanView'
-import { TaskListView } from './list/TaskListView'
+import { TaskTableView } from './table/TaskTableView'
 import { TaskManagementView } from './management/TaskManagementView'
 import { TaskArchiveView } from './archive/TaskArchiveView'
 import { PomodoroPanel } from './pomodoro/PomodoroPanel'
 import { BoardEditDialog } from './dialogs/BoardEditDialog'
 import { BoardPeopleDrawer } from './people/BoardPeopleDrawer'
-import { GroupDialog } from './dialogs/GroupDialog'
+import { NewTaskDialog } from './dialogs/NewTaskDialog'
 import { TaskCommentDialog } from './dialogs/TaskCommentDialog'
+import { TaskImportDialog } from './dialogs/TaskImportDialog'
 import { TaskSourceDialog, type TaskSourceDialogState } from './dialogs/TaskSourceDialog'
+import { TaskWorkflowDialog } from './workflow/TaskWorkflowDialog'
+import { WorkflowsDialog } from './workflow/WorkflowsDialog'
 import { TaskManagerPhone } from './phone/TaskManagerPhone'
 import { useNarrowContainer } from '../../../hooks/useNarrowContainer'
 import '../styles/taskManagerTokens.css'
@@ -41,7 +50,7 @@ import '../styles/taskShell.css'
 
 export type { TaskManagerChatContext } from '../types/taskManagerTypes'
 
-// The column and ticket dialogs still use MUI fields.
+// The ticket dialogs still use MUI fields.
 const theme = createTheme({
   palette: {
     mode: 'dark',
@@ -69,10 +78,13 @@ interface TaskManagerAppProps {
   contexts?: LibraryContext[]
 }
 
-const STATE_OPTIONS = ['Pendiente', 'En progreso', 'Bloqueada']
 /** Below this view width the Task Manager shows the phone boards of the canvas. */
 const PHONE_MAX_WIDTH = 600
-const PRIORITY_OPTIONS = ['Atrasado', 'Urgente', 'Alta', 'Media', 'Baja']
+const PRIORITY_FILTER = asOptions(['Atrasado', 'Urgente', 'Alta', 'Media', 'Baja'])
+
+function asOptions(values: readonly string[]): FilterField['options'] {
+  return values.map((value) => ({ value, label: value }))
+}
 
 /** «C:/Users/…/gaia» without the `//?/` prefix of extended Windows paths. */
 function readablePath(path: string): string {
@@ -144,17 +156,21 @@ function TaskManagerAppComponent({
     [visibleTasks],
   )
 
-  const activeBoard = settings.boards.find((board) => board.name === activeTab) ?? null
-  const boardGroups = useMemo(
-    () => settings.groups.filter((group) => (group.board ?? 'default') === activeTab),
-    [activeTab, settings.groups],
+  const boards = useMemo(
+    () => settings.boards.filter((board) => !publishedBoardNameSet || publishedBoardNameSet.has(board.name.trim().toLowerCase())),
+    [publishedBoardNameSet, settings.boards],
   )
-  // Open tasks of the board, and the finished subtasks of their checklists.
-  const boardTasks = useMemo(() => visibleTasks.filter((task) => (
-    task.board === activeTab
-      && task.state !== 'Cancelada'
-      && (task.state !== 'Finalizada' || Boolean(task.parentTaskName.trim()))
-  )), [activeTab, visibleTasks])
+  const lists = useMemo(
+    () => snapshot.lists.filter((list) => !publishedBoardNameSet || publishedBoardNameSet.has(list.board.trim().toLowerCase())),
+    [publishedBoardNameSet, snapshot.lists],
+  )
+  const activeBoard = boards.find((board) => board.name === activeTab) ?? null
+  const isTableTab = activeTab === TABLE_TAB_ID
+  // What the search and the filters work on: a board, or all of them in the Tabla.
+  const scopeTasks = useMemo(
+    () => (activeBoard ? visibleTasks.filter((task) => task.board === activeBoard.name) : visibleTasks),
+    [activeBoard, visibleTasks],
+  )
 
   useEffect(() => {
     onActivePanelChange?.(activeTab)
@@ -188,31 +204,37 @@ function TaskManagerAppComponent({
   // --- View of the board: remembered per board on this device -------------
   const [viewMode, setViewMode] = useState<TaskBoardViewMode>('board')
   const [collapsedBoard, setCollapsedBoard] = useState<Record<string, boolean>>({})
-  const [collapsedList, setCollapsedList] = useState<Record<string, boolean>>({})
   useEffect(() => {
     const preferences = loadBoardViewPreferences(activeTab)
     setViewMode(preferences.mode ?? 'board')
     setCollapsedBoard(preferences.collapsedBoard ?? {})
-    setCollapsedList(preferences.collapsedList ?? {})
   }, [activeTab])
   const changeViewMode = useCallback((mode: TaskBoardViewMode) => {
     setViewMode(mode)
     saveBoardViewPreferences(activeTab, { mode })
   }, [activeTab])
-  const toggleCollapsedBoard = useCallback((groupName: string, collapsed: boolean) => {
+  const toggleCollapsedBoard = useCallback((columnKey: string, collapsed: boolean) => {
     setCollapsedBoard((current) => {
-      const next = { ...current, [groupName]: collapsed }
+      const next = { ...current, [columnKey]: collapsed }
       saveBoardViewPreferences(activeTab, { collapsedBoard: next })
       return next
     })
   }, [activeTab])
-  const toggleCollapsedList = useCallback((groupName: string, collapsed: boolean) => {
-    setCollapsedList((current) => {
-      const next = { ...current, [groupName]: collapsed }
-      saveBoardViewPreferences(activeTab, { collapsedList: next })
+  const [collapsedTable, setCollapsedTable] = useState(loadCollapsedTableBoards)
+  const toggleCollapsedTable = useCallback((boardName: string, collapsed: boolean) => {
+    setCollapsedTable((current) => {
+      const next = { ...current, [boardName]: collapsed }
+      saveCollapsedTableBoards(next)
       return next
     })
-  }, [activeTab])
+  }, [])
+
+  /** Opens a board, on a view when one is asked for. */
+  const selectBoard = (name: string, mode?: TaskBoardViewMode) => {
+    if (mode) saveBoardViewPreferences(name, { mode })
+    if (mode && name === activeTab) setViewMode(mode)
+    manager.setActiveTab(name)
+  }
 
   // --- Search and filters: they only choose what shows --------------------
   const [filters, setFilters] = useState<TaskFilters>(NO_TASK_FILTERS)
@@ -221,45 +243,52 @@ function TaskManagerAppComponent({
     setFilters((current) => ({ ...NO_TASK_FILTERS, query: current.query }))
   }, [activeTab])
   const archiveRows = activeTab === FINISHED_TAB_ID ? snapshot.archive.finished : snapshot.archive.cancelled
-  const filteredBoardTasks = useMemo(() => filterTasks(boardTasks, filters), [boardTasks, filters])
+  const filtering = hasTaskFilters(filters)
+  const filteredTasks = useMemo(() => filterTasks(scopeTasks, filters), [filters, scopeTasks])
+  const visiblePaths = useMemo(
+    () => (filtering ? new Set(filteredTasks.map((task) => task.filePath)) : null),
+    [filteredTasks, filtering],
+  )
   const filteredArchiveRows = useMemo(() => filterArchiveRows(archiveRows, filters), [archiveRows, filters])
   const filterFields = useMemo<FilterField[]>(() => {
     if (isArchiveTab) {
       const options = archiveFilterOptions(archiveRows)
       return [
-        { key: 'group', label: 'Grupo', allLabel: 'Todos', options: options.groups },
-        { key: 'priority', label: 'Prioridad', allLabel: 'Todas', options: PRIORITY_OPTIONS },
-        { key: 'project', label: 'Proyecto', allLabel: 'Todos', options: options.projects },
-        { key: 'person', label: 'Persona', allLabel: 'Todas', options: options.people },
+        { key: 'board', label: 'Tablero', allLabel: 'Todos', options: asOptions(options.boards) },
+        { key: 'priority', label: 'Prioridad', allLabel: 'Todas', options: PRIORITY_FILTER },
+        { key: 'project', label: 'Proyecto', allLabel: 'Todos', options: asOptions(options.projects) },
+        { key: 'person', label: 'Persona', allLabel: 'Todas', options: asOptions(options.people) },
       ]
     }
-    const options = taskFilterOptions(boardTasks)
+    const options = taskFilterOptions(scopeTasks)
     return [
-      { key: 'state', label: 'Estado', allLabel: 'Todos', options: STATE_OPTIONS },
-      { key: 'priority', label: 'Prioridad', allLabel: 'Todas', options: PRIORITY_OPTIONS },
-      { key: 'project', label: 'Proyecto', allLabel: 'Todos', options: activeBoard?.projects.map((project) => project.name) ?? options.projects },
-      { key: 'person', label: 'Persona', allLabel: 'Todas', options: activeBoard?.members.map((member) => member.name) ?? options.people },
+      { key: 'state', label: 'Estado', allLabel: 'Todos', options: snapshot.columns.map((column) => ({ value: column.state, label: column.label })) },
+      ...(activeBoard ? [] : [{ key: 'board' as const, label: 'Tablero', allLabel: 'Todos', options: asOptions(boards.map((board) => board.name)) }]),
+      { key: 'priority', label: 'Prioridad', allLabel: 'Todas', options: PRIORITY_FILTER },
+      { key: 'project', label: 'Proyecto', allLabel: 'Todos', options: asOptions(activeBoard?.projects.map((project) => project.name) ?? options.projects) },
+      { key: 'person', label: 'Persona', allLabel: 'Todas', options: asOptions(activeBoard?.members.map((member) => member.name) ?? options.people) },
     ]
-  }, [activeBoard, archiveRows, boardTasks, isArchiveTab])
+  }, [activeBoard, archiveRows, boards, isArchiveTab, scopeTasks, snapshot.columns])
   const searching = filters.query.trim().length > 0
   const resultCount = !searching
     ? null
     : isArchiveTab
       ? filteredArchiveRows.length
-      : filteredBoardTasks.filter((task) => !task.parentTaskName.trim()).length
+      : filteredTasks.filter((task) => !task.parentPath).length
 
   // The phone searches by words only: the desktop filters have no controls there.
-  const phoneTasks = useMemo(
-    () => (isPhone ? filterTasks(boardTasks, { ...NO_TASK_FILTERS, query: filters.query }) : boardTasks),
-    [boardTasks, filters.query, isPhone],
-  )
-  const phoneResultCount = filters.query.trim() ? phoneTasks.filter((task) => !task.parentTaskName.trim()).length : null
-  // The phone has its own Archivo and Pomodoro sections: it always shows a board.
-  const firstBoardName = settings.boards[0]?.name ?? null
+  const phoneQuery = filters.query
+  const phoneVisible = useMemo(() => {
+    if (!isPhone || !phoneQuery.trim()) return null
+    return new Set(filterTasks(scopeTasks, { ...NO_TASK_FILTERS, query: phoneQuery }).map((task) => task.filePath))
+  }, [isPhone, phoneQuery, scopeTasks])
+  // The phone has its own Archivo and Pomodoro sections: it shows a board or the Tabla.
+  const hasBoards = boards.length > 0
+  const showsPhone = isPhone && hasBoards
   const { setActiveTab } = manager
   useEffect(() => {
-    if (isPhone && !activeBoard && firstBoardName) setActiveTab(firstBoardName)
-  }, [activeBoard, firstBoardName, isPhone, setActiveTab])
+    if (showsPhone && !activeBoard && !isTableTab) setActiveTab(TABLE_TAB_ID)
+  }, [activeBoard, isTableTab, setActiveTab, showsPhone])
 
   // --- Management --------------------------------------------------------
   const [managementRequest, setManagementRequest] = useState<ManagementRequest>(DEFAULT_MANAGEMENT_REQUEST)
@@ -275,6 +304,10 @@ function TaskManagerAppComponent({
   const [sourceDialog, setSourceDialog] = useState<TaskSourceDialogState | null>(null)
   const [commentTask, setCommentTask] = useState<TaskItem | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [workflowTaskPath, setWorkflowTaskPath] = useState<string | null>(null)
+  const workflowTask = workflowTaskPath ? snapshot.tasks.find((task) => task.filePath === workflowTaskPath) ?? null : null
+  const [showsWorkflows, setShowsWorkflows] = useState(false)
+  const [showsImport, setShowsImport] = useState(false)
 
   const openTask = useCallback((task: TaskItem) => {
     if (!settings.activeVaultPath) return
@@ -321,11 +354,11 @@ function TaskManagerAppComponent({
     setCommentTask(null)
   }, [manager])
 
-  // --- Board and column actions -------------------------------------------
+  // --- Board actions -------------------------------------------
   const removeBoard = useCallback(async (boardName: string) => {
     const accepted = await confirm({
       title: 'Eliminar tablero',
-      message: `¿Eliminar el tablero «${boardName}»? Solo se puede eliminar un tablero sin tareas ni columnas.`,
+      message: `¿Eliminar el tablero «${boardName}»? Solo se puede eliminar un tablero sin tareas.`,
       confirmLabel: 'Eliminar',
       cancelLabel: 'Cancelar',
       tone: 'danger',
@@ -338,17 +371,6 @@ function TaskManagerAppComponent({
     if (activeBoard) await removeBoard(activeBoard.name)
   }, [activeBoard, removeBoard])
 
-  const removeGroup = useCallback(async (group: Group) => {
-    const accepted = await confirm({
-      title: 'Eliminar columna',
-      message: `¿Eliminar la columna «${group.name}»? Solo se puede eliminar una columna sin tareas.`,
-      confirmLabel: 'Eliminar',
-      cancelLabel: 'Cancelar',
-      tone: 'danger',
-    })
-    if (accepted) await manager.removeGroup(group)
-  }, [confirm, manager])
-
   const intent = useCallback((value: TaskBoardIntent) => manager.executeIntent(value), [manager])
   const quietIntent = useCallback(async (value: TaskBoardIntent) => {
     try {
@@ -358,7 +380,7 @@ function TaskManagerAppComponent({
     }
   }, [manager])
 
-  const canCreateTask = Boolean(activeBoard) && !isArchiveTab && activeTab !== POMODORO_TAB_ID
+  const canCreateTask = boards.length > 0 && !isArchiveTab && activeTab !== POMODORO_TAB_ID
 
   // «Eliminar definitivamente» of the phone's Archivo: there is no undo.
   const deleteArchived = useCallback(async (taskPath: string) => {
@@ -377,7 +399,8 @@ function TaskManagerAppComponent({
       state={settings.pomodoro}
       presets={manager.pomodoroPresets}
       today={manager.pomodoroToday}
-      boards={settings.boards.filter((board) => !publishedBoardNameSet || publishedBoardNameSet.has(board.name.toLowerCase()))}
+      boards={boards}
+      columns={snapshot.columns}
       tasks={openTasks}
       onAction={manager.runPomodoro}
       onNotify={setNotice}
@@ -394,7 +417,7 @@ function TaskManagerAppComponent({
         searchRef.current?.focus()
       } else if ((event.key === 'n' || event.key === 'N') && canCreateTask) {
         event.preventDefault()
-        void manager.createTask()
+        manager.openNewTask()
       }
     }
     window.addEventListener('keydown', handleKey)
@@ -406,41 +429,35 @@ function TaskManagerAppComponent({
     onOpenTask: openTask,
     onEditSource: (task: TaskItem) => void editSource(task),
     onComment: setCommentTask,
+    onOpenWorkflow: (task: TaskItem) => setWorkflowTaskPath(task.filePath),
     onOpenPeoplePanel: manager.openPeoplePanel,
   }
-  const boardViewProps = activeBoard ? {
-    ...boardActions,
-    board: activeBoard,
-    groups: boardGroups,
-    tasks: filteredBoardTasks,
-    allTasks: boardTasks,
-    searchActive: hasTaskFilters(filters),
-    showDescriptions: true,
+  const viewData = {
+    boards,
+    columns: snapshot.columns,
+    lists,
+    tasks: visibleTasks,
     flashTaskId: manager.flashTaskId,
-    canEdit: true,
-    onCreateTask: (groupName: string) => void manager.createTask(groupName),
-    onCreateGroup: manager.openGroupCreateDialog,
-    onEditGroup: manager.openGroupEditDialog,
-    onDeleteGroup: (group: Group) => void removeGroup(group),
-  } : null
+    onNewTask: manager.openNewTask,
+  }
+  const peopleBoard = boards.find((board) => board.name === manager.peoplePanel.board) ?? null
+  const openWorkflows = canManageBoards ? () => setShowsWorkflows(true) : undefined
+  const openImport = canManageBoards && canImportTasks() ? () => setShowsImport(true) : undefined
 
   return (
     <ThemeProvider theme={theme}>
       <div ref={setRootElement} className={`tareas-root tm-shell${embedded ? ' is-embedded' : ''}${isPhone ? ' is-phone' : ''}`}>
-        {isPhone && activeBoard ? (
+        {showsPhone ? (
           <TaskManagerPhone
             {...boardActions}
-            boards={settings.boards.filter((board) => !publishedBoardNameSet || publishedBoardNameSet.has(board.name.trim().toLowerCase()))}
+            {...viewData}
             board={activeBoard}
-            groups={boardGroups}
-            tasks={phoneTasks}
-            allTasks={boardTasks}
+            visible={phoneVisible}
             query={filters.query}
             onQueryChange={(query) => setFilters((current) => ({ ...current, query }))}
-            resultCount={phoneResultCount}
             viewMode={viewMode}
-            onViewModeChange={changeViewMode}
-            flashTaskId={manager.flashTaskId}
+            collapsed={collapsedTable}
+            onToggleCollapsed={toggleCollapsedTable}
             archive={snapshot.archive}
             finishedCount={snapshot.finishedCount}
             pomodoroRunning={settings.pomodoro.runState === 'running'}
@@ -451,16 +468,18 @@ function TaskManagerAppComponent({
             context={manager.context}
             generation={snapshot.generation}
             canManageBoards={canManageBoards}
-            onSelectBoard={manager.setActiveTab}
-            onEditBoard={() => manager.openBoardEditDialog(activeBoard)}
+            onSelectBoard={selectBoard}
+            onSelectTable={() => manager.setActiveTab(TABLE_TAB_ID)}
+            onEditBoard={manager.openBoardEditDialog}
             onNewBoard={manager.openBoardCreateDialog}
-            onCreateTask={(groupName) => void manager.createTask(groupName)}
+            onOpenWorkflows={openWorkflows}
+            onImport={openImport}
             onUndo={() => void manager.undo()}
             onRestore={(taskPath) => void quietIntent({ kind: 'restore-tasks', taskPaths: [taskPath] })}
             onDeleteArchived={(taskPath) => void deleteArchived(taskPath)}
           />
         ) : null}
-        {isPhone && activeBoard ? null : (<>
+        {showsPhone ? null : (<>
         <TaskManagerHeader
           library={libraryLabel(settings.activeVaultPath)}
           board={activeBoard}
@@ -471,7 +490,9 @@ function TaskManagerAppComponent({
           onEditBoard={() => activeBoard && manager.openBoardEditDialog(activeBoard)}
           onNewBoard={manager.openBoardCreateDialog}
           onDeleteBoard={() => void removeActiveBoard()}
-          onNewTask={() => void manager.createTask()}
+          onOpenWorkflows={openWorkflows}
+          onImport={openImport}
+          onNewTask={() => manager.openNewTask()}
         />
 
         {manager.publicationConflict ? (
@@ -489,7 +510,7 @@ function TaskManagerAppComponent({
         ) : null}
 
         <TaskManagerTabs
-          boards={settings.boards}
+          boards={boards}
           activeTab={activeTab}
           finishedCount={snapshot.finishedCount}
           cancelledCount={snapshot.cancelledCount}
@@ -513,11 +534,30 @@ function TaskManagerAppComponent({
         ) : null}
 
         <div className="tm-content">
-          {boardViewProps && viewMode === 'board' ? (
-            <TaskKanbanView {...boardViewProps} collapsed={collapsedBoard} onToggleCollapsed={toggleCollapsedBoard} />
+          {isTableTab && boards.length > 0 ? (
+            <TaskTableView
+              {...boardActions}
+              {...viewData}
+              visible={visiblePaths}
+              collapsed={collapsedTable}
+              onToggleCollapsed={toggleCollapsedTable}
+              canManageBoards={canManageBoards}
+              onOpenBoard={manager.setActiveTab}
+              onNewBoard={manager.openBoardCreateDialog}
+              onEditBoard={manager.openBoardEditDialog}
+              onDeleteBoard={(board) => void removeBoard(board.name)}
+            />
           ) : null}
-          {boardViewProps && viewMode === 'list' ? (
-            <TaskListView {...boardViewProps} collapsed={collapsedList} onToggleCollapsed={toggleCollapsedList} />
+          {activeBoard && viewMode === 'board' ? (
+            <TaskKanbanView
+              {...boardActions}
+              {...viewData}
+              board={activeBoard}
+              visible={visiblePaths}
+              showDescriptions
+              collapsed={collapsedBoard}
+              onToggleCollapsed={toggleCollapsedBoard}
+            />
           ) : null}
           {activeBoard && viewMode === 'management' ? (
             <TaskManagementView
@@ -546,8 +586,16 @@ function TaskManagerAppComponent({
             />
           ) : null}
           {activeTab === POMODORO_TAB_ID ? pomodoroPanel : null}
-          {!activeBoard && !isArchiveTab && activeTab !== POMODORO_TAB_ID && !manager.isLoading ? (
-            <p className="tm-empty">{settings.activeVaultPath ? 'No hay tableros todavía.' : 'Abrí una biblioteca para usar Task Manager.'}</p>
+          {boards.length === 0 && !isArchiveTab && activeTab !== POMODORO_TAB_ID && !manager.isLoading ? (
+            <div className="tm-empty">
+              <p>{settings.activeVaultPath ? 'No hay tableros todavía.' : 'Abrí una biblioteca para usar Task Manager.'}</p>
+              {settings.activeVaultPath && canManageBoards ? (
+                <div className="tm-empty-actions">
+                  <NotiaButton variant="primary" onClick={manager.openBoardCreateDialog}>Nuevo tablero</NotiaButton>
+                  {openImport ? <NotiaButton onClick={openImport}>Importar desde Obsidian</NotiaButton> : null}
+                </div>
+              ) : null}
+            </div>
           ) : null}
         </div>
         </>)}
@@ -572,27 +620,63 @@ function TaskManagerAppComponent({
 
         <BoardPeopleDrawer
           open={manager.peoplePanel.open}
-          board={activeBoard}
+          board={peopleBoard}
           palette={snapshot.palette}
           initialTab={manager.peoplePanel.tab}
           onClose={manager.closePeoplePanel}
-          onAddMember={async (name) => { await intent({ kind: 'add-board-member', board: activeBoard?.name ?? '', name }) }}
-          onRemoveMember={async (name) => { await intent({ kind: 'remove-board-member', board: activeBoard?.name ?? '', name }) }}
-          onAddProject={async (name, color) => { await intent({ kind: 'add-board-project', board: activeBoard?.name ?? '', name, color }) }}
-          onRemoveProject={async (name) => { await intent({ kind: 'remove-board-project', board: activeBoard?.name ?? '', name }) }}
+          onAddMember={async (name) => { await intent({ kind: 'add-board-member', board: manager.peoplePanel.board, name }) }}
+          onRemoveMember={async (name) => { await intent({ kind: 'remove-board-member', board: manager.peoplePanel.board, name }) }}
+          onAddProject={async (name, color) => { await intent({ kind: 'add-board-project', board: manager.peoplePanel.board, name, color }) }}
+          onRemoveProject={async (name) => { await intent({ kind: 'remove-board-project', board: manager.peoplePanel.board, name }) }}
         />
 
-        <GroupDialog
-          open={manager.groupDialog.open}
-          mode={manager.groupDialog.mode}
-          group={manager.groupDialog.group}
-          boards={settings.boards}
-          activeBoard={activeTab}
-          columnKinds={snapshot.columnKinds}
-          onClose={manager.closeGroupDialog}
-          onSubmit={manager.submitGroupDialog}
-          onDelete={() => manager.groupDialog.group && void removeGroup(manager.groupDialog.group)}
-        />
+        {manager.newTask ? (
+          <NewTaskDialog
+            preset={manager.newTask}
+            boards={boards}
+            columns={snapshot.columns}
+            tasks={visibleTasks}
+            workflows={snapshot.workflows}
+            onSubmit={intent}
+            onClose={manager.closeNewTask}
+          />
+        ) : null}
+
+        {workflowTask && manager.context ? (
+          <TaskWorkflowDialog
+            key={workflowTask.filePath}
+            task={workflowTask}
+            context={manager.context}
+            generation={snapshot.generation}
+            onIntent={intent}
+            onManageWorkflows={openWorkflows ? () => {
+              setWorkflowTaskPath(null)
+              openWorkflows()
+            } : undefined}
+            onClose={() => setWorkflowTaskPath(null)}
+          />
+        ) : null}
+
+        {showsWorkflows && manager.context ? (
+          <WorkflowsDialog
+            workflows={snapshot.workflows}
+            tasks={snapshot.tasks}
+            context={manager.context}
+            onIntent={intent}
+            onClose={() => setShowsWorkflows(false)}
+          />
+        ) : null}
+
+        {showsImport && manager.context ? (
+          <TaskImportDialog
+            context={manager.context}
+            onClose={() => setShowsImport(false)}
+            onImported={(summary) => {
+              setNotice(summary)
+              void manager.reload()
+            }}
+          />
+        ) : null}
 
         <TaskCommentDialog task={commentTask} onClose={() => setCommentTask(null)} onSubmit={submitComment} />
 

@@ -6,8 +6,10 @@ import {
   getPomodoroPhaseLabel,
   getPomodoroRemainingSeconds,
 } from '../../utils/pomodoroDisplay'
+import type { TaskStateColumn } from '../../types/taskBoardTypes'
 import type { PomodoroAction, PomodoroPreset, PomodoroToday } from '../../services/taskManagerService'
 import type { Board, PomodoroDurations, PomodoroPhase, PomodoroState, TaskItem } from '../../types/taskManagerTypes'
+import { stateColumnOf } from '../card/taskDisplay'
 import '../../styles/taskManagerTokens.css'
 import '../../styles/taskPomodoro.css'
 
@@ -16,6 +18,7 @@ export interface PomodoroPanelProps {
   presets: PomodoroPreset[]
   today: PomodoroToday | null
   boards: Board[]
+  columns: TaskStateColumn[]
   /** Open tasks of every board (root tasks and subtasks) from the snapshot. */
   tasks: TaskItem[]
   onAction: (action: PomodoroAction) => Promise<void>
@@ -45,7 +48,7 @@ const PRIORITY_TONE: Record<string, string> = {
 
 type Popover = 'board' | 'preset' | null
 
-export function PomodoroPanel({ state, presets, today, boards, tasks, onAction, onNotify }: PomodoroPanelProps) {
+export function PomodoroPanel({ state, presets, today, boards, columns, tasks, onAction, onNotify }: PomodoroPanelProps) {
   const [nowMs, setNowMs] = useState(() => Date.now())
   const [popover, setPopover] = useState<Popover>(null)
   const [pickedBoard, setPickedBoard] = useState<string | null>(null)
@@ -324,7 +327,7 @@ export function PomodoroPanel({ state, presets, today, boards, tasks, onAction, 
               <div className="tm-pomodoro-linked-task">
                 <span className="tm-pomodoro-linked-meta">
                   {linkedTask.priority ? <PriorityChip priority={linkedTask.priority} /> : null}
-                  {linkedTask.board} · {linkedTask.group || 'Sin grupo'}
+                  {linkedTask.board} · {stateColumnOf(columns, linkedTask.state)?.label ?? linkedTask.state}
                 </span>
                 <span className="tm-pomodoro-linked-title">{linkedTask.title}</span>
                 <span className="tm-pomodoro-linked-foot">
@@ -366,7 +369,7 @@ export function PomodoroPanel({ state, presets, today, boards, tasks, onAction, 
                           <span className="tm-pomodoro-pick-dot" data-priority={PRIORITY_TONE[task.priority] ?? 'none'} aria-hidden="true" />
                           <span className="tm-pomodoro-pick-text">
                             <span className="tm-pomodoro-pick-title">{task.title}</span>
-                            <span className="tm-pomodoro-pick-group">{task.group || 'Sin grupo'}</span>
+                            {task.project ? <span className="tm-pomodoro-pick-project">{task.project}</span> : null}
                           </span>
                           <span className="tm-pomodoro-pick-action">{isLinked ? 'Vinculada' : 'Vincular'}</span>
                         </button>

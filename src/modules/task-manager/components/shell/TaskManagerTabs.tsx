@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { Board } from '../../types/taskManagerTypes'
 import { ShellIcon, type ShellIconName } from './shellIcons'
 
+export const TABLE_TAB_ID = '__table__'
 export const FINISHED_TAB_ID = '__finished__'
 export const CANCELLED_TAB_ID = '__cancelled__'
 export const POMODORO_TAB_ID = '__pomodoro__'
@@ -57,7 +58,7 @@ function Tab({ id, label, icon, count, activeTab, onSelect }: {
   )
 }
 
-/** Boards on the left; Completadas, Canceladas and Pomodoro on the right. */
+/** The Tabla and the boards on the left; Completadas, Canceladas and Pomodoro on the right. */
 export function TaskManagerTabs({
   boards,
   activeTab,
@@ -71,6 +72,8 @@ export function TaskManagerTabs({
   return (
     <nav className="tm-tabs" aria-label="Vistas de tareas">
       <div className="tm-tabs-group">
+        <Tab id={TABLE_TAB_ID} label="Tabla" icon="viewList" activeTab={activeTab} onSelect={onSelect} />
+        <span className="tm-tabs-divider" aria-hidden="true" />
         {boards.map((board) => {
           const active = board.name === activeTab
           return (

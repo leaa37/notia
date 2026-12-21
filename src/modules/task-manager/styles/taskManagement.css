@@ -1071,7 +1071,7 @@
   text-decoration: underline;
 }
 
-.tm-mgmt__task-group {
+.tm-mgmt__task-state {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1084,6 +1084,7 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
+  background: var(--tm-state, var(--tm-slate));
 }
 
 .tm-mgmt__warn {
@@ -1091,7 +1092,7 @@
   font-size: 12px;
 }
 
-.tm-mgmt__task-group .tm-mgmt__warn {
+.tm-mgmt__task-state .tm-mgmt__warn {
   font-size: 11.5px;
 }
 

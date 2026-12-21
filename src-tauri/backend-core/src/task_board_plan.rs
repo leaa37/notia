@@ -1,10 +1,9 @@
 //! Calendar of a Task Manager board: its workday, sprints and year
-//! divisions, the people and projects it assigns, and the kind of each
-//! column. Everything here is pure: callers pass the local date and time.
+//! divisions, and the people and projects it assigns. Everything here is
+//! pure: callers pass the local date and time.
 //!
-//! The workday sets the hours per day of the planner, the sprints decide
-//! which dates «Sprint actual» and «Sprint siguiente» cover, and the
-//! divisions decide «Próximo Q», the Management picker and its prefix.
+//! The workday sets the hours per day of the planner; the sprints and the
+//! divisions, the ranges and the picker of Management.
 
 use jiff::civil::{Date, DateTime, Time, Weekday};
 use jiff::Span;

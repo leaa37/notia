@@ -8,32 +8,15 @@ interface SubtasksPanelProps {
   subtasks: TaskItem[]
   done: number
   total: number
-  /** The card shows it inside; the list under the row, with tree lines. */
-  variant: 'card' | 'list'
-  /** Title shown for the parent (a pending rename included). */
-  parentTitle: string
 }
 
 const BAR_DONE_MS = 950
 
-/** Progress, one row per subtask with its checkbox, and «Agregar subtarea y Enter». */
-export function SubtasksPanel({ parent, subtasks, done, total, variant, parentTitle }: SubtasksPanelProps) {
+/** «Agregar subtarea y Enter». */
+export function SubtaskAddField({ parent, label }: { parent: TaskItem; label: string }) {
   const actions = useTaskActions()
   const [draft, setDraft] = useState('')
   const [adding, setAdding] = useState(false)
-  const [barDone, setBarDone] = useState(false)
-  const complete = total > 0 && done === total
-  const wasComplete = useRef(complete)
-
-  // Completing the last one makes the bar glow.
-  useEffect(() => {
-    const before = wasComplete.current
-    wasComplete.current = complete
-    if (!complete || before) return
-    setBarDone(true)
-    const timer = window.setTimeout(() => setBarDone(false), BAR_DONE_MS)
-    return () => window.clearTimeout(timer)
-  }, [complete])
 
   const add = () => {
     const title = draft.trim()
@@ -55,13 +38,46 @@ export function SubtasksPanel({ parent, subtasks, done, total, variant, parentTi
     }
   }
 
+  return (
+    <label className="tm-subadd">
+      <Icon name="plus" size={13} strokeWidth={2.4} />
+      <input
+        aria-label={label}
+        placeholder="Agregar subtarea y Enter"
+        value={draft}
+        readOnly={adding}
+        aria-busy={adding}
+        enterKeyHint="done"
+        onChange={(event) => setDraft(event.target.value)}
+        onKeyDown={handleKeyDown}
+      />
+    </label>
+  )
+}
+
+/** Progress, one row per subtask with its checkbox, and «Agregar subtarea y Enter». */
+export function SubtasksPanel({ parent, subtasks, done, total }: SubtasksPanelProps) {
+  const actions = useTaskActions()
+  const [barDone, setBarDone] = useState(false)
+  const complete = total > 0 && done === total
+  const wasComplete = useRef(complete)
+
+  // Completing the last one makes the bar glow.
+  useEffect(() => {
+    const before = wasComplete.current
+    wasComplete.current = complete
+    if (!complete || before) return
+    setBarDone(true)
+    const timer = window.setTimeout(() => setBarDone(false), BAR_DONE_MS)
+    return () => window.clearTimeout(timer)
+  }, [complete])
+
   const percent = total ? (done / total) * 100 : 0
-  const isList = variant === 'list'
 
   return (
-    <div className={`tm-subs tm-subs--${variant}`}>
+    <div className="tm-subs">
       <div className="tm-subs-head">
-        <span className="tm-caps tm-subs-title">{isList ? `Subtareas de ${parentTitle}` : 'Subtareas'}</span>
+        <span className="tm-caps tm-subs-title">Subtareas</span>
         <span className="tm-bar tm-bar--subs">
           <span className={`tm-bar-fill${barDone ? ' is-done' : ''}`} style={{ width: `${percent.toFixed(1)}%` }} />
         </span>
@@ -71,7 +87,6 @@ export function SubtasksPanel({ parent, subtasks, done, total, variant, parentTi
         const checked = subtask.state === 'Finalizada'
         return (
           <div key={subtask.filePath} className="tm-subrow" style={{ animationDelay: `${index * 35}ms` }}>
-            {isList ? <span className="tm-subrow-guide" aria-hidden="true" /> : null}
             <button
               type="button"
               role="checkbox"
@@ -96,23 +111,12 @@ export function SubtasksPanel({ parent, subtasks, done, total, variant, parentTi
               aria-label={`Eliminar subtarea ${subtask.title}`}
               onClick={() => void actions.send({ kind: 'delete-task', taskPath: subtask.filePath }, parent.filePath)}
             >
-              {isList ? <Icon name="trash" size={13} /> : <Icon name="x" size={11} strokeWidth={2.4} />}
+              <Icon name="x" size={11} strokeWidth={2.4} />
             </button>
           </div>
         )
       })}
-      <label className="tm-subadd">
-        <Icon name="plus" size={13} strokeWidth={2.4} />
-        <input
-          aria-label={isList ? `Agregar subtarea a ${parentTitle}` : 'Agregar subtarea'}
-          placeholder="Agregar subtarea y Enter"
-          value={draft}
-          readOnly={adding}
-          aria-busy={adding}
-          onChange={(event) => setDraft(event.target.value)}
-          onKeyDown={handleKeyDown}
-        />
-      </label>
+      <SubtaskAddField parent={parent} label="Agregar subtarea" />
     </div>
   )
 }

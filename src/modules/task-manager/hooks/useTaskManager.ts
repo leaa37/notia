@@ -2,12 +2,12 @@ import { subscribeBackend, type Unsubscribe } from '../../../services/transport'
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   Board,
-  Group,
+  NewTaskPreset,
   PomodoroState,
   TaskManagerSettings,
   TaskManagerVaultRef,
 } from '../types/taskManagerTypes'
-import type { TaskBoardPlan, TaskColumnKind } from '../types/taskBoardTypes'
+import type { TaskBoardPlan } from '../types/taskBoardTypes'
 import { clearLegacyPomodoroState, loadActiveTaskTab, loadLegacyPomodoroState, saveActiveTaskTab } from '../services/taskManagerStorage'
 import {
   EMPTY_TASK_MANAGER_SNAPSHOT,
@@ -36,15 +36,11 @@ interface BoardDialogState {
   board: Board | null
 }
 
-interface GroupDialogState {
-  open: boolean
-  mode: 'create' | 'edit'
-  group: Group | null
-}
-
 export interface PeoplePanelState {
   open: boolean
   tab: 'people' | 'projects'
+  /** Board whose people and projects it shows. */
+  board: string
 }
 
 /** «Tarea finalizada / desestimada / eliminada» with «Deshacer» for 5 s. */
@@ -60,13 +56,6 @@ export interface BoardSaveValue {
   color: string
   contexto: string
   plan: TaskBoardPlan
-}
-
-export interface GroupSaveValue {
-  name: string
-  color: string
-  board: string
-  columnKind: TaskColumnKind
 }
 
 export interface TaskManagerConflictDetails {
@@ -98,8 +87,11 @@ export interface UseTaskManagerResult {
   dismissUndo: () => void
   /** Ticket id the board highlights after an action. */
   flashTaskId: string | null
-  /** «Nueva tarea» in a column of the active board (the first one by default). */
-  createTask: (groupName?: string) => Promise<void>
+  /** What the «Nueva tarea» dialog starts with; null while it is closed. */
+  newTask: NewTaskPreset | null
+  /** Opens «Nueva tarea»; without a board, in the active one or the first. */
+  openNewTask: (preset?: Partial<NewTaskPreset>) => void
+  closeNewTask: () => void
   addTaskComment: (taskPath: string, comment: string) => Promise<void>
   loadTaskSource: (taskPath: string) => Promise<string>
   saveTaskSource: (taskPath: string, content: string) => Promise<void>
@@ -110,14 +102,8 @@ export interface UseTaskManagerResult {
   /** Rejects with the backend's message, which the dialog shows. */
   saveBoard: (value: BoardSaveValue) => Promise<void>
   removeBoard: (boardName: string) => Promise<void>
-  groupDialog: GroupDialogState
-  openGroupCreateDialog: () => void
-  openGroupEditDialog: (group: Group) => void
-  closeGroupDialog: () => void
-  submitGroupDialog: (value: GroupSaveValue) => Promise<void>
-  removeGroup: (group: Group) => Promise<void>
   peoplePanel: PeoplePanelState
-  openPeoplePanel: (tab: 'people' | 'projects') => void
+  openPeoplePanel: (tab: 'people' | 'projects', board?: string) => void
   closePeoplePanel: () => void
   pomodoroPresets: PomodoroPreset[]
   pomodoroToday: PomodoroToday | null
@@ -126,6 +112,8 @@ export interface UseTaskManagerResult {
 
 const TASK_MANAGER_CHANGED_EVENT = 'task-manager-changed'
 const PUBLICATION_CHANGED_EVENT = 'task-manager-publication-changed'
+/** The Tabla: every board. */
+const TABLE_TAB_ID = '__table__'
 const FINISHED_TAB_ID = '__finished__'
 const CANCELLED_TAB_ID = '__cancelled__'
 const POMODORO_TAB_ID = '__pomodoro__'
@@ -147,7 +135,7 @@ const INITIAL_POMODORO: PomodoroState = {
   phaseDeviationSeconds: 0,
   durations: { workMinutes: 25, shortBreakMinutes: 5, longBreakMinutes: 15, cycles: 4 },
 }
-const NON_BOARD_TABS = new Set([FINISHED_TAB_ID, CANCELLED_TAB_ID, POMODORO_TAB_ID])
+const NON_BOARD_TABS = new Set([TABLE_TAB_ID, FINISHED_TAB_ID, CANCELLED_TAB_ID, POMODORO_TAB_ID])
 
 /** Last view of each library, so reopening the board renders at once. */
 const viewCache = new Map<string, TaskManagerSnapshot>()
@@ -166,7 +154,7 @@ function resolveActiveTab(activeTab: string, boards: Board[]): string {
   if (NON_BOARD_TABS.has(activeTab) || boards.some((board) => board.name === activeTab)) {
     return activeTab
   }
-  return boards[0]?.name ?? activeTab
+  return TABLE_TAB_ID
 }
 
 function errorMessage(error: unknown): string {
@@ -214,8 +202,8 @@ export function useTaskManager(vault: TaskManagerVaultRef | null = null): UseTas
   const [error, setError] = useState<string | null>(null)
   const [publicationConflict, setPublicationConflict] = useState<TaskManagerConflictDetails | null>(null)
   const [boardDialog, setBoardDialog] = useState<BoardDialogState>({ open: false, mode: 'create', board: null })
-  const [groupDialog, setGroupDialog] = useState<GroupDialogState>({ open: false, mode: 'create', group: null })
-  const [peoplePanel, setPeoplePanel] = useState<PeoplePanelState>({ open: false, tab: 'people' })
+  const [newTask, setNewTask] = useState<NewTaskPreset | null>(null)
+  const [peoplePanel, setPeoplePanel] = useState<PeoplePanelState>({ open: false, tab: 'people', board: '' })
   const [undoToast, setUndoToast] = useState<TaskUndoToast | null>(null)
   const [flashTaskId, setFlashTaskId] = useState<string | null>(null)
   const taskSourceRevisionsRef = useRef(new Map<string, string>())
@@ -225,10 +213,9 @@ export function useTaskManager(vault: TaskManagerVaultRef | null = null): UseTas
   const settings = useMemo<TaskManagerSettings>(() => ({
     activeVaultPath: vaultPath,
     boards: snapshot.boards,
-    groups: snapshot.groups,
     pomodoro,
     activeTab: resolveActiveTab(activeTab, snapshot.boards),
-  }), [activeTab, pomodoro, snapshot.boards, snapshot.groups, vaultPath])
+  }), [activeTab, pomodoro, snapshot.boards, vaultPath])
 
   // Device preference: the active tab.
   useEffect(() => {
@@ -402,26 +389,12 @@ export function useTaskManager(vault: TaskManagerVaultRef | null = null): UseTas
 
   const activeBoardName = settings.activeTab
 
-  const createTask = useCallback(async (groupName?: string) => {
-    const board = snapshotRef.current.boards.find((candidate) => candidate.name === activeBoardName)
-    if (!board) return
-    const group = groupName ?? snapshotRef.current.groups.find((candidate) => (candidate.board ?? 'default') === board.name)?.name ?? ''
-    await runQuietly({
-      kind: 'create-task',
-      board: board.name,
-      title: 'Nueva tarea',
-      detail: '',
-      group,
-      priority: 'Media',
-      state: 'Pendiente',
-      parentTaskName: '',
-      endDate: '',
-      dynamicEndDate: true,
-      estimatedHours: 0,
-      project: '',
-      assignees: [],
-    })
-  }, [activeBoardName, runQuietly])
+  const openNewTask = useCallback((preset: Partial<NewTaskPreset> = {}) => {
+    const { boards } = snapshotRef.current
+    const board = preset.board ?? (boards.find((candidate) => candidate.name === activeBoardName) ?? boards[0])?.name
+    if (board) setNewTask({ ...preset, board })
+  }, [activeBoardName])
+  const closeNewTask = useCallback(() => setNewTask(null), [])
 
   const addTaskComment = useCallback(async (taskPath: string, comment: string) => {
     await executeIntent({ kind: 'add-comment', taskPath, comment })
@@ -490,40 +463,9 @@ export function useTaskManager(vault: TaskManagerVaultRef | null = null): UseTas
     await runQuietly({ kind: 'delete-board', name: boardName })
   }, [runQuietly])
 
-  const openGroupCreateDialog = useCallback(() => {
-    setGroupDialog({ open: true, mode: 'create', group: null })
-  }, [])
-
-  const openGroupEditDialog = useCallback((group: Group) => {
-    setGroupDialog({ open: true, mode: 'edit', group })
-  }, [])
-
-  const closeGroupDialog = useCallback(() => {
-    setGroupDialog({ open: false, mode: 'create', group: null })
-  }, [])
-
-  const submitGroupDialog = useCallback(async (value: GroupSaveValue) => {
-    const editedGroup = groupDialog.mode === 'edit' ? groupDialog.group : null
-    const saved = await runQuietly(editedGroup
-      ? {
-        kind: 'update-group',
-        previousBoard: editedGroup.board ?? value.board,
-        previousName: editedGroup.name,
-        name: value.name,
-        color: value.color,
-        columnKind: value.columnKind,
-      }
-      : { kind: 'create-group', board: value.board, name: value.name, color: value.color, columnKind: value.columnKind })
-    if (saved) closeGroupDialog()
-  }, [closeGroupDialog, groupDialog.group, groupDialog.mode, runQuietly])
-
-  const removeGroup = useCallback(async (group: Group) => {
-    if (await runQuietly({ kind: 'delete-group', board: group.board ?? 'default', name: group.name })) {
-      closeGroupDialog()
-    }
-  }, [closeGroupDialog, runQuietly])
-
-  const openPeoplePanel = useCallback((tab: 'people' | 'projects') => setPeoplePanel({ open: true, tab }), [])
+  const openPeoplePanel = useCallback((tab: 'people' | 'projects', board = activeBoardName) => {
+    setPeoplePanel({ open: true, tab, board })
+  }, [activeBoardName])
   const closePeoplePanel = useCallback(() => setPeoplePanel((current) => ({ ...current, open: false })), [])
 
   // --- Pomodoro -----------------------------------------------------------
@@ -592,7 +534,9 @@ export function useTaskManager(vault: TaskManagerVaultRef | null = null): UseTas
     undo,
     dismissUndo,
     flashTaskId,
-    createTask,
+    newTask,
+    openNewTask,
+    closeNewTask,
     addTaskComment,
     loadTaskSource,
     saveTaskSource,
@@ -602,12 +546,6 @@ export function useTaskManager(vault: TaskManagerVaultRef | null = null): UseTas
     closeBoardDialog,
     saveBoard,
     removeBoard,
-    groupDialog,
-    openGroupCreateDialog,
-    openGroupEditDialog,
-    closeGroupDialog,
-    submitGroupDialog,
-    removeGroup,
     peoplePanel,
     openPeoplePanel,
     closePeoplePanel,

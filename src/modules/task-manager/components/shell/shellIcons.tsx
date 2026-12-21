@@ -63,6 +63,16 @@ const PATHS = {
     </>
   ),
   viewManagement: <path d="M4 6h8M8 12h9M13 18h7" />,
+  workflow: (
+    <>
+      <circle cx="6" cy="6" r="2.5" />
+      <circle cx="6" cy="18" r="2.5" />
+      <circle cx="18" cy="12" r="2.5" />
+      <path d="M6 8.5v7M8.5 18H14a4 4 0 0 0 4-3.5" />
+    </>
+  ),
+  importInto: <path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M4.5 19.5h15" />,
+  more: <path d="M4 7h16M4 12h16M4 17h10" />,
   check: <path d="M5 12.5l4.5 4.5L19 7.5" />,
   undo: <path d="M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />,
 } satisfies Record<string, ReactNode>

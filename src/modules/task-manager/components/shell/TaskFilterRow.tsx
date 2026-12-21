@@ -5,11 +5,11 @@ import { ShellIcon, type ShellIconName } from './shellIcons'
 import { useDismiss } from './useDismiss'
 
 export interface FilterField {
-  key: 'state' | 'priority' | 'project' | 'person' | 'group'
+  key: 'state' | 'priority' | 'project' | 'person' | 'board'
   label: string
   /** «Todos» or «Todas». */
   allLabel: string
-  options: string[]
+  options: Array<{ value: string; label: string }>
 }
 
 interface TaskFilterRowProps {
@@ -20,7 +20,7 @@ interface TaskFilterRowProps {
   /** Results while searching; null without a search. */
   resultCount: number | null
   searchRef: RefObject<HTMLInputElement | null>
-  /** The board offers Tablero, Lista and Management. */
+  /** The board offers Tablero and Management. */
   viewMode?: TaskBoardViewMode
   onViewModeChange?: (mode: TaskBoardViewMode) => void
 }
@@ -50,22 +50,22 @@ function FilterButton({ field, value, onSelect }: { field: FilterField; value: s
         onClick={() => setOpen((current) => !current)}
       >
         <span className="tm-filter-label">{field.label}</span>
-        <span className="tm-filter-value">{value || field.allLabel}</span>
+        <span className="tm-filter-value">{field.options.find((option) => option.value === value)?.label ?? (value || field.allLabel)}</span>
         <ShellIcon name="chevronDown" size={14} />
       </button>
       {open ? (
         <div ref={menuRef} className="tm-menu tm-filter-menu" role="menu" aria-label={field.label}>
-          {['', ...field.options].map((option) => (
+          {[{ value: '', label: field.allLabel }, ...field.options].map((option) => (
             <button
-              key={option || '__all__'}
+              key={option.value || '__all__'}
               type="button"
               role="menuitemradio"
-              aria-checked={option === value}
-              className={`tm-menu-item${option === value ? ' is-current' : ''}`}
-              onClick={() => choose(option)}
+              aria-checked={option.value === value}
+              className={`tm-menu-item${option.value === value ? ' is-current' : ''}`}
+              onClick={() => choose(option.value)}
             >
-              <span className="tm-menu-text">{option || field.allLabel}</span>
-              {option === value ? <span className="tm-teal"><ShellIcon name="check" size={14} strokeWidth={2.6} /></span> : null}
+              <span className="tm-menu-text">{option.label}</span>
+              {option.value === value ? <span className="tm-teal"><ShellIcon name="check" size={14} strokeWidth={2.6} /></span> : null}
             </button>
           ))}
         </div>
@@ -76,7 +76,6 @@ function FilterButton({ field, value, onSelect }: { field: FilterField; value: s
 
 const VIEW_MODES: Array<{ mode: TaskBoardViewMode; label: string; icon: ShellIconName }> = [
   { mode: 'board', label: 'Tablero', icon: 'viewBoard' },
-  { mode: 'list', label: 'Lista', icon: 'viewList' },
   { mode: 'management', label: 'Management', icon: 'viewManagement' },
 ]
 

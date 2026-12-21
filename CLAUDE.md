@@ -79,18 +79,15 @@ Chips de prioridad de las tarjetas (fondo del chip con el mismo color al ~18% en
 | Media | `#6C8EFF` (periwinkle) | `#3B5FE0` |
 | Baja | `#6FCF97` (verde salvia) | `#16A34A` |
 
-Acentos de columna de Task Manager (franja superior de 3px):
+Acentos de estado de Task Manager (franja superior de 3px de la columna y chip de estado):
 
-| Columna | Tema oscuro | Tema claro |
+| Estado | Tema oscuro | Tema claro |
 |---|---|---|
-| Anotadores | `#64748B` (slate neutro) | `#64748B` |
-| Próximo Q | `#6C8EFF` | `#3B5FE0` |
-| A refinar | `#FFB86B` | `#D97706` |
-| Sprint actual | `#4FD1C5` | `#0D9488` |
-| Sprint siguiente | `#D9B44A` (oro) | `#B08900` |
-| En revisión | `#A78BFA` (violeta) | `#7C3AED` |
+| Pendiente | `#FFB86B` | `#D97706` |
+| En progreso | `#4FD1C5` | `#0D9488` |
 | Bloqueado | `#FF6B6B` | `#DC2626` |
-| Atrasado | `#F28CB1` (rosa) | `#DB2777` |
+| Completado | `#6FCF97` | `#16A34A` |
+| Cancelado | `#64748B` (slate neutro) | `#64748B` |
 
 ### Tablero publicado del Task Manager
 

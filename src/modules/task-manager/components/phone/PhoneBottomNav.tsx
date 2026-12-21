@@ -8,7 +8,7 @@ interface PhoneBottomNavProps {
   archiveCount: number
   /** The Pomodoro is running: a dot on its icon. */
   pomodoroRunning: boolean
-  /** «Ajustes» edits the board: not offered without that right (published board). */
+  /** «Ajustes» edits boards and workflows: not offered without that right (published board). */
   canEditBoard: boolean
   onSelect: (section: PhoneSection) => void
 }

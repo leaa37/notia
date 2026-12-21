@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { TaskManagerPhone, type TaskManagerPhoneProps } from './TaskManagerPhone'
 import type { TaskBoardExecuteResult, TaskBoardIntent } from '../../services/taskManagerService'
-import type { Board, Group, TaskItem } from '../../types/taskManagerTypes'
+import type { TaskItem } from '../../types/taskManagerTypes'
+import { COLUMNS, listsOf, makeBoard, makeTask, taskPath } from '../../testFixtures'
 
 vi.mock('../../services/taskManagerService', async (original) => ({
   ...(await original<typeof import('../../services/taskManagerService')>()),
@@ -13,35 +14,19 @@ vi.mock('../../services/taskManagerService', async (original) => ({
   })),
 }))
 
-const BOARD: Board = {
-  name: 'default',
-  color: '#6C8EFF',
-  activityHoursPerDay: 9,
-  plan: { dayStartMinutes: 540, dayEndMinutes: 1080, workDays: [true, true, true, true, true, false, false], sprintWeeks: 2, sprintStartWeekday: 0, divisionsPerYear: 4, divisionPrefix: 'Q', yearStartMonth: 1 },
+const BOARD = makeBoard('default', {
   members: [{ name: 'Gabriel', color: '#4FD1C5', initials: 'GA', isOwner: true, isMe: true, taskCount: 1, role: 'Vos · Propietario' }],
   projects: [{ name: 'Remesas', color: '#4FD1C5', taskCount: 1 }],
   counts: { active: 3, inProgress: 1, pending: 2 },
-  nextMemberColor: '#A78BFA',
-  nextProjectColor: '#D9B44A',
-}
+})
+const BOARDS = [BOARD, makeBoard('Equipo')]
 
-const GROUPS: Group[] = [
-  { name: 'Anotadores', color: '#64748B', board: 'default', kind: 'custom', taskCount: 1 },
-  { name: 'Sprint actual', color: '#4FD1C5', board: 'default', kind: 'current-sprint', taskCount: 2 },
-]
-
-function task(name: string, group: string, order: number, overrides: Partial<TaskItem> = {}): TaskItem {
-  return {
-    id: `id-${name}`, filePath: `tm/${name}.md`, path: `tm/${name}.md`, fileName: name, title: name, detail: '', state: 'Pendiente',
-    startDate: '', endDate: '', dynamicEndDate: false, board: 'default', group, priority: 'Media', dedicatedHours: 0, estimatedHours: 0,
-    deviationHours: 0, parentTaskName: '', order, preview: '', ...overrides,
-  }
-}
-
-const TASKS = [
-  task('Nota', 'Anotadores', 1),
-  task('Acceso', 'Sprint actual', 1, { priority: 'Urgente', assignees: ['Gabriel'], people: [{ name: 'Gabriel', initials: 'GA', color: '#4FD1C5', isMe: true }] }),
-  task('Banks', 'Sprint actual', 2, { state: 'En progreso', startedAtUnixMs: Date.now() - 60_000, estimatedHours: 8, dedicatedHours: 2, project: 'Remesas' }),
+const TASKS: TaskItem[] = [
+  makeTask('Nota', { subtaskPaths: [taskPath('Paso')], subtaskTotal: 1, subtaskDone: 0 }),
+  makeTask('Paso', { parentPath: taskPath('Nota') }),
+  makeTask('Acceso', { priority: 'Urgente', assignees: ['Gabriel'], people: [{ name: 'Gabriel', initials: 'GA', color: '#4FD1C5', isMe: true }] }),
+  makeTask('Banks', { state: 'En progreso', startedAtUnixMs: Date.now() - 60_000, estimatedHours: 8, dedicatedHours: 2, project: 'Remesas' }),
+  makeTask('Vieja', { board: 'Equipo', state: 'Finalizada' }),
 ]
 
 function renderPhone(overrides: Partial<TaskManagerPhoneProps> = {}) {
@@ -50,13 +35,13 @@ function renderPhone(overrides: Partial<TaskManagerPhoneProps> = {}) {
     return { changed: true }
   })
   const props: TaskManagerPhoneProps = {
-    boards: [BOARD], board: BOARD, groups: GROUPS, tasks: TASKS, allTasks: TASKS, query: '', onQueryChange: vi.fn(), resultCount: null,
-    viewMode: 'board', onViewModeChange: vi.fn(), flashTaskId: null, archive: { finished: [], cancelled: [] }, finishedCount: 4,
+    boards: BOARDS, board: BOARD, columns: COLUMNS, lists: listsOf(TASKS, BOARDS), tasks: TASKS, visible: null, query: '', onQueryChange: vi.fn(),
+    viewMode: 'board', collapsed: {}, onToggleCollapsed: vi.fn(), flashTaskId: null, archive: { finished: [], cancelled: [] }, finishedCount: 4,
     pomodoroRunning: false, pomodoro: <p>Panel del Pomodoro</p>, management: { view: null, loading: false, error: null },
     managementRequest: { divisionOffset: 0, rangeMode: 'auto', groupBy: 'task' }, onManagementRequestChange: vi.fn(),
-    context: { libraryId: 'lib', libraryUserId: 'user-owner' }, generation: 1, canManageBoards: true, onSelectBoard: vi.fn(),
-    onEditBoard: vi.fn(), onNewBoard: vi.fn(), onCreateTask: vi.fn(), onUndo: vi.fn(), onRestore: vi.fn(), onDeleteArchived: vi.fn(),
-    onIntent, onOpenTask: vi.fn(), onEditSource: vi.fn(), onComment: vi.fn(), onOpenPeoplePanel: vi.fn(),
+    context: { libraryId: 'lib', libraryUserId: 'user-owner' }, generation: 1, canManageBoards: true, onSelectBoard: vi.fn(), onSelectTable: vi.fn(),
+    onEditBoard: vi.fn(), onNewBoard: vi.fn(), onNewTask: vi.fn(), onUndo: vi.fn(), onRestore: vi.fn(), onDeleteArchived: vi.fn(),
+    onIntent, onOpenTask: vi.fn(), onEditSource: vi.fn(), onComment: vi.fn(), onOpenWorkflow: vi.fn(), onOpenPeoplePanel: vi.fn(),
     ...overrides,
   }
   render(<TaskManagerPhone {...props} />)
@@ -66,33 +51,46 @@ function renderPhone(overrides: Partial<TaskManagerPhoneProps> = {}) {
 describe('TaskManagerPhone', () => {
   afterEach(cleanup)
 
-  it('opens on the current sprint and changes column with the chips and the arrows', () => {
+  it('opens on what is in progress and changes state with the chips and the arrows', () => {
     renderPhone()
-    expect(screen.getByRole('heading', { name: 'Sprint actual' })).toBeTruthy()
-    expect(screen.getByText('2 / 2')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Columna anterior' }))
-    expect(screen.getByRole('heading', { name: 'Anotadores' })).toBeTruthy()
-    fireEvent.click(screen.getByRole('tab', { name: /Sprint actual/ }))
-    expect(screen.getByRole('heading', { name: 'Sprint actual' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'En progreso' })).toBeTruthy()
+    expect(screen.getByText('2 / 5')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Estado anterior' }))
+    expect(screen.getByRole('heading', { name: 'Pendiente' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('tab', { name: /Completado/ }))
+    expect(screen.getByRole('heading', { name: 'Completado' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /^Agregar en/ })).toBeNull()
   })
 
   it('starts a task and changes its priority from the sheet', async () => {
     const { onIntent } = renderPhone()
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Iniciar' })) })
-    expect(onIntent).toHaveBeenCalledWith({ kind: 'start-task', taskPath: 'tm/Acceso.md' })
+    fireEvent.click(screen.getByRole('tab', { name: /Pendiente/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Prioridad Urgente. Cambiar' }))
     const sheet = screen.getByRole('dialog', { name: 'Prioridad' })
     await act(async () => { fireEvent.click(within(sheet).getByRole('radio', { name: /Alta/ })) })
-    expect(onIntent).toHaveBeenCalledWith({ kind: 'change-priority', taskPath: 'tm/Acceso.md', priority: 'Alta' })
+    expect(onIntent).toHaveBeenCalledWith({ kind: 'change-priority', taskPath: taskPath('Acceso'), priority: 'Alta' })
     expect(screen.queryByRole('dialog')).toBeNull()
+    await act(async () => { fireEvent.click(within(screen.getByRole('article', { name: 'Acceso' })).getByRole('button', { name: 'Iniciar' })) })
+    expect(onIntent).toHaveBeenLastCalledWith({ kind: 'start-task', taskPath: taskPath('Acceso') })
+    // The board follows it to its new state.
+    expect(screen.getByRole('heading', { name: 'En progreso' })).toBeTruthy()
   })
 
-  it('moves a task to another column from its options', async () => {
-    const { onIntent } = renderPhone()
-    fireEvent.click(screen.getByRole('button', { name: 'Opciones de Acceso' }))
-    fireEvent.click(within(screen.getByRole('dialog', { name: 'Opciones de la tarea' })).getByRole('button', { name: /Mover a/ }))
-    await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: 'Mover a' })).getByRole('radio', { name: /Anotadores/ })) })
-    expect(onIntent).toHaveBeenCalledWith({ kind: 'move-task', taskPath: 'tm/Acceso.md', group: 'Anotadores' })
+  it('changes the state and the board of a task from its options', async () => {
+    const { onIntent, onOpenWorkflow } = renderPhone()
+    const open = () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Opciones de Banks' }))
+      return within(screen.getByRole('dialog', { name: 'Opciones de la tarea' }))
+    }
+    fireEvent.click(open().getByRole('button', { name: /^Tablero/ }))
+    await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: 'Mover a otro tablero' })).getByRole('radio', { name: /Equipo/ })) })
+    expect(onIntent).toHaveBeenCalledWith({ kind: 'move-task-to-board', taskPath: taskPath('Banks'), board: 'Equipo' })
+    fireEvent.click(open().getByRole('button', { name: /^Workflow/ }))
+    expect(onOpenWorkflow).toHaveBeenCalledWith(expect.objectContaining({ title: 'Banks' }))
+    fireEvent.click(open().getByRole('button', { name: /^Estado/ }))
+    await act(async () => { fireEvent.click(within(screen.getByRole('dialog', { name: 'Estado' })).getByRole('radio', { name: /Bloqueado/ })) })
+    expect(onIntent).toHaveBeenCalledWith({ kind: 'change-state', taskPath: taskPath('Banks'), state: 'Bloqueada' })
+    expect(screen.getByRole('heading', { name: 'Bloqueado' })).toBeTruthy()
   })
 
   it('opens the detail with its comments and saves the estimate', async () => {
@@ -101,29 +99,47 @@ describe('TaskManagerPhone', () => {
     expect(await screen.findByText('Sigo con el endpoint.')).toBeTruthy()
     expect(screen.getByText('Reconstruir el endpoint.')).toBeTruthy()
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '16 h' })) })
-    expect(onIntent).toHaveBeenCalledWith({ kind: 'set-task-time', taskPath: 'tm/Banks.md', estimatedHours: 16 })
+    expect(onIntent).toHaveBeenCalledWith({ kind: 'set-task-time', taskPath: taskPath('Banks'), estimatedHours: 16 })
     // The detail hides the sections; «Volver» brings them back.
     expect(screen.queryByRole('navigation', { name: 'Secciones' })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: /Sprint actual/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'default' }))
+    expect(screen.getByRole('navigation', { name: 'Secciones' })).toBeTruthy()
+  })
+
+  it('goes from a task to its subtask and back', async () => {
+    renderPhone()
+    fireEvent.click(screen.getByRole('tab', { name: /Pendiente/ }))
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Nota' })) })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Paso' })) })
+    expect(screen.getByRole('heading', { name: 'Paso', level: 1 })).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Subtareas' })).toBeNull()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Subtarea de Nota' })) })
+    expect(screen.getByRole('heading', { name: 'Nota', level: 1 })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'default' }))
     expect(screen.getByRole('navigation', { name: 'Secciones' })).toBeTruthy()
   })
 
   it('offers «Ajustes» only to who can edit the board', () => {
     const { onEditBoard } = renderPhone()
-    const nav = screen.getByRole('navigation', { name: 'Secciones' })
-    fireEvent.click(within(nav).getByRole('button', { name: /Ajustes/ }))
-    expect(onEditBoard).toHaveBeenCalled()
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Secciones' })).getByRole('button', { name: /Ajustes/ }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Ajustes' })).getByRole('button', { name: /Editar tablero/ }))
+    expect(onEditBoard).toHaveBeenCalledWith(BOARD)
     cleanup()
     renderPhone({ canManageBoards: false })
     expect(within(screen.getByRole('navigation', { name: 'Secciones' })).queryByRole('button', { name: /Ajustes/ })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Editar tablero' })).toBeNull()
   })
 
-  it('filters the list with the quick filters', () => {
-    renderPhone({ viewMode: 'list' })
-    expect(screen.getByRole('button', { name: 'Banks' })).toBeTruthy()
+  it('shows every board in the Tabla, with quick filters', async () => {
+    const { onIntent, onSelectBoard } = renderPhone({ board: null })
+    expect(screen.getByRole('region', { name: 'default' })).toBeTruthy()
+    // A finished task is reopened from its circle.
+    await act(async () => { fireEvent.click(within(screen.getByRole('region', { name: 'Equipo' })).getByRole('button', { name: 'Reabrir Vieja' })) })
+    expect(onIntent).toHaveBeenCalledWith({ kind: 'change-state', taskPath: taskPath('Vieja', 'Equipo'), state: 'Pendiente' })
     fireEvent.click(screen.getByRole('button', { name: /^Mías/ }))
     expect(screen.queryByRole('button', { name: 'Banks' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Acceso' })).toBeTruthy()
+    fireEvent.click(within(screen.getByRole('group', { name: 'Vista' })).getByRole('button', { name: 'Tablero' }))
+    expect(onSelectBoard).toHaveBeenCalledWith('default', 'board')
   })
 })

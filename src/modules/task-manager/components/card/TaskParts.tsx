@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import type { TaskStateColumn } from '../../types/taskBoardTypes'
 import type { Board, TaskItem } from '../../types/taskManagerTypes'
 import { Avatar } from './Avatar'
 import { Icon } from './icons'
@@ -7,7 +8,7 @@ import { ProjectPopover } from './ProjectPopover'
 import {
   formatElapsed,
   isBlocked,
-  isPending,
+  isClosed,
   isRunning,
   liveDedicatedHours,
   priorityLabel,
@@ -19,7 +20,7 @@ import { TimePopover } from './TimePopover'
 import { TimeRing } from './TimeRing'
 
 /*
- * Pieces a card and a list row share. Each one renders what the backend
+ * Pieces a card and a row of the table share. Each one renders what the backend
  * sent and turns a tap into an intent or into an open popover.
  */
 
@@ -56,34 +57,111 @@ export function PriorityChip({ task, variant, expanded }: { task: TaskItem; vari
   )
 }
 
-/** «En progreso · m:ss» with its pulse, «Bloqueada» with a lock, and «Pendiente» in the list. */
-export function StatusChip({ task, now, variant }: { task: TaskItem; now: number; variant: Variant }) {
-  if (isRunning(task)) {
-    const elapsed = formatElapsed(task, now)
-    return (
-      <span className={`tm-status tm-status--${variant} is-running tm-pop-in`}>
-        <span className="tm-dot-pulse" />
-        En progreso{elapsed ? ` · ${elapsed}` : ''}
-      </span>
+/** The running clock of a card: its column already says the state. */
+export function RunningClock({ task, now }: { task: TaskItem; now: number }) {
+  const elapsed = formatElapsed(task, now)
+  if (!elapsed) return null
+  return (
+    <span className="tm-status tm-pop-in" data-state="in-progress" aria-label={`En progreso hace ${elapsed}`}>
+      <span className="tm-dot-pulse" />
+      {elapsed}
+    </span>
+  )
+}
+
+/** The state of a row, with the running clock; touching it changes it. */
+export function StateButton({ task, column, now, expanded }: { task: TaskItem; column: TaskStateColumn | null; now: number; expanded: boolean }) {
+  const actions = useTaskActions()
+  const elapsed = formatElapsed(task, now)
+  const label = column?.label ?? task.state
+  return (
+    <button
+      type="button"
+      className="tm-status tm-state-btn"
+      data-state={column?.key}
+      aria-label={`Estado ${label}. Cambiar`}
+      aria-haspopup="menu"
+      aria-expanded={expanded}
+      onClick={(event) => actions.toggleMenu(task, 'state', event.currentTarget, 'start')}
+    >
+      <span className={isRunning(task) ? 'tm-dot-pulse' : 'tm-status-dot'} />
+      {label}{elapsed ? ` · ${elapsed}` : ''}
+      <Icon name="chevronDown" size={9} strokeWidth={3} className="tm-pchev" />
+    </button>
+  )
+}
+
+/** Step of the workflow the task follows; opens its diagram. */
+export function WorkflowChip({ task }: { task: TaskItem }) {
+  const actions = useTaskActions()
+  const workflow = task.workflow
+  if (!workflow || workflow.status === 'none') return null
+  return (
+    <button
+      type="button"
+      className="tm-wf-chip"
+      data-status={workflow.status}
+      aria-label={`Workflow ${workflow.name}: ${workflow.step}. Abrir`}
+      title={`${workflow.name}: ${workflow.step}`}
+      onClick={() => actions.openWorkflow(task)}
+    >
+      <Icon name="workflow" size={12} />
+      <span className="tm-ellipsis">{workflow.step}</span>
+    </button>
+  )
+}
+
+type HoursKind = 'dedicated' | 'estimated'
+
+/** Dedicado and Estimación of a row, written in place: Enter or leaving saves. */
+export function HoursField({ task, kind, now }: { task: TaskItem; kind: HoursKind; now: number }) {
+  const actions = useTaskActions()
+  const [draft, setDraft] = useState<string | null>(null)
+  const initialRef = useRef('')
+  const cancelledRef = useRef(false)
+  const hours = kind === 'dedicated' ? liveDedicatedHours(task, now) : task.estimatedHours
+  const label = kind === 'dedicated' ? 'Horas dedicadas' : 'Horas estimadas'
+  // Two decimals, what the ticket keeps: the field shows what was typed.
+  const text = hours > 0 ? (Math.round(hours * 100) / 100).toString().replace('.', ',') : ''
+
+  const save = () => {
+    setDraft(null)
+    if (cancelledRef.current || draft === null || draft.trim() === initialRef.current) return
+    const value = Number(draft.trim().replace(',', '.') || '0')
+    if (!Number.isFinite(value) || value < 0) return
+    void actions.send(
+      { kind: 'set-task-time', taskPath: task.filePath, ...(kind === 'dedicated' ? { dedicatedHours: value } : { estimatedHours: value }) },
+      task.filePath,
     )
   }
-  if (isBlocked(task)) {
-    return (
-      <span className={`tm-status tm-status--${variant} is-blocked tm-pop-in`}>
-        <Icon name="lock" size={11} strokeWidth={2.4} />
-        Bloqueada
-      </span>
-    )
-  }
-  if (variant === 'list') {
-    return (
-      <span className="tm-status tm-status--list is-pending tm-pop-in">
-        <span className="tm-status-dot" />
-        Pendiente
-      </span>
-    )
-  }
-  return null
+
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      className="tm-hours"
+      aria-label={`${label} de ${task.title}`}
+      title={label}
+      placeholder="–"
+      value={draft ?? text}
+      onFocus={(event) => {
+        cancelledRef.current = false
+        initialRef.current = text
+        setDraft(initialRef.current)
+        const input = event.currentTarget
+        window.requestAnimationFrame(() => input.select())
+      }}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={save}
+      onKeyDown={(event) => {
+        if (event.key !== 'Enter' && event.key !== 'Escape') return
+        event.preventDefault()
+        event.stopPropagation()
+        cancelledRef.current = event.key === 'Escape'
+        event.currentTarget.blur()
+      }}
+    />
+  )
 }
 
 export function ProjectField({ task, board, open, variant }: { task: TaskItem; board: Board; open: boolean; variant: Variant }) {
@@ -163,7 +241,8 @@ export function PeopleField({ task, board, open, variant }: { task: TaskItem; bo
   )
 }
 
-export function TimeField({ task, open, variant, now, delayMs }: { task: TaskItem; open: boolean; variant: Variant; now: number; delayMs: number }) {
+/** The time of the task: the ring of a card, the percentage of a row. */
+export function TimeField({ task, open, variant, now, delayMs = 0 }: { task: TaskItem; open: boolean; variant: Variant; now: number; delayMs?: number }) {
   const actions = useTaskActions()
   const anchorRef = useRef<HTMLButtonElement | null>(null)
   const summary = summarizeTime(liveDedicatedHours(task, now), task.estimatedHours)
@@ -179,22 +258,25 @@ export function TimeField({ task, open, variant, now, delayMs }: { task: TaskIte
         aria-expanded={open}
         onClick={() => actions.togglePop(task, 'time')}
       >
-        <TimeRing summary={summary} delayMs={delayMs} />
-        {variant === 'list' ? (
-          <span className="tm-time-short">
-            <strong>{summary.spentShort}</strong>
-            <span className="tm-muted"> / {summary.estimateShort}</span>
-          </span>
-        ) : null}
+        {variant === 'card' ? <TimeRing summary={summary} delayMs={delayMs} /> : (
+          <>
+            <span className={`tm-pct-dot${summary.over ? ' is-over' : ''}`} data-fill={summary.ratio >= 1 ? 'full' : summary.ratio > 0 ? 'partial' : 'empty'} />
+            {summary.hasEstimate ? `${summary.percentText}%` : '–'}
+          </>
+        )}
       </button>
-      {open ? <TimePopover task={task} anchorRef={anchorRef} side={variant === 'card' ? 'right' : 'left'} offset={6} /> : null}
+      {open ? <TimePopover task={task} anchorRef={anchorRef} side="right" offset={6} /> : null}
     </div>
   )
 }
 
-/** «Iniciar», or «Pausar» and «Finalizar»; a blocked task shows neither. */
+/**
+ * «Iniciar», or «Pausar» and «Finalizar»; «Desbloquear» and «Reabrir» when
+ * that is what is left. A pending row can also be finished at once.
+ */
 export function RunControls({ task, variant }: { task: TaskItem; variant: Variant }) {
   const actions = useTaskActions()
+  const send = (kind: 'start-task' | 'unblock-task') => () => void actions.send({ kind, taskPath: task.filePath }, task.filePath)
   if (isRunning(task)) {
     return (
       <>
@@ -214,27 +296,62 @@ export function RunControls({ task, variant }: { task: TaskItem; variant: Varian
       </>
     )
   }
-  if (isPending(task)) {
+  if (isClosed(task) || isBlocked(task)) {
+    const closed = isClosed(task)
     return (
       <button
         type="button"
         className={`tm-start-btn tm-start-btn--${variant}`}
-        onClick={() => void actions.send({ kind: 'start-task', taskPath: task.filePath }, task.filePath)}
+        onClick={closed ? () => actions.changeState(task, 'Pendiente') : send('unblock-task')}
       >
-        <Icon name="play" size={13} />
-        Iniciar
+        <Icon name={closed ? 'undo' : 'play'} size={13} />
+        {closed ? 'Reabrir' : 'Desbloquear'}
       </button>
     )
   }
-  return null
+  return (
+    <>
+      {variant === 'list' ? (
+        <button
+          type="button"
+          className="tm-icon-btn tm-icon-btn--bordered tm-run-btn tm-run-btn--list"
+          aria-label="Finalizar"
+          title="Finalizar"
+          onClick={() => actions.leave(task, 'finish')}
+        >
+          <Icon name="check" size={13} strokeWidth={2.6} />
+        </button>
+      ) : null}
+      <button type="button" className={`tm-start-btn tm-start-btn--${variant}`} onClick={send('start-task')}>
+        <Icon name="play" size={13} />
+        Iniciar
+      </button>
+    </>
+  )
 }
 
-export function CommentButton({ task, variant, reveal }: { task: TaskItem; variant: Variant; reveal: boolean }) {
+/** Urgente, En progreso and first of its list, in one tap. */
+export function UrgentButton({ task }: { task: TaskItem }) {
   const actions = useTaskActions()
   return (
     <button
       type="button"
-      className={`tm-icon-btn tm-icon-btn--bordered tm-comment-btn tm-comment-btn--${variant}${reveal ? ' tm-reveal' : ''}`}
+      className="tm-icon-btn tm-icon-btn--bordered tm-run-btn--list tm-urgent-btn"
+      aria-label="Marcar urgente"
+      title="Marcar urgente: en progreso y primera de la lista"
+      onClick={() => void actions.send({ kind: 'mark-urgent', taskPath: task.filePath }).then((ok) => { if (ok) actions.flashTask(task.filePath) })}
+    >
+      <Icon name="bolt" size={14} />
+    </button>
+  )
+}
+
+export function CommentButton({ task }: { task: TaskItem }) {
+  const actions = useTaskActions()
+  return (
+    <button
+      type="button"
+      className="tm-icon-btn tm-icon-btn--bordered tm-comment-btn"
       aria-label="Agregar comentario"
       title="Agregar comentario"
       onClick={() => actions.comment(task)}

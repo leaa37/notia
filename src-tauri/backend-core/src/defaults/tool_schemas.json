@@ -4664,7 +4664,7 @@
     }
   },
   "update_task_board_calendar": {
-    "description": "Cambia el calendario de un tablero: la jornada (las horas por día del plan), los días activos, los sprints (definen Sprint actual y Sprint siguiente) y las divisiones del año (definen Próximo Q). Enviá solo lo que cambia. No está disponible en el tablero publicado. Requiere confirmación visible.",
+    "description": "Cambia el calendario de un tablero: la jornada (las horas por día del plan), los días activos, los sprints y las divisiones del año (los rangos de Management). Enviá solo lo que cambia. No está disponible en el tablero publicado. Requiere confirmación visible.",
     "parameters": {
       "type": "object",
       "properties": {

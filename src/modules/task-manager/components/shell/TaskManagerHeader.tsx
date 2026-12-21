@@ -15,6 +15,10 @@ interface TaskManagerHeaderProps {
   onEditBoard: () => void
   onNewBoard: () => void
   onDeleteBoard: () => void
+  /** Absent for who cannot edit the workflows of the library. */
+  onOpenWorkflows?: () => void
+  /** Absent where the import has no folders to read (a published board). */
+  onImport?: () => void
   onNewTask: () => void
 }
 
@@ -29,6 +33,8 @@ export function TaskManagerHeader({
   onEditBoard,
   onNewBoard,
   onDeleteBoard,
+  onOpenWorkflows,
+  onImport,
   onNewTask,
 }: TaskManagerHeaderProps) {
   const [menuOpen, setMenuOpen] = useState(false)
@@ -96,7 +102,7 @@ export function TaskManagerHeader({
         <button type="button" className="tm-control tm-icon-control" aria-label="Refrescar" title="Refrescar" onClick={onRefresh}>
           <ShellIcon name="refresh" size={16} />
         </button>
-        {board ? (
+        {board || canManageBoards || onOpenWorkflows || onImport ? (
           <div className="tm-board-menu-wrap">
             <button
               ref={triggerRef}
@@ -106,13 +112,13 @@ export function TaskManagerHeader({
               aria-expanded={menuOpen}
               onClick={() => setMenuOpen((open) => !open)}
             >
-              <ShellIcon name="board" size={15} />
-              Tablero
+              <ShellIcon name={board ? 'board' : 'more'} size={15} />
+              {board ? 'Tablero' : 'Opciones'}
               <span className="tm-chevron" aria-hidden="true"><ShellIcon name="chevronDown" size={14} /></span>
             </button>
             {menuOpen ? (
-              <div ref={menuRef} className="tm-menu tm-board-menu" role="menu" aria-label="Opciones del tablero">
-                {canManageBoards ? (
+              <div ref={menuRef} className="tm-menu tm-board-menu" role="menu" aria-label={board ? 'Opciones del tablero' : 'Opciones'}>
+                {board && canManageBoards ? (
                   <button type="button" role="menuitem" className="tm-menu-item tm-menu-item--lead" onClick={choose(onEditBoard)}>
                     <span className="tm-menu-icon tm-teal"><ShellIcon name="pencil" size={16} /></span>
                     <span className="tm-menu-text">
@@ -121,16 +127,32 @@ export function TaskManagerHeader({
                     </span>
                   </button>
                 ) : null}
-                <button type="button" role="menuitem" className="tm-menu-item" onClick={choose(() => onOpenPeople('people'))}>
-                  <span className="tm-menu-icon"><ShellIcon name="personPlus" size={16} /></span>
-                  Personas y proyectos
-                </button>
+                {board ? (
+                  <button type="button" role="menuitem" className="tm-menu-item" onClick={choose(() => onOpenPeople('people'))}>
+                    <span className="tm-menu-icon"><ShellIcon name="personPlus" size={16} /></span>
+                    Personas y proyectos
+                  </button>
+                ) : null}
                 {canManageBoards ? (
+                  <button type="button" role="menuitem" className="tm-menu-item" onClick={choose(onNewBoard)}>
+                    <span className="tm-menu-icon"><ShellIcon name="plus" size={16} /></span>
+                    Nuevo tablero
+                  </button>
+                ) : null}
+                {onOpenWorkflows ? (
+                  <button type="button" role="menuitem" className="tm-menu-item" onClick={choose(onOpenWorkflows)}>
+                    <span className="tm-menu-icon"><ShellIcon name="workflow" size={16} /></span>
+                    Workflows
+                  </button>
+                ) : null}
+                {onImport ? (
+                  <button type="button" role="menuitem" className="tm-menu-item" onClick={choose(onImport)}>
+                    <span className="tm-menu-icon"><ShellIcon name="importInto" size={16} /></span>
+                    Importar desde Obsidian
+                  </button>
+                ) : null}
+                {board && canManageBoards ? (
                   <>
-                    <button type="button" role="menuitem" className="tm-menu-item" onClick={choose(onNewBoard)}>
-                      <span className="tm-menu-icon"><ShellIcon name="plus" size={16} /></span>
-                      Nuevo tablero
-                    </button>
                     <div className="tm-menu-separator" role="separator" />
                     <button
                       type="button"

@@ -87,7 +87,7 @@ export function PeoplePopover({ task, board, anchorRef, offset }: PeoplePopoverP
       })}
       {options.length === 0 ? <span className="tm-pop-empty">Nadie coincide con la búsqueda</span> : null}
       <div className="tm-pop-footer">
-        <button type="button" className="tm-mi tm-pop-footer-btn" onClick={() => actions.openPeoplePanel('people')}>
+        <button type="button" className="tm-mi tm-pop-footer-btn" onClick={() => actions.openPeoplePanel('people', board.name)}>
           <Icon name="personPlus" size={13} strokeWidth={2.2} />
           Agregar al tablero
         </button>

@@ -1,11 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import type { TaskBoardIntent } from '../../services/taskManagerService'
-import type { TaskItem } from '../../types/taskManagerTypes'
+import type { TaskItem, TaskState } from '../../types/taskManagerTypes'
 import { LEAVE_MS, prefersReducedMotion } from './taskDisplay'
 import type { LeaveKind, MenuState, MenuView, PopKind, TaskBoardActions } from './taskViewTypes'
 
 /*
- * Ephemeral interface state of the board and the list: which popover or menu
+ * Ephemeral interface state of the table and the board: which popover or menu
  * is open, which card is being renamed or shows its subtasks, which card is
  * leaving. Every change of data goes to Rust through `onIntent`.
  */
@@ -18,6 +18,8 @@ const LEAVE_INTENT: Record<LeaveKind, 'finish-task' | 'cancel-task' | 'delete-ta
 
 /** How long the view keeps a card in place after its action: the reload arrives later. */
 const ANCHOR_HOLD_MS = 1500
+/** The view renders the answer after it arrives: until then the card stays gone. */
+const LEAVE_SETTLE_MS = 500
 
 export interface TaskCardActions {
   /** Sends an intent; true when the backend accepted it (the shell shows errors). */
@@ -27,19 +29,22 @@ export interface TaskCardActions {
   openPop: (task: TaskItem, kind: PopKind) => void
   togglePop: (task: TaskItem, kind: PopKind) => void
   closePop: () => void
-  toggleMenu: (task: TaskItem, view: 'menu' | 'prio', trigger: HTMLElement, align: 'start' | 'end') => void
+  toggleMenu: (task: TaskItem, view: 'menu' | 'prio' | 'state', trigger: HTMLElement, align: 'start' | 'end') => void
   showMenuView: (view: MenuView) => void
   closeMenu: (restoreFocus: boolean) => void
   startRename: (task: TaskItem) => void
   cancelRename: () => void
   rename: (task: TaskItem, title: string) => void
   toggleExpanded: (task: TaskItem) => void
-  moveTo: (task: TaskItem, groupName: string) => void
+  /** «Cambiar estado»: to the column of that state. */
+  changeState: (task: TaskItem, state: TaskState) => void
+  moveToBoard: (task: TaskItem, board: string) => void
   flashTask: (path: string) => void
   openTask: (task: TaskItem) => void
   editSource: (task: TaskItem) => void
   comment: (task: TaskItem) => void
-  openPeoplePanel: (tab: 'people' | 'projects') => void
+  openWorkflow: (task: TaskItem) => void
+  openPeoplePanel: (tab: 'people' | 'projects', board: string) => void
 }
 
 export interface TaskUiState {
@@ -47,7 +52,8 @@ export interface TaskUiState {
   menu: MenuState | null
   renaming: string | null
   expanded: ReadonlySet<string>
-  leaving: ReadonlySet<string>
+  /** Tasks on their way out, with the state they had: in another one they are back. */
+  leaving: ReadonlyMap<string, TaskState>
   flash: { path: string; seq: number } | null
   /** Titles sent with «Renombrar», shown until the backend answers. */
   titles: ReadonlyMap<string, string>
@@ -58,8 +64,10 @@ export interface TaskInteractionOptions extends TaskBoardActions {
   rootRef: RefObject<HTMLElement | null>
   /** Changes when the backend sends a new board. */
   snapshot: unknown
-  /** A task was moved to this column; the view opens it. */
-  onMovedTo: (groupName: string) => void
+  /** A task went to the column of this state; the view opens it. */
+  onStateChanged?: (state: TaskState) => void
+  /** A task went to this board; the view opens it. */
+  onBoardChanged?: (board: string) => void
 }
 
 /** A click this soon after a drag belongs to the drag. */
@@ -100,6 +108,18 @@ function findCard(root: HTMLElement | null, path: string): HTMLElement | null {
   return root.querySelector<HTMLElement>(`[data-task-path="${CSS.escape(path)}"]`)
 }
 
+/** Whether the task is on its way out. */
+export function isLeaving(ui: TaskUiState, task: TaskItem): boolean {
+  return ui.leaving.get(task.filePath) === task.state
+}
+
+/** Changes each time the task must flash: an action of this view, or one the shell announces. */
+export function flashSignalFor(task: TaskItem, ui: TaskUiState, flashTaskId: string | null): string | null {
+  if (ui.flash?.path === task.filePath) return `local-${ui.flash.seq}`
+  if (flashTaskId && (task.id === flashTaskId || task.filePath === flashTaskId)) return `shell-${flashTaskId}`
+  return null
+}
+
 export interface TaskInteractions {
   ui: TaskUiState
   actions: TaskCardActions
@@ -117,7 +137,7 @@ export function useTaskInteractions(options: TaskInteractionOptions): TaskIntera
   const [menu, setMenu] = useState<MenuState | null>(null)
   const [renaming, setRenaming] = useState<string | null>(null)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
-  const [leaving, setLeaving] = useState<ReadonlySet<string>>(() => new Set())
+  const [leaving, setLeaving] = useState<ReadonlyMap<string, TaskState>>(() => new Map())
   const [flash, setFlash] = useState<TaskUiState['flash']>(null)
   const [titles, setTitles] = useState<ReadonlyMap<string, string>>(() => new Map())
   const menuRef = useRef<MenuState | null>(null)
@@ -182,10 +202,20 @@ export function useTaskInteractions(options: TaskInteractionOptions): TaskIntera
     menuRef.current = null
     setMenu(null)
     setPop(null)
-    setLeaving((current) => withItem(current, path))
+    // A finished subtask stays in its list, checked.
+    if (kind === 'finish' && task.parentPath) {
+      void optionsRef.current.onIntent({ kind: 'finish-task', taskPath: path }).catch(() => undefined)
+      return
+    }
+    const comeBack = () => setLeaving((current) => {
+      const next = new Map(current)
+      next.delete(path)
+      return next
+    })
+    setLeaving((current) => new Map(current).set(path, task.state))
     window.setTimeout(() => {
       optionsRef.current.onIntent({ kind: LEAVE_INTENT[kind], taskPath: path })
-        .catch(() => setLeaving((current) => withoutItem(current, path)))
+        .then(() => window.setTimeout(comeBack, LEAVE_SETTLE_MS), comeBack)
     }, prefersReducedMotion() ? 0 : LEAVE_MS)
   }, [])
 
@@ -203,7 +233,7 @@ export function useTaskInteractions(options: TaskInteractionOptions): TaskIntera
 
   const closePop = useCallback(() => setPop(null), [])
 
-  const toggleMenu = useCallback((task: TaskItem, view: 'menu' | 'prio', trigger: HTMLElement, align: 'start' | 'end') => {
+  const toggleMenu = useCallback((task: TaskItem, view: 'menu' | 'prio' | 'state', trigger: HTMLElement, align: 'start' | 'end') => {
     const current = menuRef.current
     if (current?.path === task.filePath && current.trigger === trigger) {
       closeMenu(false)
@@ -213,6 +243,7 @@ export function useTaskInteractions(options: TaskInteractionOptions): TaskIntera
     const next: MenuState = {
       path: task.filePath,
       view,
+      direct: view !== 'menu',
       anchor: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right },
       align,
       trigger,
@@ -259,14 +290,21 @@ export function useTaskInteractions(options: TaskInteractionOptions): TaskIntera
     setExpanded((current) => (current.has(task.filePath) ? withoutItem(current, task.filePath) : withItem(current, task.filePath)))
   }, [])
 
-  const moveTo = useCallback((task: TaskItem, groupName: string) => {
-    if (task.group === groupName) return
-    void send({ kind: 'move-task', taskPath: task.filePath, group: groupName }).then((ok) => {
+  const changeState = useCallback((task: TaskItem, state: TaskState) => {
+    if (task.state === state) return
+    void send({ kind: 'change-state', taskPath: task.filePath, state }).then((ok) => {
       if (!ok) return
-      optionsRef.current.onMovedTo(groupName)
+      optionsRef.current.onStateChanged?.(state)
       flashTask(task.filePath)
     })
   }, [flashTask, send])
+
+  const moveToBoard = useCallback((task: TaskItem, board: string) => {
+    if (task.board === board) return
+    void send({ kind: 'move-task-to-board', taskPath: task.filePath, board }).then((ok) => {
+      if (ok) optionsRef.current.onBoardChanged?.(board)
+    })
+  }, [send])
 
   const noteDragEnd = useCallback(() => {
     dragEndRef.current = Date.now()
@@ -278,9 +316,10 @@ export function useTaskInteractions(options: TaskInteractionOptions): TaskIntera
   }, [])
   const editSource = useCallback((task: TaskItem) => optionsRef.current.onEditSource(task), [])
   const comment = useCallback((task: TaskItem) => optionsRef.current.onComment(task), [])
-  const openPeoplePanel = useCallback((tab: 'people' | 'projects') => {
+  const openWorkflow = useCallback((task: TaskItem) => optionsRef.current.onOpenWorkflow(task), [])
+  const openPeoplePanel = useCallback((tab: 'people' | 'projects', board: string) => {
     setPop(null)
-    optionsRef.current.onOpenPeoplePanel(tab)
+    optionsRef.current.onOpenPeoplePanel(tab, board)
   }, [])
 
   const actions = useMemo<TaskCardActions>(() => ({
@@ -296,13 +335,15 @@ export function useTaskInteractions(options: TaskInteractionOptions): TaskIntera
     cancelRename,
     rename,
     toggleExpanded,
-    moveTo,
+    changeState,
+    moveToBoard,
     flashTask,
     openTask,
     editSource,
     comment,
+    openWorkflow,
     openPeoplePanel,
-  }), [cancelRename, closeMenu, closePop, comment, editSource, flashTask, leave, moveTo, openPeoplePanel, openPop, openTask, rename, send, showMenuView, startRename, toggleExpanded, toggleMenu, togglePop])
+  }), [cancelRename, changeState, closeMenu, closePop, comment, editSource, flashTask, leave, moveToBoard, openPeoplePanel, openPop, openTask, openWorkflow, rename, send, showMenuView, startRename, toggleExpanded, toggleMenu, togglePop])
 
   const ui = useMemo<TaskUiState>(
     () => ({ pop, menu, renaming, expanded, leaving, flash, titles }),

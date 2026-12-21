@@ -3,75 +3,24 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, createEvent, fireEvent, render, screen, within } from '@testing-library/react'
 import { TaskKanbanView, type TaskKanbanViewProps } from './TaskKanbanView'
 import type { TaskBoardExecuteResult, TaskBoardIntent } from '../../services/taskManagerService'
-import type { Board, Group, TaskItem } from '../../types/taskManagerTypes'
+import { COLUMNS, listsOf, makeBoard, makeTask, taskPath as path } from '../../testFixtures'
 
-const BOARD: Board = {
-  name: 'default',
-  color: '#6C8EFF',
-  activityHoursPerDay: 9,
-  plan: {
-    dayStartMinutes: 540,
-    dayEndMinutes: 1080,
-    workDays: [true, true, true, true, true, false, false],
-    sprintWeeks: 2,
-    sprintStartWeekday: 0,
-    divisionsPerYear: 4,
-    divisionPrefix: 'Q',
-    yearStartMonth: 1,
-  },
-  members: [],
-  projects: [],
-  counts: { active: 4, inProgress: 0, pending: 4 },
-  nextMemberColor: '#A78BFA',
-  nextProjectColor: '#D9B44A',
-}
-
-function group(name: string, taskCount: number, overrides: Partial<Group> = {}): Group {
-  return { name, color: '#4FD1C5', board: 'default', kind: 'custom', taskCount, ...overrides }
-}
-
-function task(name: string, groupName: string, order: number, overrides: Partial<TaskItem> = {}): TaskItem {
-  return {
-    id: `id-${name}`,
-    filePath: `tm/default/${name}.md`,
-    path: `tm/default/${name}.md`,
-    fileName: name,
-    title: name,
-    detail: '',
-    state: 'Pendiente',
-    startDate: '',
-    endDate: '',
-    dynamicEndDate: false,
-    board: 'default',
-    group: groupName,
-    priority: 'Media',
-    dedicatedHours: 0,
-    estimatedHours: 0,
-    deviationHours: 0,
-    parentTaskName: '',
-    order,
-    preview: '',
-    ...overrides,
-  }
-}
-
-const path = (name: string) => `tm/default/${name}.md`
-
-const GROUPS = [
-  group('Sprint', 3, { kind: 'current-sprint', hint: 'Sprint 21 · 12 oct – 25 oct' }),
-  group('Revisión', 1, { kind: 'review', color: '#A78BFA' }),
-  group('Atrasado', 0, { kind: 'overdue', color: '#F28CB1' }),
+const BOARD = makeBoard('default')
+const BOARDS = [BOARD]
+const TASKS = [
+  makeTask('A'),
+  makeTask('B'),
+  makeTask('C'),
+  makeTask('D', { state: 'Bloqueada' }),
+  makeTask('E', { state: 'Finalizada' }),
 ]
-const TASKS = [task('A', 'Sprint', 1), task('B', 'Sprint', 2), task('C', 'Sprint', 3), task('D', 'Revisión', 1)]
 
 function renderBoard(props: Partial<TaskKanbanViewProps> = {}) {
   const onIntent = vi.fn<(intent: TaskBoardIntent) => Promise<TaskBoardExecuteResult>>(async () => ({ changed: true }))
   const handlers = {
     onToggleCollapsed: vi.fn(),
-    onCreateTask: vi.fn(),
-    onCreateGroup: vi.fn(),
-    onEditGroup: vi.fn(),
-    onDeleteGroup: vi.fn(),
+    onNewTask: vi.fn(),
+    onOpenWorkflow: vi.fn(),
     onOpenTask: vi.fn(),
     onEditSource: vi.fn(),
     onComment: vi.fn(),
@@ -80,14 +29,14 @@ function renderBoard(props: Partial<TaskKanbanViewProps> = {}) {
   const view = render(
     <TaskKanbanView
       board={BOARD}
-      groups={GROUPS}
+      boards={BOARDS}
+      columns={COLUMNS}
+      lists={listsOf(props.tasks ?? TASKS, BOARDS)}
       tasks={TASKS}
-      allTasks={TASKS}
-      searchActive={false}
+      visible={null}
       showDescriptions
       collapsed={{}}
       flashTaskId={null}
-      canEdit
       onIntent={onIntent}
       {...handlers}
       {...props}
@@ -123,101 +72,69 @@ afterEach(() => {
 })
 
 describe('TaskKanbanView columns', () => {
-  it('renders the columns in order with their counts, hint and buttons', () => {
+  it('renders a column per state with its count and buttons', () => {
     const { column, cardOrder } = renderBoard()
-    const sprint = column('Sprint')
-    expect(within(sprint).getByRole('heading', { name: 'Sprint' }).getAttribute('title')).toBe('Sprint 21 · 12 oct – 25 oct')
-    expect(within(sprint).getByText('3')).toBeTruthy()
-    expect(cardOrder('Sprint')).toEqual(['A', 'B', 'C'])
-    expect(within(sprint).getByRole('button', { name: 'Agregar tarea en Sprint' })).toBeTruthy()
-    expect(within(sprint).getByRole('button', { name: 'Plegar Sprint' })).toBeTruthy()
-    expect(within(sprint).getByRole('button', { name: 'Opciones de Sprint' })).toBeTruthy()
+    const regions = screen.getAllByRole('region').map((node) => node.getAttribute('aria-label'))
+    expect(regions).toEqual(['Pendiente', 'En progreso, plegada', 'Bloqueado', 'Completado', 'Cancelado, plegada'])
+    const pending = column('Pendiente')
+    expect(pending.getAttribute('data-state')).toBe('pending')
+    expect(within(pending).getByText('3')).toBeTruthy()
+    expect(cardOrder('Pendiente')).toEqual(['A', 'B', 'C'])
+    expect(within(pending).getByRole('button', { name: 'Agregar tarea en Pendiente' })).toBeTruthy()
+    expect(within(pending).getByRole('button', { name: 'Plegar Pendiente' })).toBeTruthy()
+    // A task does not start finished.
+    expect(within(column('Completado')).queryByRole('button', { name: /Agregar tarea/ })).toBeNull()
   })
 
   it('starts empty columns collapsed and expands them', () => {
     const { onToggleCollapsed } = renderBoard()
-    const collapsed = screen.getByRole('region', { name: 'Atrasado, plegada' })
-    fireEvent.click(within(collapsed).getByRole('button', { name: 'Expandir Atrasado' }))
-    expect(onToggleCollapsed).toHaveBeenCalledWith('Atrasado', false)
+    const collapsed = screen.getByRole('region', { name: 'En progreso, plegada' })
+    fireEvent.click(within(collapsed).getByRole('button', { name: 'Expandir En progreso' }))
+    expect(onToggleCollapsed).toHaveBeenCalledWith('in-progress', false)
   })
 
   it('follows the collapsed state the shell keeps', () => {
-    const { onToggleCollapsed, column } = renderBoard({ collapsed: { Sprint: true, Atrasado: false } })
-    expect(screen.getByRole('region', { name: 'Sprint, plegada' })).toBeTruthy()
-    fireEvent.click(within(column('Revisión')).getByRole('button', { name: 'Plegar Revisión' }))
-    expect(onToggleCollapsed).toHaveBeenCalledWith('Revisión', true)
-    expect(within(column('Atrasado')).getByText('Soltá una tarea acá')).toBeTruthy()
+    const { onToggleCollapsed, column } = renderBoard({ collapsed: { pending: true, 'in-progress': false } })
+    expect(screen.getByRole('region', { name: 'Pendiente, plegada' })).toBeTruthy()
+    fireEvent.click(within(column('Bloqueado')).getByRole('button', { name: 'Plegar Bloqueado' }))
+    expect(onToggleCollapsed).toHaveBeenCalledWith('blocked', true)
+    expect(within(column('En progreso')).getByText('Soltá una tarea acá')).toBeTruthy()
   })
 
   it('says «Sin coincidencias» when the search empties a column', () => {
-    const { column } = renderBoard({ tasks: [TASKS[0]], searchActive: true, collapsed: { Atrasado: false } })
-    expect(within(column('Revisión')).getByText('Sin coincidencias')).toBeTruthy()
-    expect(within(column('Atrasado')).getByText('Sin coincidencias')).toBeTruthy()
+    const { column, cardOrder } = renderBoard({ visible: new Set([path('A')]) })
+    expect(cardOrder('Pendiente')).toEqual(['A'])
+    expect(within(column('Bloqueado')).getByText('Sin coincidencias')).toBeTruthy()
   })
 
-  it('creates a task from the header and from the footer', () => {
-    const { onCreateTask, column } = renderBoard()
-    fireEvent.click(within(column('Sprint')).getByRole('button', { name: 'Agregar tarea en Sprint' }))
-    fireEvent.click(within(column('Revisión')).getByRole('button', { name: 'Agregar tarea' }))
-    expect(onCreateTask).toHaveBeenNthCalledWith(1, 'Sprint')
-    expect(onCreateTask).toHaveBeenNthCalledWith(2, 'Revisión')
+  it('starts a new task in the state of the column', () => {
+    const { onNewTask, column } = renderBoard()
+    fireEvent.click(within(column('Pendiente')).getByRole('button', { name: 'Agregar tarea en Pendiente' }))
+    fireEvent.click(within(column('Bloqueado')).getByRole('button', { name: 'Agregar tarea' }))
+    expect(onNewTask).toHaveBeenNthCalledWith(1, { board: 'default', state: 'Pendiente' })
+    expect(onNewTask).toHaveBeenNthCalledWith(2, { board: 'default', state: 'Bloqueada' })
   })
 
-  it('shows «Sin grupo» first only when a task has no column', () => {
-    const { cardOrder } = renderBoard({ tasks: [...TASKS, task('Suelta', 'Vieja', 1)], allTasks: [...TASKS, task('Suelta', 'Vieja', 1)] })
-    const regions = screen.getAllByRole('region').map((node) => node.getAttribute('aria-label'))
-    expect(regions[0]).toBe('Sin grupo')
-    expect(cardOrder('Sin grupo')).toEqual(['Suelta'])
-    expect(within(screen.getByRole('region', { name: 'Sin grupo' })).queryByRole('button', { name: 'Opciones de Sin grupo' })).toBeNull()
-    cleanup()
-    renderBoard()
-    expect(screen.queryByRole('region', { name: 'Sin grupo' })).toBeNull()
-  })
-})
-
-describe('TaskKanbanView column menu', () => {
-  it('edits, moves and deletes a column', () => {
-    const { onEditGroup, onDeleteGroup, onIntent, column } = renderBoard()
-    const open = () => {
-      fireEvent.click(within(column('Sprint')).getByRole('button', { name: 'Opciones de Sprint' }))
-      return screen.getByRole('menu', { name: 'Opciones de Sprint' })
-    }
-    let menu = open()
-    expect((within(menu).getByRole('menuitem', { name: 'Mover a la izquierda' }) as HTMLButtonElement).disabled).toBe(true)
-    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Mover a la derecha' }))
-    expect(onIntent).toHaveBeenCalledWith({ kind: 'move-group', board: 'default', name: 'Sprint', direction: 'right' })
-    menu = open()
-    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Editar columna' }))
-    expect(onEditGroup).toHaveBeenCalledWith(GROUPS[0])
-    menu = open()
-    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Eliminar columna' }))
-    expect(onDeleteGroup).toHaveBeenCalledWith(GROUPS[0])
-  })
-
-  it('offers «Nueva columna» and the options only to who can edit', () => {
-    const { onCreateGroup } = renderBoard()
-    fireEvent.click(screen.getByRole('button', { name: 'Nueva columna' }))
-    expect(onCreateGroup).toHaveBeenCalledTimes(1)
-    cleanup()
-    renderBoard({ canEdit: false })
-    expect(screen.queryByRole('button', { name: 'Nueva columna' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Opciones de Sprint' })).toBeNull()
+  it('shows the finished tasks in pages', () => {
+    const { cardOrder, column } = renderBoard({ tasks: Array.from({ length: 23 }, (_, index) => makeTask(`F${index}`, { state: 'Finalizada' })) })
+    expect(cardOrder('Completado')).toHaveLength(20)
+    fireEvent.click(within(column('Completado')).getByRole('button', { name: /Ver 3 más/ }))
+    expect(cardOrder('Completado')).toHaveLength(23)
   })
 })
 
 describe('TaskKanbanView drag and drop', () => {
   it('drops a card at the end of another column', () => {
     const { onIntent, column } = renderBoard()
-    fireEvent.dragStart(within(column('Sprint')).getByRole('article', { name: 'A' }))
-    fireEvent.dragOver(column('Revisión'))
-    expect(column('Revisión').classList.contains('is-drop')).toBe(true)
-    fireEvent.drop(column('Revisión'))
+    fireEvent.dragStart(within(column('Pendiente')).getByRole('article', { name: 'A' }))
+    fireEvent.dragOver(column('Bloqueado'))
+    expect(column('Bloqueado').classList.contains('is-drop')).toBe(true)
+    fireEvent.drop(column('Bloqueado'))
     expect(onIntent).toHaveBeenCalledWith({
       kind: 'place-task',
       taskPath: path('A'),
       orderedPaths: [path('D'), path('A')],
-      group: 'Revisión',
-      parentTaskName: '',
+      state: 'Bloqueada',
     })
   })
 
@@ -228,51 +145,50 @@ describe('TaskKanbanView drag and drop', () => {
     onIntent.mockImplementationOnce(() => new Promise((resolve) => {
       answer = resolve
     }))
-    fireEvent.dragStart(within(column('Sprint')).getByRole('article', { name: 'C' }))
-    dragAt('dragOver', column('Sprint'), 10)
-    expect(column('Sprint').querySelector('.tm-drop-slot')).toBeTruthy()
-    dragAt('drop', column('Sprint'), 10)
+    fireEvent.dragStart(within(column('Pendiente')).getByRole('article', { name: 'C' }))
+    dragAt('dragOver', column('Pendiente'), 10)
+    expect(column('Pendiente').querySelector('.tm-drop-slot')).toBeTruthy()
+    dragAt('drop', column('Pendiente'), 10)
     expect(onIntent).toHaveBeenCalledWith({
       kind: 'place-task',
       taskPath: path('C'),
       orderedPaths: [path('C'), path('A'), path('B')],
-      group: 'Sprint',
-      parentTaskName: '',
     })
-    expect(cardOrder('Sprint')).toEqual(['C', 'A', 'B'])
+    expect(cardOrder('Pendiente')).toEqual(['C', 'A', 'B'])
     await act(async () => {
       answer({ changed: true })
     })
-    expect(cardOrder('Sprint')).toEqual(['A', 'B', 'C'])
+    expect(cardOrder('Pendiente')).toEqual(['A', 'B', 'C'])
   })
 
-  it('keeps hidden tasks in place when the search filters the column', () => {
-    const { onIntent, column } = renderBoard({ tasks: [TASKS[0], TASKS[2], TASKS[3]], searchActive: true })
-    fireEvent.dragStart(within(column('Revisión')).getByRole('article', { name: 'D' }))
-    fireEvent.drop(column('Sprint'))
-    expect(onIntent).toHaveBeenCalledWith(expect.objectContaining({
-      kind: 'place-task',
-      orderedPaths: [path('A'), path('B'), path('C'), path('D')],
-    }))
+  it('finishes a task dropped on «Completado»; the finished ones are not sorted by hand', () => {
+    const { onIntent, column } = renderBoard()
+    fireEvent.dragStart(within(column('Pendiente')).getByRole('article', { name: 'B' }))
+    fireEvent.drop(column('Completado'))
+    expect(onIntent).toHaveBeenCalledWith({ kind: 'place-task', taskPath: path('B'), orderedPaths: [path('B'), path('E')], state: 'Finalizada' })
+    onIntent.mockClear()
+    fireEvent.dragStart(within(column('Completado')).getByRole('article', { name: 'E' }))
+    fireEvent.drop(column('Completado'))
+    expect(onIntent).not.toHaveBeenCalled()
   })
 
   it('expands a collapsed column a card is dropped on', () => {
     const { onIntent, onToggleCollapsed } = renderBoard()
     fireEvent.dragStart(screen.getByRole('article', { name: 'B' }))
-    const collapsed = screen.getByRole('region', { name: 'Atrasado, plegada' })
+    const collapsed = screen.getByRole('region', { name: 'En progreso, plegada' })
     fireEvent.dragOver(collapsed)
     fireEvent.drop(collapsed)
-    expect(onToggleCollapsed).toHaveBeenCalledWith('Atrasado', false)
-    expect(onIntent).toHaveBeenCalledWith({ kind: 'place-task', taskPath: path('B'), orderedPaths: [path('B')], group: 'Atrasado', parentTaskName: '' })
+    expect(onToggleCollapsed).toHaveBeenCalledWith('in-progress', false)
+    expect(onIntent).toHaveBeenCalledWith({ kind: 'place-task', taskPath: path('B'), orderedPaths: [path('B')], state: 'En progreso' })
   })
 
   it('does not drag a card with an open popover or subtasks', () => {
     const { onIntent, column } = renderBoard()
-    const card = within(column('Sprint')).getByRole('article', { name: 'A' })
+    const card = within(column('Pendiente')).getByRole('article', { name: 'A' })
     fireEvent.click(within(card).getByRole('button', { name: 'Agregar subtareas' }))
     expect(card.getAttribute('draggable')).toBe('false')
     fireEvent.dragStart(card)
-    fireEvent.drop(column('Revisión'))
+    fireEvent.drop(column('Bloqueado'))
     expect(onIntent).not.toHaveBeenCalled()
   })
 
@@ -281,8 +197,8 @@ describe('TaskKanbanView drag and drop', () => {
     const { onIntent, view, column } = renderBoard()
     const root = view.container.querySelector<HTMLElement>('.tm-kanban')!
     root.setPointerCapture = vi.fn()
-    vi.spyOn(document, 'elementFromPoint').mockReturnValue(column('Revisión'))
-    const card = within(column('Sprint')).getByRole('article', { name: 'B' })
+    vi.spyOn(document, 'elementFromPoint').mockReturnValue(column('Bloqueado'))
+    const card = within(column('Pendiente')).getByRole('article', { name: 'B' })
     fireEvent.pointerDown(card, { pointerId: 3, pointerType: 'touch', clientX: 20, clientY: 20 })
     act(() => {
       vi.advanceTimersByTime(400)
@@ -294,8 +210,7 @@ describe('TaskKanbanView drag and drop', () => {
       kind: 'place-task',
       taskPath: path('B'),
       orderedPaths: [path('D'), path('B')],
-      group: 'Revisión',
-      parentTaskName: '',
+      state: 'Bloqueada',
     })
   })
 
@@ -303,7 +218,7 @@ describe('TaskKanbanView drag and drop', () => {
     vi.useFakeTimers()
     const { onIntent, view, column } = renderBoard()
     const root = view.container.querySelector<HTMLElement>('.tm-kanban')!
-    const card = within(column('Sprint')).getByRole('article', { name: 'B' })
+    const card = within(column('Pendiente')).getByRole('article', { name: 'B' })
     fireEvent.pointerDown(card, { pointerId: 4, pointerType: 'touch', clientX: 20, clientY: 20 })
     fireEvent.pointerMove(root, { pointerId: 4, pointerType: 'touch', clientX: 20, clientY: 60 })
     act(() => {

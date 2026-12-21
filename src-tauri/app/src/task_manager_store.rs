@@ -893,10 +893,14 @@ fn hydrate_snapshot(
         ));
     }
 
-    let ticket_boards = tickets.iter().map(|ticket| ticket.summary.board_id.clone());
-    let mut board_names = BTreeSet::from(["default".to_string()]);
-    board_names.extend(ticket_boards);
-    board_names.extend(metadata.keys().cloned());
+    let mut board_names = tickets.iter().map(|ticket| ticket.summary.board_id.clone()).collect::<BTreeSet<_>>();
+    // The main board shows while it has tasks or is the only one: next to
+    // others and empty, it could be neither used nor deleted.
+    let main_board_has_tasks = board_names.contains("default");
+    board_names.extend(metadata.keys().filter(|id| main_board_has_tasks || *id != "default").cloned());
+    if board_names.is_empty() {
+        board_names.insert("default".to_string());
+    }
     // In the order the person gave them; the others after, the main one first.
     let mut board_names = board_names.into_iter().collect::<Vec<_>>();
     board_names.sort_by_key(|id| {
@@ -3616,11 +3620,12 @@ parent: \"[[borrada]]\"
             ("subTasks/Paso.md", &note("Paso", "work", "parent: \"[[Informe #1]]\"\n")),
         ]);
         let before = library.reload();
-        assert_eq!(before.boards.iter().map(|board| board.board_id.as_str()).collect::<Vec<_>>(), ["casa", "default", "work"]);
+        // The main board has no tasks here, so it does not show.
+        assert_eq!(before.boards.iter().map(|board| board.board_id.as_str()).collect::<Vec<_>>(), ["casa", "work"]);
         let parent = before.tickets.iter().find(|ticket| ticket.summary.logical_path.contains("/work/")).unwrap();
         assert_eq!(ticket_named(&before, "Paso").summary.parent_ticket_id.as_ref(), Some(&parent.summary.ticket_id));
         let parent_id = parent.summary.ticket_id.clone();
-        library.apply(TaskMutationDto::ReorderBoards { board_ids: vec!["work".into(), "casa".into(), "default".into()] });
+        library.apply(TaskMutationDto::ReorderBoards { board_ids: vec!["work".into(), "casa".into()] });
         library.apply(TaskMutationDto::UpdateBoard {
             board_id: "work".into(),
             name: Some("Acme - Sprint 6".into()),
@@ -3636,7 +3641,7 @@ parent: \"[[borrada]]\"
         boards.sort_by_key(|board| board.order);
         assert_eq!(
             boards.iter().map(|board| (board.board_id.as_str(), board.name.as_str())).collect::<Vec<_>>(),
-            [("work", "Acme - Sprint 6"), ("casa", "casa"), ("default", "default")]
+            [("work", "Acme - Sprint 6"), ("casa", "casa")]
         );
         assert!(!library.file("work/Informe #1.md").exists());
         assert!(library.file("casa/Informe #1 (2).md").is_file());

@@ -5,6 +5,8 @@
  */
 
 export type ManagementRangeMode = 'auto' | 'sprints' | 'division'
+import type { TaskStateColumn } from './taskBoardTypes'
+
 export type ManagementGroupBy = 'task' | 'person'
 
 /** What the screen asks Rust for (`ManagementRequest`). */
@@ -276,8 +278,9 @@ export interface CpmRow {
   letter: string
   title: string
   /** Column of the task and its color. */
-  group: string
-  groupColor: string
+  /** State of the task and its name. */
+  state: TaskStateColumn['state']
+  stateLabel: string
   /** «sin estimar (9 h por defecto)». */
   unestimatedNote: string | null
   people: PersonChip[]

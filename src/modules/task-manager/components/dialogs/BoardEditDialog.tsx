@@ -389,7 +389,6 @@ function BoardEditDialogBody({
   const sprints = preview?.sprints
   const divisions = preview?.divisions
   const workdayTitle = workday?.title ?? 'Jornada'
-  const prefixShown = plan.divisionPrefix.trim() || 'Q'
   const anyColorChecked = palette.some((item) => sameColor(item.color, color))
   const anyContextChecked = contextTags.some((tag) => sameTag(tag, contexto))
   const titleId = `${ids}-title`
@@ -634,7 +633,7 @@ function BoardEditDialogBody({
             <section className="tbe-section" aria-labelledby={`${ids}-sprints`} style={{ animationDelay: '240ms' }}>
               <div className="tbe-section-title">
                 <h2 id={`${ids}-sprints`} className="tbe-h2">Sprints</h2>
-                <span className="tbe-sub">Definen las columnas «Sprint actual» y «Sprint siguiente» del tablero.</span>
+                <span className="tbe-sub">Dividen el plan y el Gantt de Management.</span>
               </div>
               <div className="tbe-grid-2">
                 <div className="tbe-field-block">
@@ -706,7 +705,7 @@ function BoardEditDialogBody({
             <section className="tbe-section tbe-section--last" aria-labelledby={`${ids}-div`} style={{ animationDelay: '320ms' }}>
               <div className="tbe-section-title">
                 <h2 id={`${ids}-div`} className="tbe-h2">Divisiones del año</h2>
-                <span className="tbe-sub">Definen la columna «Próximo {prefixShown}» y cómo se agrupa el año.</span>
+                <span className="tbe-sub">Agrupan el año en Management.</span>
               </div>
               <div className="tbe-grid-div">
                 <div className="tbe-field-block tbe-div-count">

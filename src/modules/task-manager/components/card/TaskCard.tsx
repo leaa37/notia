@@ -5,9 +5,9 @@ import '../../styles/taskCard.css'
 import { useFlash, useNow } from './cardHooks'
 import { Icon } from './icons'
 import { SubtasksPanel } from './SubtasksPanel'
-import { isBlocked, isRunning, plainTextPreview, subtaskProgress } from './taskDisplay'
+import { isBlocked, isClosed, isRunning, plainTextPreview, subtaskProgress } from './taskDisplay'
 import { useTaskActions } from './taskInteractions'
-import { CommentButton, PeopleField, PriorityChip, ProjectField, RunControls, StatusChip, SubtaskToggle, TaskTitle, TimeField } from './TaskParts'
+import { CommentButton, PeopleField, PriorityChip, ProjectField, RunControls, RunningClock, SubtaskToggle, TaskTitle, TimeField, WorkflowChip } from './TaskParts'
 import type { PopKind } from './taskViewTypes'
 
 export interface TaskCardProps {
@@ -33,7 +33,7 @@ export interface TaskCardProps {
   onDragEnd: () => void
 }
 
-/** A task of the board: priority, state, project, title and time, description, subtasks and actions. */
+/** A task of the board: priority, project, title and time, description, workflow, subtasks and actions. */
 export const TaskCard = memo(function TaskCard({
   task,
   board,
@@ -65,6 +65,7 @@ export const TaskCard = memo(function TaskCard({
     flashing ? 'is-flash' : '',
     leaving ? 'is-leaving' : '',
     dragging ? 'is-dragging' : '',
+    isClosed(task) ? 'is-closed' : '',
   ].filter(Boolean).join(' ')
 
   return (
@@ -81,7 +82,7 @@ export const TaskCard = memo(function TaskCard({
     >
       <div className="tm-card-chips">
         <PriorityChip task={task} variant="card" expanded={menu === 'prio'} />
-        <StatusChip task={task} now={now} variant="card" />
+        <RunningClock task={task} now={now} />
         <span className="tm-grow" />
         <button
           type="button"
@@ -103,6 +104,7 @@ export const TaskCard = memo(function TaskCard({
       {description ? (
         <p className="tm-card-desc tm-clamp2" onDoubleClick={() => actions.editSource(task)}>{description}</p>
       ) : null}
+      <WorkflowChip task={task} />
       {isBlocked(task) && task.blockNote ? (
         <div className="tm-block-box" onDoubleClick={() => actions.editSource(task)}>
           <Icon name="alert" size={13} strokeWidth={2.2} />
@@ -110,13 +112,13 @@ export const TaskCard = memo(function TaskCard({
         </div>
       ) : null}
       {expanded ? (
-        <SubtasksPanel parent={task} subtasks={subtasks} done={done} total={total} variant="card" parentTitle={title} />
+        <SubtasksPanel parent={task} subtasks={subtasks} done={done} total={total} />
       ) : null}
       <div className="tm-card-footer">
         <PeopleField task={task} board={board} open={pop === 'people'} variant="card" />
         <SubtaskToggle task={task} done={done} total={total} expanded={expanded} variant="card" />
         <span className="tm-card-actions">
-          <CommentButton task={task} variant="card" reveal={false} />
+          <CommentButton task={task} />
           <RunControls task={task} variant="card" />
         </span>
       </div>
