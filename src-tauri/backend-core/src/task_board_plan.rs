@@ -238,102 +238,6 @@ pub fn fold(value: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Columns
-// ---------------------------------------------------------------------------
-
-/// What a column means to the planner. Saved columns keep the kind they
-/// were given; older ones are recognized by their name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum TaskColumnKind {
-    Notes,
-    CurrentSprint,
-    NextSprint,
-    NextDivision,
-    Refine,
-    Review,
-    Blocked,
-    Overdue,
-    Custom,
-}
-
-impl TaskColumnKind {
-    pub const ALL: [Self; 9] = [
-        Self::Notes,
-        Self::CurrentSprint,
-        Self::NextSprint,
-        Self::NextDivision,
-        Self::Refine,
-        Self::Review,
-        Self::Blocked,
-        Self::Overdue,
-        Self::Custom,
-    ];
-
-    pub fn from_key(key: &str) -> Option<Self> {
-        serde_json::from_value(serde_json::Value::String(key.trim().to_string())).ok()
-    }
-
-    pub fn key(self) -> &'static str {
-        match self {
-            Self::Notes => "notes",
-            Self::CurrentSprint => "current-sprint",
-            Self::NextSprint => "next-sprint",
-            Self::NextDivision => "next-division",
-            Self::Refine => "refine",
-            Self::Review => "review",
-            Self::Blocked => "blocked",
-            Self::Overdue => "overdue",
-            Self::Custom => "custom",
-        }
-    }
-
-    /// How the column dialog names the kind.
-    pub fn label(self, prefix: &str) -> String {
-        match self {
-            Self::Notes => "Anotadores".to_string(),
-            Self::CurrentSprint => "Sprint actual".to_string(),
-            Self::NextSprint => "Sprint siguiente".to_string(),
-            Self::NextDivision => format!("Próximo {prefix}"),
-            Self::Refine => "A refinar".to_string(),
-            Self::Review => "En revisión".to_string(),
-            Self::Blocked => "Bloqueado".to_string(),
-            Self::Overdue => "Atrasado".to_string(),
-            Self::Custom => "Otra".to_string(),
-        }
-    }
-
-    /// Kind of a column that never saved one, by its name.
-    pub fn infer(name: &str) -> Self {
-        let name = fold(name);
-        if name.starts_with("anotador") {
-            Self::Notes
-        } else if name == "sprint actual" || name == "sprint en curso" {
-            Self::CurrentSprint
-        } else if name == "sprint siguiente" || name == "proximo sprint" {
-            Self::NextSprint
-        } else if name.starts_with("proximo ") || name.starts_with("proxima ") {
-            Self::NextDivision
-        } else if name.contains("refinar") {
-            Self::Refine
-        } else if name.contains("revision") {
-            Self::Review
-        } else if name.starts_with("bloquead") {
-            Self::Blocked
-        } else if name.starts_with("atrasad") || name == "vencidas" {
-            Self::Overdue
-        } else {
-            Self::Custom
-        }
-    }
-
-    /// Whether Management plans its tasks (every kind but notes).
-    pub fn is_planned(self) -> bool {
-        self != Self::Notes
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Dates
 // ---------------------------------------------------------------------------
 
@@ -1041,18 +945,6 @@ mod tests {
         let current = sprint_at(&weekly, date(2026, 10, 19));
         assert_eq!((current.start, current.end), (date(2026, 10, 14), date(2026, 10, 20)));
         assert_eq!(next_sprint(&weekly, date(2026, 10, 19)).start, date(2026, 10, 21));
-    }
-
-    #[test]
-    fn columns_are_recognized_by_kind_or_by_name() {
-        assert_eq!(TaskColumnKind::infer("Sprint Actual"), TaskColumnKind::CurrentSprint);
-        assert_eq!(TaskColumnKind::infer("Próximo Q"), TaskColumnKind::NextDivision);
-        assert_eq!(TaskColumnKind::infer("En Revisión"), TaskColumnKind::Review);
-        assert_eq!(TaskColumnKind::infer("Bloqueado"), TaskColumnKind::Blocked);
-        assert_eq!(TaskColumnKind::infer("Atrasado"), TaskColumnKind::Overdue);
-        assert_eq!(TaskColumnKind::infer("Anotadores"), TaskColumnKind::Notes);
-        assert_eq!(TaskColumnKind::infer("Backlog Q"), TaskColumnKind::Custom);
-        assert_eq!(TaskColumnKind::from_key("next-sprint"), Some(TaskColumnKind::NextSprint));
     }
 
     #[test]

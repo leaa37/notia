@@ -1094,6 +1094,7 @@ pub(crate) fn run_published_turn(app: &AppHandle, turn: PublishedTurn, forward: 
         attachments: turn.attachments,
         prompt_name: None,
         undo_operation_id: None,
+        retry: false,
         workspace: None,
         selection: ContextSelection::default(),
         library_user_id: Some(turn.library_user_id),

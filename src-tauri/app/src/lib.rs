@@ -124,6 +124,7 @@ mod task_manager_commands;
 mod task_manager_fs;
 mod task_manager_publication;
 mod task_manager_publication_source;
+mod task_manager_import;
 mod task_manager_store;
 mod services {
     pub mod ai_service;

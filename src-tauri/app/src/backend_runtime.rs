@@ -1256,6 +1256,7 @@ impl TauriBackendToolExecutor {
             "get_task_board_summary",
             "get_task_board_settings",
             "get_task_board_plan",
+            "get_task_workflow",
             "set_task_time",
             "set_task_people",
             "set_task_project",
@@ -1275,7 +1276,9 @@ impl TauriBackendToolExecutor {
             "update_task_comment",
             "delete_task_comment",
             "add_task_subtask",
-            "move_task_group",
+            "move_task_board",
+            "set_task_workflow",
+            "advance_task_workflow",
             "change_task_state",
             "change_task_priority",
             "update_task_fields",
@@ -1283,10 +1286,6 @@ impl TauriBackendToolExecutor {
             "duplicate_task",
             "archive_task",
             "restore_task",
-            "create_task_group",
-            "update_task_group",
-            "reorder_task_groups",
-            "delete_task_group",
             "get_finance_month",
             "get_finance_payments",
             "list_finance_movements",
@@ -2770,11 +2769,9 @@ impl ToolExecutor for TauriBackendToolExecutor {
                         &notia_backend_core::task_mutation_from_tool(
                             &call.name,
                             &arguments,
-                            &snapshot.groups,
                             &mut || "preview".to_string(),
                             0,
                         )?,
-                        &snapshot.groups,
                         &snapshot.comments,
                     );
                     notia_backend_core::task_manager_tool_input::section_edit_summary(&call.name, &call.arguments, &snapshot.tickets).unwrap_or(summary)
@@ -3287,7 +3284,8 @@ impl ToolExecutor for TauriBackendToolExecutor {
             | "get_task_manager_options"
             | "get_task_board_summary"
             | "get_task_board_settings"
-            | "get_task_board_plan" => {
+            | "get_task_board_plan"
+            | "get_task_workflow" => {
                 let task_state = self.app.state::<crate::task_manager_commands::TaskManagerBackendState>();
                 let registry = self.app.state::<LibraryBindingRegistry>();
                 crate::task_manager_commands::execute_backend_read_tool(
@@ -4141,21 +4139,13 @@ fn serde_label(value: &impl Serialize) -> String {
         .unwrap_or_default()
 }
 
-/// Confirmation text of a Task Manager tool. `groups` and `comments` are the
-/// library's current ones: the text names a group and quotes a comment
-/// whole, never by its id.
+/// Confirmation text of a Task Manager tool. `comments` are the library's
+/// current ones: the text quotes a comment whole, never by its id.
 fn task_mutation_summary(
     mutation: &notia_backend_core::TaskMutationDto,
-    groups: &[notia_backend_core::TaskGroupDto],
     comments: &[notia_backend_core::TaskCommentDto],
 ) -> String {
     use notia_backend_core::TaskMutationDto as Mutation;
-    let group_name = |group_id: &str| {
-        groups
-            .iter()
-            .find(|group| group.group_id == group_id)
-            .map_or_else(|| group_id.to_string(), |group| format!("«{}»", group.name))
-    };
     let comment_text = |comment_id: &str| {
         comments
             .iter()
@@ -4182,10 +4172,6 @@ fn task_mutation_summary(
             title,
             ..
         } => format!("Crear la subtarea «{title}» en el ticket {parent_ticket_id}."),
-        Mutation::MoveTicket { ticket_id, group_id } => match group_id {
-            Some(group_id) => format!("Mover el ticket {ticket_id} al grupo {}.", group_name(group_id)),
-            None => format!("Quitar el grupo del ticket {ticket_id}."),
-        },
         Mutation::ChangeState { ticket_id, state } => {
             format!("Cambiar el estado del ticket {ticket_id} a {}.", serde_label(state))
         }
@@ -4200,29 +4186,6 @@ fn task_mutation_summary(
         Mutation::DuplicateTicket { ticket_id, .. } => format!("Duplicar el ticket {ticket_id}."),
         Mutation::ArchiveTicket { ticket_id } => format!("Archivar el ticket {ticket_id}."),
         Mutation::RestoreTicket { ticket_id } => format!("Restaurar el ticket {ticket_id}."),
-        Mutation::CreateGroup { name, color, .. } => {
-            format!("Crear el grupo «{name}» con color {color}.")
-        }
-        Mutation::UpdateGroup { group_id, name, color, .. } => {
-            let current = groups.iter().find(|group| group.group_id == *group_id);
-            let mut changes = Vec::new();
-            if current.is_none_or(|group| group.name != *name) {
-                changes.push(format!("nombre «{name}»"));
-            }
-            if current.is_none_or(|group| group.color != *color) {
-                changes.push(format!("color {color}"));
-            }
-            if changes.is_empty() {
-                format!("Guardar el grupo {} sin cambios.", group_name(group_id))
-            } else {
-                format!("Cambiar el grupo {}: {}.", group_name(group_id), changes.join(" y "))
-            }
-        }
-        Mutation::ReorderGroups { group_ids, .. } => format!(
-            "Ordenar los grupos: {}.",
-            group_ids.iter().map(|group_id| group_name(group_id)).collect::<Vec<_>>().join(" → ")
-        ),
-        Mutation::DeleteGroup { group_id, .. } => format!("Eliminar el grupo {}.", group_name(group_id)),
         other => format!("Aplicar la mutación de Task Manager {other:?}."),
     }
 }
@@ -4837,44 +4800,6 @@ mod tests {
     }
 
     #[test]
-    fn task_group_confirmations_name_the_groups() {
-        use notia_backend_core::{TaskGroupDto, TaskMutationDto};
-        let group = |id: &str, name: &str| TaskGroupDto {
-            library_id: "lib".into(),
-            group_id: id.into(),
-            board_id: "default".into(),
-            name: name.into(),
-            color: "#10b981".into(),
-            revision: 1,
-            order: 0,
-            kind: None,
-        };
-        let groups = [group("legacy-group-1", "Backlog Q"), group("legacy-group-2", "Sprint Actual")];
-        let summary = |mutation: TaskMutationDto| super::task_mutation_summary(&mutation, &groups, &[]);
-        assert_eq!(
-            summary(TaskMutationDto::ReorderGroups {
-                board_id: "default".into(),
-                group_ids: vec!["legacy-group-2".into(), "legacy-group-1".into()],
-            }),
-            "Ordenar los grupos: «Sprint Actual» → «Backlog Q»."
-        );
-        assert_eq!(
-            summary(TaskMutationDto::UpdateGroup {
-                board_id: "default".into(),
-                group_id: "legacy-group-1".into(),
-                name: "Backlog Q actual".into(),
-                color: "#10b981".into(),
-                column_kind: None,
-            }),
-            "Cambiar el grupo «Backlog Q»: nombre «Backlog Q actual»."
-        );
-        assert_eq!(
-            summary(TaskMutationDto::MoveTicket { ticket_id: "t-1".into(), group_id: Some("legacy-group-2".into()) }),
-            "Mover el ticket t-1 al grupo «Sprint Actual»."
-        );
-    }
-
-    #[test]
     fn comment_confirmations_quote_the_comment_whole() {
         use notia_backend_core::{TaskCommentDto, TaskMutationDto};
         let comments = [TaskCommentDto {
@@ -4887,7 +4812,7 @@ mod tests {
             revision: 1,
             logical_path: String::new(),
         }];
-        let summary = |mutation: TaskMutationDto| super::task_mutation_summary(&mutation, &[], &comments);
+        let summary = |mutation: TaskMutationDto| super::task_mutation_summary(&mutation, &comments);
         assert_eq!(
             summary(TaskMutationDto::UpdateComment {
                 ticket_id: "t-1".into(),

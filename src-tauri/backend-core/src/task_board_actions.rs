@@ -1,7 +1,8 @@
-//! Card actions of the Task Manager board and the rules they follow:
-//! the running time of a task, undo of finish/cancel/delete, the
-//! «Bloqueado» column, duplicates with their subtasks, projects and people
-//! of the board, subtasks and dependencies without cycles.
+//! Card and row actions of the Task Manager and the rules they follow: the
+//! column of a task is its state, the running time, undo of
+//! finish/cancel/delete, the place of a task among its siblings, moves
+//! between boards, duplicates with their subtasks, projects and people of
+//! the board, dependencies without cycles and workflows.
 //!
 //! [`resolve_board_actions`] turns an intent into the mutations the store
 //! validates and applies; the interface only sends the intent.
@@ -14,12 +15,10 @@ use crate::error::BackendError;
 use crate::task_planner::creates_cycle;
 use crate::task_board_plan::{fold, next_palette_color, TaskBoardMemberDto, TaskBoardProjectDto, BOARD_PALETTE};
 use crate::task_manager_tools::{
-    TaskBoardPlanDto, TaskColumnKind, TaskManagerLibrarySnapshotDto, TaskMutationDto, TaskPriority, TaskState,
-    TaskTicketDto, TaskUpdateFieldsDto, MAX_TASK_ORDER, MAX_TASK_TAGS,
+    TaskBoardPlanDto, TaskManagerLibrarySnapshotDto, TaskMutationDto, TaskOrderDto, TaskPriority, TaskState,
+    TaskTicketDto, TaskUpdateFieldsDto, TaskWorkflowDto, TaskWorkflowStateDto, MAX_TASK_ORDER, MAX_TASK_TAGS,
 };
-use crate::task_manager_ui::{
-    activity_hours, conflict, invalid, round_hours, BoardResolver, TaskBoardIntent, ORDER_STEP,
-};
+use crate::task_manager_ui::{activity_hours, conflict, invalid, not_found, round_hours, BoardResolver, TaskBoardIntent, ORDER_STEP};
 
 /// How long an undo token stays valid, in milliseconds.
 pub const UNDO_WINDOW_MS: i64 = 5_000;
@@ -164,8 +163,8 @@ pub fn initials(name: &str) -> String {
     letters.to_uppercase()
 }
 
-/// What the planner needs about one board: its open root tasks in column
-/// order, its calendar and its people, at the device's local `now`.
+/// What the planner needs about one board: its open root tasks in the order
+/// of the Table, its calendar and its people, at the device's local `now`.
 pub fn planner_input(
     snapshot: &TaskManagerLibrarySnapshotDto,
     board_name: &str,
@@ -177,40 +176,22 @@ pub fn planner_input(
         .boards
         .iter()
         .find(|board| board.name == board_name || fold(&board.name) == fold(board_name))
-        .ok_or_else(|| crate::task_manager_ui::not_found(format!("El tablero «{board_name}» no existe.")))?;
-    let mut groups = snapshot.groups.iter().filter(|group| group.board_id == board.board_id).collect::<Vec<_>>();
-    groups.sort_by_key(|group| group.order);
-    let mut tasks = Vec::new();
-    for group in groups {
-        let mut column = snapshot
-            .tickets
-            .iter()
-            .filter(|ticket| {
-                ticket.summary.board_id == board.board_id
-                    && ticket.summary.parent_ticket_id.is_none()
-                    && ticket.summary.group_id.as_deref() == Some(group.group_id.as_str())
-                    && !matches!(ticket.summary.state, TaskState::Completed | TaskState::Cancelled)
-            })
-            .collect::<Vec<_>>();
-        column.sort_by(|left, right| left.order.total_cmp(&right.order).then_with(|| left.summary.title.cmp(&right.summary.title)));
-        for ticket in column {
-            tasks.push(crate::task_planner::PlannerTask {
-                id: ticket.summary.ticket_id.clone(),
-                task_path: ticket.summary.logical_path.clone(),
-                title: ticket.summary.title.clone(),
-                column_kind: group.column_kind(),
-                column_name: group.name.clone(),
-                column_color: group.color.clone(),
-                priority: ticket.summary.priority,
-                in_progress: ticket.summary.state == TaskState::InProgress,
-                blocked: ticket.summary.state == TaskState::Blocked,
-                estimate_hours: (ticket.estimated_hours > 0.0).then_some(ticket.estimated_hours),
-                spent_hours: live_dedicated_hours(ticket, now_ms),
-                people: ticket.assignees.clone(),
-                depends_on: ticket.dependencies.clone(),
-            });
-        }
-    }
+        .ok_or_else(|| not_found(format!("El tablero «{board_name}» no existe.")))?;
+    let tasks = siblings(snapshot, &board.board_id, None, "")
+        .into_iter()
+        .filter(|ticket| !ticket.summary.state.is_archived())
+        .map(|ticket| crate::task_planner::PlannerTask {
+            id: ticket.summary.ticket_id.clone(),
+            task_path: ticket.summary.logical_path.clone(),
+            title: ticket.summary.title.clone(),
+            state: ticket.summary.state,
+            priority: ticket.summary.priority,
+            estimate_hours: (ticket.estimated_hours > 0.0).then_some(ticket.estimated_hours),
+            spent_hours: live_dedicated_hours(ticket, now_ms),
+            people: ticket.assignees.clone(),
+            depends_on: ticket.dependencies.clone(),
+        })
+        .collect();
     Ok(crate::task_planner::PlannerInput {
         tasks,
         plan: board_plan(snapshot, &board.board_id),
@@ -279,77 +260,157 @@ fn update(ticket_id: &str, fields: TaskUpdateFieldsDto) -> TaskMutationDto {
 // Actions
 // ---------------------------------------------------------------------------
 
-fn group_kind(snapshot: &TaskManagerLibrarySnapshotDto, group_id: Option<&str>) -> Option<TaskColumnKind> {
-    let group_id = group_id?;
-    snapshot.groups.iter().find(|group| group.group_id == group_id).map(|group| group.column_kind())
-}
+/// Order of tickets nobody arranged; they go after the arranged ones.
+pub(crate) const UNARRANGED_ORDER: f64 = 999_999.0;
 
-/// Order after every open root ticket of a column.
-fn end_of_column(snapshot: &TaskManagerLibrarySnapshotDto, board_id: &str, group_id: Option<&str>, except: &str) -> f64 {
-    let last = snapshot
+/// Tickets of a board with the same parent (none: its tasks), as they are
+/// listed: by order, then by title.
+pub(crate) fn siblings<'a>(
+    snapshot: &'a TaskManagerLibrarySnapshotDto,
+    board_id: &str,
+    parent_id: Option<&str>,
+    except: &str,
+) -> Vec<&'a TaskTicketDto> {
+    let mut siblings = snapshot
         .tickets
         .iter()
         .filter(|ticket| {
             ticket.summary.board_id == board_id
-                && ticket.summary.group_id.as_deref() == group_id
-                && ticket.summary.parent_ticket_id.is_none()
+                && ticket.summary.parent_ticket_id.as_deref() == parent_id
                 && ticket.summary.ticket_id != except
-                && ticket.order < 999_999.0
         })
-        .map(|ticket| ticket.order)
-        .fold(0.0_f64, f64::max);
-    (last + ORDER_STEP).min(MAX_TASK_ORDER)
+        .collect::<Vec<_>>();
+    siblings.sort_by(listed_order);
+    siblings
 }
 
-/// State a ticket takes when it lands in a column: «Bloqueado» blocks it
-/// and leaving it unblocks it.
-fn column_state(ticket: &TaskTicketDto, target: Option<TaskColumnKind>) -> Option<TaskState> {
-    let into_blocked = target == Some(TaskColumnKind::Blocked);
-    match ticket.summary.state {
-        TaskState::Blocked if !into_blocked => Some(TaskState::Pending),
-        state if into_blocked && state != TaskState::Blocked => Some(TaskState::Blocked),
-        _ => None,
+/// How tickets of a list are compared: by order, then by title.
+pub(crate) fn listed_order(left: &&TaskTicketDto, right: &&TaskTicketDto) -> std::cmp::Ordering {
+    left.order
+        .total_cmp(&right.order)
+        .then_with(|| left.summary.title.cmp(&right.summary.title))
+        .then_with(|| left.summary.ticket_id.cmp(&right.summary.ticket_id))
+}
+
+/// Order after the last sibling.
+pub(crate) fn bottom_order(siblings: &[&TaskTicketDto]) -> f64 {
+    match siblings.last() {
+        None => ORDER_STEP,
+        Some(last) if last.order >= UNARRANGED_ORDER => UNARRANGED_ORDER,
+        Some(last) => last.order + ORDER_STEP,
     }
 }
 
-/// Moves the subtasks of a task to the column the task went to, so a column
-/// never keeps subtasks of tasks that live elsewhere.
-pub(crate) fn subtasks_to_column(
-    snapshot: &TaskManagerLibrarySnapshotDto,
-    parent_id: &str,
-    group_id: Option<&str>,
-) -> Vec<TaskMutationDto> {
-    // The store reads a missing group as «keep it».
-    let Some(group_id) = group_id else {
-        return Vec::new();
-    };
-    snapshot
-        .tickets
-        .iter()
-        .filter(|child| child.summary.parent_ticket_id.as_deref() == Some(parent_id))
-        .filter(|child| child.summary.group_id.as_deref() != Some(group_id))
-        .map(|child| {
-            update(
-                &child.summary.ticket_id,
-                TaskUpdateFieldsDto { group_id: Some(group_id.to_string()), ..TaskUpdateFieldsDto::default() },
-            )
-        })
-        .collect()
+/// Order that puts a ticket at `index` of its siblings (already without
+/// it). When there is no room between its neighbours the whole list is
+/// numbered again: the new orders of the siblings come along.
+pub(crate) fn order_at(siblings: &[&TaskTicketDto], index: usize) -> (f64, Vec<TaskOrderDto>) {
+    let index = index.min(siblings.len());
+    let previous = index.checked_sub(1).map(|index| siblings[index].order);
+    let next = siblings.get(index).map(|ticket| ticket.order);
+    let single = match (previous, next) {
+        (None, None) => Some(ORDER_STEP),
+        // Before the first: a step below it, or halfway to 0 when a step
+        // would go below 0 (orders are never negative).
+        (None, Some(next)) => {
+            let order = if next >= 2.0 * ORDER_STEP { next - ORDER_STEP } else { next / 2.0 };
+            (order < next && order > 0.001).then_some(order)
+        }
+        (Some(previous), None) => Some(previous + ORDER_STEP),
+        (Some(previous), Some(next)) => {
+            let middle = (previous + next) / 2.0;
+            (middle > previous && middle < next).then_some(middle)
+        }
+    }
+    .filter(|order| (0.0..=MAX_TASK_ORDER).contains(order));
+    match single {
+        Some(order) => (order, Vec::new()),
+        None => {
+            let place = |position: usize| (position as f64 + 1.0) * ORDER_STEP;
+            let orders = siblings
+                .iter()
+                .enumerate()
+                .map(|(position, ticket)| (ticket, place(if position < index { position } else { position + 1 })))
+                .filter(|(ticket, order)| ticket.order != *order)
+                .map(|(ticket, order)| TaskOrderDto { ticket_id: ticket.summary.ticket_id.clone(), order })
+                .collect();
+            (place(index), orders)
+        }
+    }
 }
 
-/// Adds the column rule to the fields of a ticket that changes column.
-pub(crate) fn apply_column_rule(
-    snapshot: &TaskManagerLibrarySnapshotDto,
-    ticket: &TaskTicketDto,
-    target_group: Option<&str>,
-    fields: &mut TaskUpdateFieldsDto,
-    now_ms: i64,
-) {
-    if let Some(state) = column_state(ticket, group_kind(snapshot, target_group)) {
-        let change = state_change_fields(ticket, state, now_ms);
-        fields.state = change.state;
-        fields.dedicated_hours = change.dedicated_hours.or(fields.dedicated_hours);
-        fields.started_at_unix_ms = change.started_at_unix_ms;
+/// The renumbering a placement needs, as one mutation.
+fn arrange(orders: Vec<TaskOrderDto>) -> Option<TaskMutationDto> {
+    (!orders.is_empty()).then_some(TaskMutationDto::ArrangeTickets { orders })
+}
+
+/// Puts a ticket first among its siblings with the other `fields`.
+fn to_the_top(snapshot: &TaskManagerLibrarySnapshotDto, ticket: &TaskTicketDto, mut fields: TaskUpdateFieldsDto) -> Vec<TaskMutationDto> {
+    let siblings = siblings(snapshot, &ticket.summary.board_id, ticket.summary.parent_ticket_id.as_deref(), &ticket.summary.ticket_id);
+    let is_first = siblings.first().is_none_or(|first| listed_order(&ticket, first).is_lt());
+    let mut mutations = Vec::new();
+    if !is_first {
+        let (order, moved) = order_at(&siblings, 0);
+        fields.order = Some(order);
+        mutations.extend(arrange(moved));
+    }
+    if !fields.is_empty() {
+        mutations.push(update(&ticket.summary.ticket_id, fields));
+    }
+    mutations
+}
+
+/// Fields of a task that ends: like any change of state, and a task without
+/// dedicated hours takes its estimate as the time it took.
+fn finish_fields(ticket: &TaskTicketDto, now_ms: i64) -> TaskUpdateFieldsDto {
+    let mut fields = state_change_fields(ticket, TaskState::Completed, now_ms);
+    if live_dedicated_hours(ticket, now_ms) <= 0.0 && ticket.estimated_hours > 0.0 {
+        fields.dedicated_hours = Some(ticket.estimated_hours);
+    }
+    fields
+}
+
+fn workflow_named<'a>(snapshot: &'a TaskManagerLibrarySnapshotDto, id: &str) -> Result<&'a TaskWorkflowDto, BackendError> {
+    let id = id.trim();
+    snapshot
+        .config
+        .workflows
+        .iter()
+        .find(|workflow| workflow.id == id)
+        .or_else(|| snapshot.config.workflows.iter().find(|workflow| fold(&workflow.name) == fold(id)))
+        .ok_or_else(|| not_found("Ese workflow no existe."))
+}
+
+/// Workflow state of a ticket with its template.
+fn workflow_of<'a>(
+    snapshot: &'a TaskManagerLibrarySnapshotDto,
+    ticket: &'a TaskTicketDto,
+) -> Result<(&'a TaskWorkflowDto, &'a TaskWorkflowStateDto), BackendError> {
+    let state = ticket.workflow.as_ref().ok_or_else(|| invalid("La tarea no tiene workflow."))?;
+    let workflow = snapshot
+        .config
+        .workflows
+        .iter()
+        .find(|workflow| workflow.id == state.workflow_id)
+        .ok_or_else(|| not_found("El workflow de esta tarea ya no existe. Podés quitarlo o elegir otro."))?;
+    Ok((workflow, state))
+}
+
+/// Mutations that put a finished or cancelled task where `place` left it.
+fn with_undo(ticket: &TaskTicketDto, state: Option<TaskState>, mutations: Vec<TaskMutationDto>) -> BoardIntentOutcome {
+    let kind = match state {
+        Some(TaskState::Completed) => Some(BoardUndoKind::Finish),
+        Some(TaskState::Cancelled) => Some(BoardUndoKind::Cancel),
+        _ => None,
+    };
+    BoardIntentOutcome {
+        mutations,
+        undo: kind.map(|kind| BoardUndoPlan {
+            kind,
+            title: ticket.summary.title.clone(),
+            mutations: vec![update(&ticket.summary.ticket_id, restore_fields(ticket))],
+        }),
+        focus_ticket_id: Some(ticket.summary.ticket_id.clone()),
     }
 }
 
@@ -392,7 +453,9 @@ pub(crate) fn resolve_board_actions(
             | TaskBoardIntent::CancelTask { .. }
             | TaskBoardIntent::DeleteTask { .. }
             | TaskBoardIntent::RenameTask { .. }
-            | TaskBoardIntent::MoveTask { .. }
+            | TaskBoardIntent::MarkUrgent { .. }
+            | TaskBoardIntent::PlaceTask { .. }
+            | TaskBoardIntent::MoveTaskToBoard { .. }
             | TaskBoardIntent::DuplicateTask { .. }
             | TaskBoardIntent::SetTaskProject { .. }
             | TaskBoardIntent::SetTaskPeople { .. }
@@ -407,7 +470,13 @@ pub(crate) fn resolve_board_actions(
             | TaskBoardIntent::RemoveBoardMember { .. }
             | TaskBoardIntent::AddBoardProject { .. }
             | TaskBoardIntent::RemoveBoardProject { .. }
-            | TaskBoardIntent::MoveGroup { .. }
+            | TaskBoardIntent::MoveBoard { .. }
+            | TaskBoardIntent::ReorderBoards { .. }
+            | TaskBoardIntent::SetTaskWorkflow { .. }
+            | TaskBoardIntent::AdvanceWorkflow { .. }
+            | TaskBoardIntent::GoToWorkflowStep { .. }
+            | TaskBoardIntent::SaveWorkflow { .. }
+            | TaskBoardIntent::DeleteWorkflow { .. }
     );
     if !is_action {
         return None;
@@ -420,7 +489,59 @@ pub(crate) fn resolve_board_actions(
                 let ticket = ticket_of(task_path)?;
                 transition(ticket, *state, now_ms)
             }
-            TaskBoardIntent::StartTask { task_path } => transition(ticket_of(task_path)?, TaskState::InProgress, now_ms),
+            TaskBoardIntent::StartTask { task_path } => {
+                let ticket = ticket_of(task_path)?;
+                if ticket.summary.state == TaskState::InProgress {
+                    return Ok(BoardIntentOutcome::default());
+                }
+                BoardIntentOutcome {
+                    mutations: to_the_top(snapshot, ticket, state_change_fields(ticket, TaskState::InProgress, now_ms)),
+                    undo: None,
+                    focus_ticket_id: Some(ticket.summary.ticket_id.clone()),
+                }
+            }
+            TaskBoardIntent::MarkUrgent { task_path } => {
+                let ticket = ticket_of(task_path)?;
+                // A blocked task is urgent but it still cannot go on.
+                let mut fields = match ticket.summary.state {
+                    TaskState::InProgress | TaskState::Blocked => TaskUpdateFieldsDto::default(),
+                    _ => state_change_fields(ticket, TaskState::InProgress, now_ms),
+                };
+                if ticket.summary.priority < TaskPriority::Urgent {
+                    fields.priority = Some(TaskPriority::Urgent);
+                }
+                BoardIntentOutcome {
+                    mutations: to_the_top(snapshot, ticket, fields),
+                    undo: None,
+                    focus_ticket_id: Some(ticket.summary.ticket_id.clone()),
+                }
+            }
+            TaskBoardIntent::PlaceTask { task_path, ordered_paths, state } => {
+                let ticket = ticket_of(task_path)?;
+                let state = state.filter(|state| *state != ticket.summary.state);
+                let mut fields = match state {
+                    Some(TaskState::Completed) => finish_fields(ticket, now_ms),
+                    Some(state) => state_change_fields(ticket, state, now_ms),
+                    None => TaskUpdateFieldsDto::default(),
+                };
+                let mut mutations = Vec::new();
+                // Finished and cancelled tasks are listed by date: they have
+                // no place of their own.
+                if !state.unwrap_or(ticket.summary.state).is_archived() {
+                    let parent_id = ticket.summary.parent_ticket_id.as_deref();
+                    let siblings = siblings(snapshot, &ticket.summary.board_id, parent_id, &ticket.summary.ticket_id);
+                    let place = place_among(resolver, ticket, ordered_paths, &siblings)?;
+                    if siblings.iter().filter(|sibling| listed_order(sibling, &&*ticket).is_lt()).count() != place {
+                        let (order, moved) = order_at(&siblings, place);
+                        fields.order = Some(order);
+                        mutations.extend(arrange(moved));
+                    }
+                }
+                if !fields.is_empty() {
+                    mutations.push(update(&ticket.summary.ticket_id, fields));
+                }
+                with_undo(ticket, state, mutations)
+            }
             TaskBoardIntent::PauseTask { task_path } | TaskBoardIntent::UnblockTask { task_path } => {
                 transition(ticket_of(task_path)?, TaskState::Pending, now_ms)
             }
@@ -462,31 +583,23 @@ pub(crate) fn resolve_board_actions(
                     focus_ticket_id: Some(ticket.summary.ticket_id.clone()),
                 }
             }
-            TaskBoardIntent::MoveTask { task_path, group } => {
+            TaskBoardIntent::MoveTaskToBoard { task_path, board } => {
                 let ticket = ticket_of(task_path)?;
                 if ticket.summary.parent_ticket_id.is_some() {
-                    return Err(invalid("Las subtareas se mueven con su tarea."));
+                    return Err(invalid("Las subtareas cambian de tablero con su tarea."));
                 }
-                let group_id = resolver.group(&ticket.summary.board_id, group)?;
-                if group_id.is_none() {
-                    return Err(invalid("Elegí la columna a la que va la tarea."));
-                }
-                if group_id == ticket.summary.group_id {
+                let target = resolver.board(board)?;
+                if target.board_id == ticket.summary.board_id {
                     return Ok(BoardIntentOutcome::default());
                 }
-                let mut fields = TaskUpdateFieldsDto {
-                    group_id: group_id.clone(),
-                    order: Some(end_of_column(snapshot, &ticket.summary.board_id, group_id.as_deref(), &ticket.summary.ticket_id)),
-                    ..TaskUpdateFieldsDto::default()
-                };
-                apply_column_rule(snapshot, ticket, group_id.as_deref(), &mut fields, now_ms);
-                let mut mutations = vec![update(&ticket.summary.ticket_id, fields)];
-                mutations.extend(subtasks_to_column(snapshot, &ticket.summary.ticket_id, group_id.as_deref()));
-                BoardIntentOutcome {
-                    mutations,
-                    undo: None,
-                    focus_ticket_id: Some(ticket.summary.ticket_id.clone()),
-                }
+                let mut mutations = Vec::new();
+                mutations.extend(people_for_board(snapshot, ticket, &target.board_id, viewer));
+                mutations.push(TaskMutationDto::MoveTicket {
+                    ticket_id: ticket.summary.ticket_id.clone(),
+                    board_id: target.board_id.clone(),
+                    order: Some(bottom_order(&siblings(snapshot, &target.board_id, None, ""))),
+                });
+                BoardIntentOutcome { mutations, undo: None, focus_ticket_id: Some(ticket.summary.ticket_id.clone()) }
             }
             TaskBoardIntent::DuplicateTask { task_path } => duplicate(resolver, ticket_of(task_path)?, new_id)?,
             TaskBoardIntent::SetTaskProject { task_path, project } => {
@@ -572,12 +685,14 @@ pub(crate) fn resolve_board_actions(
                 if title.is_empty() {
                     return Ok(BoardIntentOutcome::default());
                 }
+                let parent_id = ticket.summary.ticket_id.as_str();
                 BoardIntentOutcome::of(vec![TaskMutationDto::AddSubtask {
-                    parent_ticket_id: ticket.summary.ticket_id.clone(),
+                    parent_ticket_id: parent_id.to_string(),
                     ticket_id: new_id(),
                     title,
                     content: String::new(),
                     priority: TaskPriority::Medium,
+                    order: Some(bottom_order(&siblings(snapshot, &ticket.summary.board_id, Some(parent_id), ""))),
                 }])
             }
             TaskBoardIntent::ToggleSubtask { task_path } => {
@@ -698,30 +813,156 @@ pub(crate) fn resolve_board_actions(
                 projects.retain(|candidate| fold(&candidate.name) != fold(&project.name));
                 BoardIntentOutcome::of(vec![people_update(&board.board_id, None, Some(projects), Vec::new(), vec![project.name])])
             }
-            TaskBoardIntent::MoveGroup { board, name, direction } => {
-                let board = resolver.board(board)?;
-                let group_id = resolver.group(&board.board_id, name)?.ok_or_else(|| invalid("El grupo no existe."))?;
-                let mut order = snapshot
-                    .groups
-                    .iter()
-                    .filter(|group| group.board_id == board.board_id)
-                    .map(|group| group.group_id.clone())
-                    .collect::<Vec<_>>();
-                let Some(index) = order.iter().position(|id| *id == group_id) else {
-                    return Ok(BoardIntentOutcome::default());
-                };
+            TaskBoardIntent::MoveBoard { name, direction } => {
+                let board = resolver.board(name)?;
+                let mut order = board_order(snapshot);
+                let index = order.iter().position(|id| *id == board.board_id).unwrap_or(0);
                 let target = match direction.as_str() {
-                    "left" if index > 0 => index - 1,
-                    "right" if index + 1 < order.len() => index + 1,
+                    "up" if index > 0 => index - 1,
+                    "down" if index + 1 < order.len() => index + 1,
                     _ => return Ok(BoardIntentOutcome::default()),
                 };
                 order.swap(index, target);
-                BoardIntentOutcome::of(vec![TaskMutationDto::ReorderGroups { board_id: board.board_id.clone(), group_ids: order }])
+                BoardIntentOutcome::of(vec![TaskMutationDto::ReorderBoards { board_ids: order }])
             }
+            TaskBoardIntent::ReorderBoards { names } => {
+                let current = board_order(snapshot);
+                let mut order = Vec::new();
+                for name in names {
+                    let id = &resolver.board(name)?.board_id;
+                    if !order.contains(id) {
+                        order.push(id.clone());
+                    }
+                }
+                // Boards the view did not name go after the named ones: the
+                // store only accepts a complete order.
+                order.extend(current.iter().filter(|id| !order.contains(id)).cloned().collect::<Vec<_>>());
+                if order == current {
+                    return Ok(BoardIntentOutcome::default());
+                }
+                BoardIntentOutcome::of(vec![TaskMutationDto::ReorderBoards { board_ids: order }])
+            }
+            TaskBoardIntent::SetTaskWorkflow { task_path, workflow_id } => {
+                let ticket = ticket_of(task_path)?;
+                let next = match workflow_id.trim() {
+                    "" => None,
+                    id => Some(TaskWorkflowStateDto::start(workflow_named(snapshot, id)?)),
+                };
+                if next == ticket.workflow {
+                    return Ok(BoardIntentOutcome::default());
+                }
+                BoardIntentOutcome::of(vec![set_workflow(ticket, next)])
+            }
+            TaskBoardIntent::AdvanceWorkflow { task_path, branch } => {
+                let ticket = ticket_of(task_path)?;
+                let (workflow, state) = workflow_of(snapshot, ticket)?;
+                let next = crate::task_workflow::advance(workflow, state, branch.as_deref(), now_ms)?;
+                BoardIntentOutcome::of(vec![set_workflow(ticket, Some(next))])
+            }
+            TaskBoardIntent::GoToWorkflowStep { task_path, step_id } => {
+                let ticket = ticket_of(task_path)?;
+                let (workflow, state) = workflow_of(snapshot, ticket)?;
+                match crate::task_workflow::go_to(workflow, state, step_id, now_ms)? {
+                    Some(next) => BoardIntentOutcome::of(vec![set_workflow(ticket, Some(next))]),
+                    None => BoardIntentOutcome::default(),
+                }
+            }
+            TaskBoardIntent::SaveWorkflow { workflow } => {
+                let workflow = workflow.normalized(snapshot.config.workflows.iter().map(|known| known.id.as_str()));
+                BoardIntentOutcome::of(vec![TaskMutationDto::SaveWorkflow { workflow }])
+            }
+            TaskBoardIntent::DeleteWorkflow { workflow_id } => BoardIntentOutcome::of(vec![TaskMutationDto::DeleteWorkflow {
+                workflow_id: workflow_named(snapshot, workflow_id)?.id.clone(),
+            }]),
             _ => BoardIntentOutcome::default(),
         })
     })();
     Some(outcome)
+}
+
+fn set_workflow(ticket: &TaskTicketDto, state: Option<TaskWorkflowStateDto>) -> TaskMutationDto {
+    update(&ticket.summary.ticket_id, TaskUpdateFieldsDto { workflow: Some(state), ..TaskUpdateFieldsDto::default() })
+}
+
+fn board_order(snapshot: &TaskManagerLibrarySnapshotDto) -> Vec<String> {
+    let mut boards = snapshot.boards.iter().collect::<Vec<_>>();
+    boards.sort_by(|left, right| left.shown_order(right));
+    boards.into_iter().map(|board| board.board_id.clone()).collect()
+}
+
+/// Place of a dropped ticket among its siblings: after the one shown before
+/// it, or before the one shown after it.
+fn place_among(
+    resolver: &BoardResolver<'_>,
+    ticket: &TaskTicketDto,
+    ordered_paths: &[String],
+    siblings: &[&TaskTicketDto],
+) -> Result<usize, BackendError> {
+    if ordered_paths.len() > crate::task_manager_tools::MAX_TASK_TICKETS {
+        return Err(invalid("La reorganización supera el límite de tareas."));
+    }
+    let shown = ordered_paths
+        .iter()
+        .map(|path| resolver.ticket(path).map(|ticket| ticket.summary.ticket_id.as_str()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let index = shown
+        .iter()
+        .position(|id| *id == ticket.summary.ticket_id)
+        .ok_or_else(|| invalid("La tarea movida no está en la lista de destino."))?;
+    let place = |id: &str| siblings.iter().position(|sibling| sibling.summary.ticket_id == id);
+    let foreign = shown.iter().any(|id| *id != ticket.summary.ticket_id && place(id).is_none());
+    if foreign {
+        return Err(invalid("Las tareas solo se ordenan dentro de su tablero o de su tarea."));
+    }
+    Ok(match (index.checked_sub(1), shown.get(index + 1)) {
+        (Some(previous), _) => place(shown[previous]).map_or(siblings.len(), |place| place + 1),
+        (None, Some(next)) => place(next).unwrap_or(0),
+        (None, None) => siblings.iter().filter(|sibling| listed_order(sibling, &&*ticket).is_lt()).count(),
+    })
+}
+
+/// People and projects a task and its subtasks need in the board they go
+/// to, when that board keeps its own list.
+fn people_for_board(
+    snapshot: &TaskManagerLibrarySnapshotDto,
+    ticket: &TaskTicketDto,
+    board_id: &str,
+    viewer: &BoardViewer,
+) -> Option<TaskMutationDto> {
+    let id = ticket.summary.ticket_id.as_str();
+    let moved = snapshot
+        .tickets
+        .iter()
+        .filter(|candidate| candidate.summary.ticket_id == id || candidate.summary.parent_ticket_id.as_deref() == Some(id))
+        .collect::<Vec<_>>();
+    let config = snapshot.config.boards.get(board_id)?;
+    let mut members = board_members(snapshot, board_id, viewer.owner_name.as_deref());
+    let mut projects = board_projects(snapshot, board_id);
+    let (known_members, known_projects) = (members.len(), projects.len());
+    if config.members.is_some() {
+        for name in moved.iter().flat_map(|ticket| ticket.assignees.iter()) {
+            if member_named(&members, name).is_none() {
+                let color = next_member_color(&members);
+                members.push(TaskBoardMemberDto { name: name.clone(), color, is_owner: false });
+            }
+        }
+    }
+    if config.projects.is_some() {
+        let source = board_projects(snapshot, &ticket.summary.board_id);
+        for name in moved.iter().filter_map(|ticket| ticket.project.as_ref()) {
+            if !projects.iter().any(|project| fold(&project.name) == fold(name)) {
+                let color = source
+                    .iter()
+                    .find(|project| fold(&project.name) == fold(name))
+                    .map(|project| project.color.clone())
+                    .unwrap_or_else(|| next_project_color(&projects));
+                projects.push(TaskBoardProjectDto { name: name.clone(), color });
+            }
+        }
+    }
+    let members = (members.len() > known_members).then_some(members);
+    let projects = (projects.len() > known_projects).then_some(projects);
+    (members.is_some() || projects.is_some()).then(|| people_update(board_id, members, projects, Vec::new(), Vec::new()))
 }
 
 fn people_update(
@@ -739,20 +980,8 @@ fn transition(ticket: &TaskTicketDto, state: TaskState, now_ms: i64) -> BoardInt
     if ticket.summary.state == state {
         return BoardIntentOutcome::default();
     }
-    let undo_kind = match state {
-        TaskState::Completed => Some(BoardUndoKind::Finish),
-        TaskState::Cancelled => Some(BoardUndoKind::Cancel),
-        _ => None,
-    };
-    BoardIntentOutcome {
-        mutations: vec![update(&ticket.summary.ticket_id, state_change_fields(ticket, state, now_ms))],
-        undo: undo_kind.map(|kind| BoardUndoPlan {
-            kind,
-            title: ticket.summary.title.clone(),
-            mutations: vec![update(&ticket.summary.ticket_id, restore_fields(ticket))],
-        }),
-        focus_ticket_id: None,
-    }
+    let fields = if state == TaskState::Completed { finish_fields(ticket, now_ms) } else { state_change_fields(ticket, state, now_ms) };
+    with_undo(ticket, Some(state), vec![update(&ticket.summary.ticket_id, fields)])
 }
 
 /// A copy right below the source with «(copia)», no hours, the same people,
@@ -767,25 +996,17 @@ fn duplicate(
         return Err(invalid("Las subtareas no se duplican solas: duplicá su tarea."));
     }
     let copy_id = new_id();
-    let next_order = snapshot
-        .tickets
-        .iter()
-        .filter(|ticket| {
-            ticket.summary.board_id == source.summary.board_id
-                && ticket.summary.group_id == source.summary.group_id
-                && ticket.summary.parent_ticket_id.is_none()
-                && ticket.order > source.order
-        })
-        .map(|ticket| ticket.order)
-        .fold(f64::INFINITY, f64::min);
-    let order = if next_order.is_finite() && next_order < 999_999.0 {
-        (source.order + next_order) / 2.0
-    } else {
-        source.order + ORDER_STEP
-    }
-    .min(MAX_TASK_ORDER);
+    let siblings = siblings(snapshot, &source.summary.board_id, None, "");
+    let place = siblings.iter().position(|ticket| ticket.summary.ticket_id == source.summary.ticket_id).map_or(siblings.len(), |place| place + 1);
+    let (order, moved) = order_at(&siblings, place);
+    // The copy starts the workflow over.
+    let workflow = source
+        .workflow
+        .as_ref()
+        .map(|state| snapshot.config.workflows.iter().find(|workflow| workflow.id == state.workflow_id).map(TaskWorkflowStateDto::start));
     let state = if source.summary.state == TaskState::Blocked { TaskState::Blocked } else { TaskState::Pending };
-    let mut mutations = vec![
+    let mut mutations = arrange(moved).into_iter().collect::<Vec<_>>();
+    mutations.extend([
         TaskMutationDto::DuplicateTicket {
             ticket_id: source.summary.ticket_id.clone(),
             new_ticket_id: copy_id.clone(),
@@ -800,23 +1021,25 @@ fn duplicate(
                 started_at_unix_ms: Some(None),
                 closed_at_unix_ms: Some(None),
                 order: Some(order),
+                workflow,
                 ..TaskUpdateFieldsDto::default()
             },
         ),
-    ];
+    ]);
     let mut children = snapshot
         .tickets
         .iter()
         .filter(|ticket| ticket.summary.parent_ticket_id.as_deref() == Some(source.summary.ticket_id.as_str()))
         .collect::<Vec<_>>();
     children.sort_by(|left, right| left.order.total_cmp(&right.order).then_with(|| left.summary.title.cmp(&right.summary.title)));
-    for child in children {
+    for (index, child) in children.into_iter().enumerate() {
         mutations.push(TaskMutationDto::AddSubtask {
             parent_ticket_id: copy_id.clone(),
             ticket_id: new_id(),
             title: child.summary.title.clone(),
             content: child.content.clone(),
             priority: child.summary.priority,
+            order: Some((index as f64 + 1.0) * ORDER_STEP),
         });
     }
     Ok(BoardIntentOutcome { mutations, undo: None, focus_ticket_id: Some(copy_id) })
@@ -826,33 +1049,19 @@ fn duplicate(
 mod tests {
     use super::*;
     use crate::task_manager_tools::{
-        InMemoryTaskManager, TaskBoardDto, TaskGroupDto, TaskManagerContextDto, TaskManagerMutationPort,
+        InMemoryTaskManager, TaskBoardDto, TaskManagerContextDto, TaskManagerMutationPort,
         TaskManagerSnapshotReadDto, TaskMutationApplyRequestDto, TaskMutationRequestDto, TaskTicketSummaryDto,
     };
     use crate::task_manager_ui::resolve_board_intent_outcome;
 
     const HOUR: i64 = 3_600_000;
 
-    fn group(id: &str, name: &str, order: u32) -> TaskGroupDto {
-        TaskGroupDto {
-            library_id: "lib".into(),
-            group_id: id.into(),
-            board_id: "work".into(),
-            name: name.into(),
-            color: "#4FD1C5".into(),
-            revision: 1,
-            order,
-            kind: None,
-        }
-    }
-
-    fn ticket(id: &str, title: &str, group: &str, order: f64) -> TaskTicketDto {
+    fn ticket(id: &str, title: &str, order: f64) -> TaskTicketDto {
         TaskTicketDto {
             summary: TaskTicketSummaryDto {
                 library_id: "lib".into(),
                 ticket_id: id.into(),
                 board_id: "work".into(),
-                group_id: Some(group.into()),
                 title: title.into(),
                 state: TaskState::Pending,
                 priority: TaskPriority::Medium,
@@ -880,6 +1089,7 @@ mod tests {
             started_at_unix_ms: None,
             closed_at_unix_ms: None,
             block_note: None,
+            workflow: None,
         }
     }
 
@@ -887,21 +1097,22 @@ mod tests {
         let manager = InMemoryTaskManager::new();
         manager.add_library("lib").unwrap();
         manager.add_user("lib", "user-owner").unwrap();
-        manager
-            .seed_board(TaskBoardDto {
-                library_id: "lib".into(),
-                board_id: "work".into(),
-                name: "work".into(),
-                color: "#123456".into(),
-                context: None,
-                revision: 1,
-            })
-            .unwrap();
-        manager.seed_group(group("sprint", "Sprint actual", 0)).unwrap();
-        manager.seed_group(group("blocked", "Bloqueado", 1)).unwrap();
-        manager.seed_ticket(ticket("a", "Informe", "sprint", 10.0)).unwrap();
-        manager.seed_ticket(ticket("b", "Revisión", "sprint", 20.0)).unwrap();
-        let mut child = ticket("a1", "Primer paso", "sprint", 10.0);
+        for (order, id) in ["work", "home"].into_iter().enumerate() {
+            manager
+                .seed_board(TaskBoardDto {
+                    library_id: "lib".into(),
+                    board_id: id.into(),
+                    name: id.into(),
+                    color: "#123456".into(),
+                    context: None,
+                    revision: 1,
+                    order: order as u32,
+                })
+                .unwrap();
+        }
+        manager.seed_ticket(ticket("a", "Informe", 10.0)).unwrap();
+        manager.seed_ticket(ticket("b", "Revisión", 20.0)).unwrap();
+        let mut child = ticket("a1", "Primer paso", 10.0);
         child.summary.parent_ticket_id = Some("a".into());
         child.summary.state = TaskState::Completed;
         manager.seed_ticket(child).unwrap();
@@ -1003,20 +1214,161 @@ mod tests {
         assert_eq!(get(&manager, &context, "b").summary.title, "Revisión");
     }
 
+    /// Open tasks of `work` as they are listed.
+    fn listed(manager: &InMemoryTaskManager, context: &TaskManagerContextDto) -> Vec<String> {
+        let snapshot = manager.read_snapshot(context).unwrap();
+        siblings(&snapshot, "work", None, "").into_iter().map(|ticket| ticket.summary.ticket_id.clone()).collect()
+    }
+
+    fn place(id: &str, shown: &[&str], state: Option<TaskState>) -> TaskBoardIntent {
+        TaskBoardIntent::PlaceTask { task_path: path(id), ordered_paths: shown.iter().map(|id| path(id)).collect(), state }
+    }
+
     #[test]
-    fn the_blocked_column_blocks_and_leaving_it_unblocks() {
+    fn dropping_a_task_in_a_column_gives_it_that_state() {
         let (manager, context) = setup();
         run(&manager, &context, TaskBoardIntent::StartTask { task_path: path("b") }, 0).unwrap();
-        run(&manager, &context, TaskBoardIntent::MoveTask { task_path: path("b"), group: "Bloqueado".into() }, HOUR).unwrap();
+        run(&manager, &context, place("b", &["b"], Some(TaskState::Blocked)), HOUR).unwrap();
         let blocked = get(&manager, &context, "b");
         assert_eq!(
             (blocked.summary.state, blocked.dedicated_hours, blocked.started_at_unix_ms),
             (TaskState::Blocked, 2.0, None)
         );
-        assert_eq!(blocked.summary.group_id.as_deref(), Some("blocked"));
-        run(&manager, &context, TaskBoardIntent::MoveTask { task_path: path("b"), group: "Sprint actual".into() }, HOUR).unwrap();
-        let moved = get(&manager, &context, "b");
-        assert_eq!((moved.summary.state, moved.order), (TaskState::Pending, 20.0));
+        // In «Completado» it finishes, with undo, and keeps its place.
+        let outcome = run(&manager, &context, place("b", &["b"], Some(TaskState::Completed)), HOUR).unwrap();
+        assert_eq!(outcome.undo.as_ref().map(|undo| undo.kind), Some(BoardUndoKind::Finish));
+        assert_eq!(get(&manager, &context, "b").closed_at_unix_ms, Some(HOUR));
+        apply(&manager, &context, outcome.undo.unwrap().mutations).unwrap();
+        assert_eq!(get(&manager, &context, "b").summary.state, TaskState::Blocked);
+        assert!(run(&manager, &context, place("b", &["b", "a1"], None), 0).is_err(), "a subtask is not a sibling");
+    }
+
+    #[test]
+    fn what_starts_or_is_urgent_goes_first() {
+        let (manager, context) = setup();
+        assert_eq!(listed(&manager, &context), ["a", "b"]);
+        run(&manager, &context, TaskBoardIntent::StartTask { task_path: path("b") }, 0).unwrap();
+        assert_eq!(listed(&manager, &context), ["b", "a"]);
+        run(&manager, &context, TaskBoardIntent::MarkUrgent { task_path: path("a") }, 7).unwrap();
+        let urgent = get(&manager, &context, "a");
+        assert_eq!(
+            (urgent.summary.priority, urgent.summary.state, urgent.started_at_unix_ms),
+            (TaskPriority::Urgent, TaskState::InProgress, Some(7))
+        );
+        assert_eq!(listed(&manager, &context), ["a", "b"]);
+        // It is already first: nothing else moves.
+        let again = run(&manager, &context, TaskBoardIntent::MarkUrgent { task_path: path("a") }, 9).unwrap();
+        assert!(again.mutations.is_empty());
+        run(&manager, &context, TaskBoardIntent::ChangeState { task_path: path("b"), state: TaskState::Blocked }, 9).unwrap();
+        run(&manager, &context, TaskBoardIntent::MarkUrgent { task_path: path("b") }, 9).unwrap();
+        assert_eq!(get(&manager, &context, "b").summary.state, TaskState::Blocked);
+    }
+
+    #[test]
+    fn placing_takes_the_gap_or_numbers_the_whole_list_again() {
+        let (manager, context) = setup();
+        manager.seed_ticket(ticket("c", "Cierre", 20.0)).unwrap();
+        assert_eq!(listed(&manager, &context), ["a", "c", "b"]);
+        let moved = run(&manager, &context, place("b", &["a", "b", "c"], None), 0).unwrap();
+        assert_eq!(moved.mutations.len(), 1);
+        assert_eq!(get(&manager, &context, "b").order, 15.0);
+        // `a` and `c` have the same order: there is no room between them, and
+        // `b`, which the column does not show, keeps its place too.
+        for (id, order) in [("a", 20.0), ("b", 20.0), ("c", 20.0)] {
+            let fields = TaskUpdateFieldsDto { order: Some(order), ..TaskUpdateFieldsDto::default() };
+            apply(&manager, &context, vec![update(id, fields)]).unwrap();
+        }
+        manager.seed_ticket(ticket("d", "Zeta", 90.0)).unwrap();
+        assert_eq!(listed(&manager, &context), ["c", "a", "b", "d"]);
+        run(&manager, &context, place("d", &["c", "d", "a"], None), 0).unwrap();
+        assert_eq!(listed(&manager, &context), ["c", "d", "a", "b"]);
+        let orders = ["c", "d", "a", "b"].map(|id| get(&manager, &context, id).order);
+        assert_eq!(orders, [10.0, 20.0, 30.0, 40.0]);
+        // Before the first one, never below zero.
+        run(&manager, &context, place("b", &["b", "c"], None), 0).unwrap();
+        assert_eq!(get(&manager, &context, "b").order, 5.0);
+        let same = run(&manager, &context, place("b", &["b", "c"], None), 0).unwrap();
+        assert!(same.mutations.is_empty());
+    }
+
+    #[test]
+    fn finishing_without_dedicated_hours_takes_the_estimate() {
+        let (manager, context) = setup();
+        let none = TaskBoardIntent::SetTaskTime { task_path: path("a"), estimated_hours: None, dedicated_hours: Some(0.0) };
+        run(&manager, &context, none, 0).unwrap();
+        let outcome = run(&manager, &context, TaskBoardIntent::FinishTask { task_path: path("a") }, 0).unwrap();
+        assert_eq!(get(&manager, &context, "a").dedicated_hours, 4.0);
+        apply(&manager, &context, outcome.undo.unwrap().mutations).unwrap();
+        assert_eq!(get(&manager, &context, "a").dedicated_hours, 0.0);
+        // Hours somebody did are not replaced.
+        run(&manager, &context, TaskBoardIntent::FinishTask { task_path: path("b") }, 0).unwrap();
+        assert_eq!(get(&manager, &context, "b").dedicated_hours, 1.0);
+    }
+
+    #[test]
+    fn a_task_changes_board_with_its_subtasks_and_people() {
+        let (manager, context) = setup();
+        run(&manager, &context, TaskBoardIntent::AddBoardMember { board: "home".into(), name: "Ana".into() }, 0).unwrap();
+        run(&manager, &context, TaskBoardIntent::SetTaskProject { task_path: path("a"), project: "Remesas".into() }, 0).unwrap();
+        let subtask = TaskBoardIntent::MoveTaskToBoard { task_path: path("a1"), board: "home".into() };
+        assert!(run(&manager, &context, subtask, 0).is_err());
+        run(&manager, &context, TaskBoardIntent::MoveTaskToBoard { task_path: path("a"), board: "HOME".into() }, 0).unwrap();
+        for id in ["a", "a1"] {
+            assert_eq!(get(&manager, &context, id).summary.board_id, "home");
+        }
+        assert_eq!(listed(&manager, &context), ["b"]);
+        let snapshot = manager.read_snapshot(&context).unwrap();
+        let people = board_members(&snapshot, "home", None).into_iter().map(|member| member.name).collect::<Vec<_>>();
+        assert!(people.contains(&"Doris".to_string()), "{people:?}");
+        assert_eq!(board_projects(&snapshot, "home")[0].name, "Remesas");
+    }
+
+    #[test]
+    fn boards_take_the_order_the_person_gives_them() {
+        let (manager, context) = setup();
+        let order = |manager: &InMemoryTaskManager| board_order(&manager.read_snapshot(&context).unwrap());
+        assert_eq!(order(&manager), ["work", "home"]);
+        run(&manager, &context, TaskBoardIntent::MoveBoard { name: "home".into(), direction: "up".into() }, 0).unwrap();
+        assert_eq!(order(&manager), ["home", "work"]);
+        let first = TaskBoardIntent::MoveBoard { name: "home".into(), direction: "up".into() };
+        assert!(run(&manager, &context, first, 0).unwrap().mutations.is_empty());
+        run(&manager, &context, TaskBoardIntent::ReorderBoards { names: vec!["work".into()] }, 0).unwrap();
+        assert_eq!(order(&manager), ["work", "home"]);
+    }
+
+    #[test]
+    fn a_task_follows_its_workflow_and_a_copy_starts_it_over() {
+        let (manager, context) = setup();
+        let workflow: TaskWorkflowDto = serde_json::from_value(serde_json::json!({
+            "id": "", "name": "Salida", "start": "check",
+            "nodes": [
+                {"id": "check", "type": "step", "label": "Validar", "next": "ok"},
+                {"id": "ok", "type": "decision", "label": "¿Funciona?", "branches": [{"label": "Sí"}, {"label": "No", "next": "check"}]},
+            ],
+        }))
+        .unwrap();
+        run(&manager, &context, TaskBoardIntent::SaveWorkflow { workflow }, 0).unwrap();
+        let assign = |id: &str| TaskBoardIntent::SetTaskWorkflow { task_path: path("a"), workflow_id: id.into() };
+        assert!(run(&manager, &context, assign("otro"), 0).is_err());
+        run(&manager, &context, assign("salida"), 0).unwrap();
+        let current = |id: &str| get(&manager, &context, id).workflow.and_then(|state| state.current);
+        assert_eq!(current("a").as_deref(), Some("check"));
+        let advance = |branch: Option<&str>| TaskBoardIntent::AdvanceWorkflow { task_path: path("a"), branch: branch.map(str::to_string) };
+        run(&manager, &context, advance(None), 1).unwrap();
+        assert!(run(&manager, &context, advance(None), 2).is_err(), "a decision needs an answer");
+        run(&manager, &context, advance(Some("No")), 2).unwrap();
+        assert_eq!(current("a").as_deref(), Some("check"));
+        run(&manager, &context, TaskBoardIntent::GoToWorkflowStep { task_path: path("a"), step_id: "ok".into() }, 3).unwrap();
+        run(&manager, &context, advance(Some("Sí")), 4).unwrap();
+        let finished = get(&manager, &context, "a").workflow.unwrap();
+        assert_eq!((finished.current, finished.history.len()), (None, 4));
+        let copy = run(&manager, &context, TaskBoardIntent::DuplicateTask { task_path: path("a") }, 5).unwrap();
+        let copy = get(&manager, &context, &copy.focus_ticket_id.unwrap()).workflow.unwrap();
+        assert_eq!((copy.current.as_deref(), copy.history.len()), (Some("check"), 0));
+        run(&manager, &context, assign(""), 6).unwrap();
+        assert!(get(&manager, &context, "a").workflow.is_none());
+        run(&manager, &context, TaskBoardIntent::DeleteWorkflow { workflow_id: "salida".into() }, 7).unwrap();
+        assert!(manager.read_snapshot(&context).unwrap().config.workflows.is_empty());
     }
 
     #[test]
@@ -1091,33 +1443,5 @@ mod tests {
         assert_eq!(live_dedicated_hours(&ticket, 2 * HOUR), 6.0);
         assert_eq!(initials("Doris Moreno Vera"), "DM");
         assert_eq!(initials("Gabriel"), "GA");
-    }
-
-    #[test]
-    fn a_column_with_only_finished_tasks_can_be_deleted_and_they_stay_without_a_column() {
-        let (manager, context) = setup();
-        run(&manager, &context, TaskBoardIntent::MoveTask { task_path: path("b"), group: "Bloqueado".into() }, 0).unwrap();
-        run(&manager, &context, TaskBoardIntent::FinishTask { task_path: path("b") }, 0).unwrap();
-        run(&manager, &context, TaskBoardIntent::DeleteGroup { board: "work".into(), name: "Bloqueado".into() }, 0).unwrap();
-        let finished = get(&manager, &context, "b");
-        assert_eq!((finished.summary.group_id, finished.summary.state), (None, TaskState::Completed));
-        let open = run(&manager, &context, TaskBoardIntent::DeleteGroup { board: "work".into(), name: "Sprint actual".into() }, 0)
-            .unwrap_err();
-        assert!(open.message.contains("1 tarea abierta"), "{}", open.message);
-    }
-
-    #[test]
-    fn subtasks_follow_their_task_to_another_column() {
-        let (manager, context) = setup();
-        run(&manager, &context, TaskBoardIntent::MoveTask { task_path: path("a"), group: "Bloqueado".into() }, 0).unwrap();
-        assert_eq!(get(&manager, &context, "a1").summary.group_id.as_deref(), Some("blocked"));
-        let place = TaskBoardIntent::PlaceTask {
-            task_path: path("a"),
-            ordered_paths: vec![path("b"), path("a")],
-            group: "Sprint actual".into(),
-            parent_task_name: String::new(),
-        };
-        run(&manager, &context, place, 0).unwrap();
-        assert_eq!(get(&manager, &context, "a1").summary.group_id.as_deref(), Some("sprint"));
     }
 }

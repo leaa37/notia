@@ -88,6 +88,8 @@ pub mod task_planner;
 pub mod task_manager_tool_input;
 pub mod task_manager_tools;
 pub mod task_manager_ui;
+pub mod task_manager_import;
+pub mod task_workflow;
 pub mod telegram_bot;
 pub mod terminal;
 pub mod text_merge;
@@ -216,7 +218,7 @@ pub use task_manager_tools::{
     task_manager_mutation_tool_contracts, task_manager_read_tool_contracts, ticket_detail_preview,
     InMemoryTaskManager,
     PersistentTaskManager, TaskBoardDto, TaskBoardSummaryDto, TaskCommentDto, TaskContextHitDto,
-    TaskContextSearchRequest, TaskDocumentRouteDto, TaskEntityRevisionDto, TaskGroupDto,
+    TaskContextSearchRequest, TaskDocumentRouteDto, TaskEntityRevisionDto,
     TaskManagerAppliedOperationDto, TaskManagerConfigDto, TaskManagerContextDto,
     TaskManagerLibrarySnapshotDto, TaskManagerListRequest, TaskManagerMutationPort,
     TaskManagerOptionsDto, TaskManagerReadPort, TaskManagerSnapshotDto, TaskManagerSnapshotReadDto,
@@ -224,7 +226,7 @@ pub use task_manager_tools::{
     TaskMutationPreviewDto, TaskMutationReceiptDto, TaskMutationRequestDto, TaskPriority,
     TaskState, TaskTicketDto, TaskTicketListRequest, TaskTicketReadDto, TaskTicketReadRequest,
     TaskTicketSummaryDto, TaskUpdateFieldsDto, MAX_TASK_BOARDS, MAX_TASK_BULK_TICKETS,
-    MAX_TASK_DATE_CHARS, MAX_TASK_GROUPS, MAX_TASK_HOURS, MAX_TASK_LIBRARIES,
+    MAX_TASK_DATE_CHARS, MAX_TASK_HOURS, MAX_TASK_LIBRARIES,
     MAX_TASK_LIBRARY_COMMENTS, MAX_TASK_ORDER, MAX_TASK_REFERENCE_CHARS, MAX_TASK_RELATED_REFERENCES, MAX_TASK_RESULTS,
     MAX_TASK_SNAPSHOT_BYTES, MAX_TASK_TEXT_CHARS, MAX_TASK_TICKETS, MAX_TASK_USERS,
     TASK_MANAGER_SNAPSHOT_READ_VERSION, TASK_MANAGER_SNAPSHOT_VERSION,

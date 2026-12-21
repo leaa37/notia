@@ -69,13 +69,6 @@ fn build_payload(app: &AppHandle, library_id: &str, theme: &str) -> Result<Value
     if boards.is_empty() {
         return Err("Los tableros elegidos para publicar no existen en esta biblioteca.".to_string());
     }
-    let board_name = |board_id: &str| snapshot.boards.iter().find(|board| board.board_id == board_id).map(|board| board.name.clone());
-    let group_name = |group_id: Option<&String>| {
-        group_id
-            .and_then(|id| snapshot.groups.iter().find(|group| &group.group_id == id))
-            .map(|group| group.name.clone())
-            .unwrap_or_default()
-    };
     let ticket_title = |ticket_id: Option<&String>| {
         ticket_id
             .and_then(|id| snapshot.tickets.iter().find(|ticket| &ticket.summary.ticket_id == id))
@@ -89,14 +82,6 @@ fn build_payload(app: &AppHandle, library_id: &str, theme: &str) -> Result<Value
     let settings_boards = boards
         .iter()
         .map(|board| json!({ "name": board.name, "color": board.color, "activityHoursPerDay": activity_hours(board), "contexto": board.context }))
-        .collect::<Vec<_>>();
-    let settings_groups = snapshot
-        .groups
-        .iter()
-        .filter_map(|group| {
-            let board = board_name(&group.board_id)?;
-            is_published(&board).then(|| json!({ "name": group.name, "color": group.color, "board": board }))
-        })
         .collect::<Vec<_>>();
     let published_boards = boards
         .iter()
@@ -113,7 +98,6 @@ fn build_payload(app: &AppHandle, library_id: &str, theme: &str) -> Result<Value
                         "state": label(&ticket.summary.state),
                         "startDate": ticket.start_date,
                         "endDate": ticket.end_date,
-                        "group": group_name(ticket.summary.group_id.as_ref()),
                         "priority": label::<TaskPriority>(&ticket.summary.priority),
                         "dedicatedHours": ticket.dedicated_hours,
                         "estimatedHours": ticket.estimated_hours,
@@ -127,7 +111,6 @@ fn build_payload(app: &AppHandle, library_id: &str, theme: &str) -> Result<Value
             json!({
                 "name": board.name,
                 "color": board.color,
-                "groups": snapshot.groups.iter().filter(|group| group.board_id == board.board_id).map(|group| json!({ "name": group.name, "color": group.color })).collect::<Vec<_>>(),
                 "tasks": tasks,
             })
         })
@@ -143,7 +126,6 @@ fn build_payload(app: &AppHandle, library_id: &str, theme: &str) -> Result<Value
         "settings": {
             "activeVaultPath": null,
             "boards": settings_boards,
-            "groups": settings_groups,
             "pomodoro": {
                 "phase": "work", "runState": "idle", "remainingSeconds": 0, "endTimestamp": null, "completedWorkCycles": 0,
                 "selectedTaskPath": null, "isDeviationActive": false, "deviationStartedAt": null, "deviationBaseRemainingSeconds": 0,
@@ -217,7 +199,7 @@ mod tests {
     #[test]
     fn built_tasks_match_the_publication_contract() {
         let task = serde_json::json!({
-            "title": "T", "detail": "", "state": "Pendiente", "startDate": "", "endDate": "", "group": "",
+            "title": "T", "detail": "", "state": "Pendiente", "startDate": "", "endDate": "",
             "priority": "Alta", "dedicatedHours": 0.0, "estimatedHours": 0.0, "deviationHours": 0.0,
             "parentTaskName": "", "order": 1.0,
         });

@@ -8,7 +8,6 @@
 
 use chrono::{Datelike, Local, NaiveDate, TimeZone, Timelike};
 use notia_backend_core::chat_list::ChatClock;
-use notia_backend_core::task_manager_tools::TaskColumnKind;
 use notia_backend_core::{TaskBoardViewDto, TaskPriority, TaskState};
 use serde::{Deserialize, Serialize};
 
@@ -219,8 +218,8 @@ pub(crate) struct HomeFocus {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct HomeTasks {
     completed: usize,
-    sprint: usize,
-    review: usize,
+    in_progress: usize,
+    pending: usize,
     blocked: usize,
     /// Open tickets with urgent priority.
     urgent_count: usize,
@@ -246,21 +245,6 @@ fn folded(value: &str) -> String {
         .collect()
 }
 
-/// Kind of the column a task sits in: the board's, or the one its name
-/// implies.
-fn column_kind(view: &TaskBoardViewDto, task: &notia_backend_core::task_manager_ui::TaskItemViewDto) -> TaskColumnKind {
-    view.groups
-        .iter()
-        .find(|group| group.board == task.board && group.name == task.group)
-        .map(|group| group.kind)
-        .unwrap_or_else(|| TaskColumnKind::infer(&task.group))
-}
-
-/// Blocked by its state or by the column it sits in.
-fn is_blocked(view: &TaskBoardViewDto, task: &notia_backend_core::task_manager_ui::TaskItemViewDto) -> bool {
-    task.state == TaskState::Blocked || column_kind(view, task) == TaskColumnKind::Blocked
-}
-
 fn priority_rank(priority: TaskPriority) -> u8 {
     match priority {
         TaskPriority::Overdue => 0,
@@ -271,23 +255,13 @@ fn priority_rank(priority: TaskPriority) -> u8 {
     }
 }
 
-fn state_label(state: TaskState) -> &'static str {
-    match state {
-        TaskState::Pending => "Pendiente",
-        TaskState::InProgress => "En progreso",
-        TaskState::Completed => "Finalizada",
-        TaskState::Cancelled => "Cancelada",
-        TaskState::Blocked => "Bloqueada",
-    }
-}
-
 fn tasks_summary(view: &TaskBoardViewDto, pomodoro_task: Option<&str>) -> HomeTasks {
     let open = view
         .tasks
         .iter()
         .filter(|task| matches!(task.state, TaskState::Pending | TaskState::InProgress | TaskState::Blocked))
         .collect::<Vec<_>>();
-    let in_group = |kind: TaskColumnKind| open.iter().filter(|task| column_kind(view, task) == kind).count();
+    let in_state = |state: TaskState| open.iter().filter(|task| task.state == state).count();
     let mut ranked = open.clone();
     ranked.sort_by(|left, right| {
         priority_rank(left.priority)
@@ -302,16 +276,16 @@ fn tasks_summary(view: &TaskBoardViewDto, pomodoro_task: Option<&str>) -> HomeTa
     };
     HomeTasks {
         completed: view.tasks.iter().filter(|task| task.state == TaskState::Completed).count(),
-        sprint: in_group(TaskColumnKind::CurrentSprint),
-        review: in_group(TaskColumnKind::Review),
-        blocked: open.iter().filter(|task| is_blocked(view, task)).count(),
+        in_progress: in_state(TaskState::InProgress),
+        pending: in_state(TaskState::Pending),
+        blocked: in_state(TaskState::Blocked),
         urgent_count: open.iter().filter(|task| task.priority >= TaskPriority::Urgent).count(),
         urgent: ranked
             .into_iter()
             .take(URGENT_TASKS)
             .map(|task| {
-                let (chip, chip_label) = if is_blocked(view, task) {
-                    (HomeTaskChip::Blocked, "Bloqueada")
+                let (chip, chip_label) = if task.state == TaskState::Blocked {
+                    (HomeTaskChip::Blocked, TaskState::Blocked.label())
                 } else {
                     match task.priority {
                         TaskPriority::Overdue => (HomeTaskChip::Overdue, "Atrasado"),
@@ -321,12 +295,11 @@ fn tasks_summary(view: &TaskBoardViewDto, pomodoro_task: Option<&str>) -> HomeTa
                         TaskPriority::Low => (HomeTaskChip::Low, "Baja"),
                     }
                 };
-                let place = if task.group.trim().is_empty() { task.board.trim() } else { task.group.trim() };
                 HomeTask {
                     file_path: task.file_path.clone(),
                     path: task.path.clone(),
                     title: task.title.clone(),
-                    meta: if place.is_empty() { state_label(task.state).to_string() } else { format!("{place} · {}", state_label(task.state)) },
+                    meta: format!("{} · {}", task.board, task.state.label()),
                     chip,
                     chip_label,
                 }
@@ -846,7 +819,7 @@ mod tests {
         assert_eq!((notes.items.len(), notes.pending), (2, 1));
     }
 
-    fn task(title: &str, group: &str, state: TaskState, priority: TaskPriority) -> TaskItemViewDto {
+    fn task(title: &str, board: &str, state: TaskState, priority: TaskPriority) -> TaskItemViewDto {
         TaskItemViewDto {
             id: title.into(),
             file_path: format!("task-manager/{title}.md"),
@@ -858,13 +831,12 @@ mod tests {
             start_date: String::new(),
             end_date: String::new(),
             dynamic_end_date: false,
-            board: "Trabajo".into(),
-            group: group.into(),
+            board: board.into(),
             priority,
             dedicated_hours: 0.0,
             estimated_hours: 0.0,
             deviation_hours: 0.0,
-            parent_task_name: String::new(),
+            parent_path: None,
             order: 0.0,
             preview: String::new(),
             contexto: None,
@@ -879,34 +851,37 @@ mod tests {
             dependencies: Vec::new(),
             subtask_done: 0,
             subtask_total: 0,
+            subtask_paths: Vec::new(),
+            workflow: None,
         }
     }
 
     #[test]
-    fn tasks_count_the_usual_columns_and_list_the_most_urgent_first() {
+    fn tasks_count_the_open_states_and_list_the_most_urgent_first() {
         let view = TaskBoardViewDto {
             generation: 1,
             boards: Vec::new(),
-            groups: Vec::new(),
+            columns: Vec::new(),
+            lists: Vec::new(),
             pomodoro_entries: Vec::new(),
             panel_paths: Default::default(),
             archive: Default::default(),
             finished_count: 0,
             cancelled_count: 0,
             palette: Vec::new(),
-            column_kinds: Vec::new(),
+            workflows: Vec::new(),
             tasks: vec![
-                task("Informe", "Sprint actual", TaskState::Pending, TaskPriority::Medium),
-                task("Performance", "Sprint actual", TaskState::InProgress, TaskPriority::Urgent),
-                task("Revisar PR", "En revisión", TaskState::Pending, TaskPriority::High),
-                task("Pago de tarjetas", "Bloqueado", TaskState::Pending, TaskPriority::Low),
-                task("Esperando al cliente", "Próximo Q", TaskState::Blocked, TaskPriority::Low),
-                task("Hecha", "Sprint actual", TaskState::Completed, TaskPriority::Urgent),
-                task("Descartada", "Sprint actual", TaskState::Cancelled, TaskPriority::Urgent),
+                task("Informe", "Trabajo", TaskState::Pending, TaskPriority::Medium),
+                task("Performance", "Trabajo", TaskState::InProgress, TaskPriority::Urgent),
+                task("Revisar PR", "Personal", TaskState::Pending, TaskPriority::High),
+                task("Pago de tarjetas", "Trabajo", TaskState::Blocked, TaskPriority::Low),
+                task("Esperando al cliente", "Personal", TaskState::Blocked, TaskPriority::Low),
+                task("Hecha", "Trabajo", TaskState::Completed, TaskPriority::Urgent),
+                task("Descartada", "Trabajo", TaskState::Cancelled, TaskPriority::Urgent),
             ],
         };
         let tasks = tasks_summary(&view, None);
-        assert_eq!((tasks.completed, tasks.sprint, tasks.review, tasks.blocked, tasks.urgent_count), (1, 2, 1, 2, 1));
+        assert_eq!((tasks.completed, tasks.in_progress, tasks.pending, tasks.blocked, tasks.urgent_count), (1, 1, 2, 2, 1));
         assert_eq!(
             tasks.focus,
             Some(HomeFocus { file_path: "task-manager/Performance.md".into(), title: "Performance".into(), selected: false })
@@ -917,10 +892,10 @@ mod tests {
         assert_eq!((missing.title.as_str(), missing.selected), ("Performance", false));
         let titles = tasks.urgent.iter().map(|task| task.title.as_str()).collect::<Vec<_>>();
         assert_eq!(titles, ["Performance", "Revisar PR", "Informe", "Esperando al cliente", "Pago de tarjetas"]);
-        assert_eq!(tasks.urgent[3].meta, "Próximo Q · Bloqueada");
-        assert_eq!(tasks.urgent[0].meta, "Sprint actual · En progreso");
+        assert_eq!(tasks.urgent[3].meta, "Personal · Bloqueado");
+        assert_eq!(tasks.urgent[0].meta, "Trabajo · En progreso");
         assert_eq!((tasks.urgent[0].chip, tasks.urgent[0].chip_label), (HomeTaskChip::Urgent, "Urgente"));
-        assert_eq!((tasks.urgent[4].chip, tasks.urgent[4].chip_label), (HomeTaskChip::Blocked, "Bloqueada"));
+        assert_eq!((tasks.urgent[4].chip, tasks.urgent[4].chip_label), (HomeTaskChip::Blocked, "Bloqueado"));
         assert_eq!(tasks.urgent[0].file_path, "task-manager/Performance.md");
     }
 

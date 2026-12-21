@@ -1,11 +1,12 @@
-//! Task Manager board as the interface sees it.
+//! Task Manager as the interface sees it.
 //!
-//! The board names boards, groups and tasks the way the Markdown workspace
-//! shows them: board and group names, ticket paths and parent file names.
-//! This module is the single place that resolves those names to store
-//! identities, applies the board rules (default board, name sanitation,
-//! duplicate names, activity hours, default context, Pomodoro accounting)
-//! and projects a snapshot into the view the interface renders. The
+//! The interface names boards and tasks the way the Markdown workspace
+//! shows them: board names and ticket paths. This module is the single
+//! place that resolves those names to store identities, applies the board
+//! rules (default board, name sanitation, duplicate names, activity hours,
+//! default context, Pomodoro accounting) and projects a snapshot into the
+//! view the interface renders: the Table lists every board with its tasks
+//! and the Kanban board shows one board with a column per state. The
 //! interface only sends intents and renders [`TaskBoardViewDto`].
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -15,27 +16,26 @@ use serde::{Deserialize, Serialize};
 use crate::error::{BackendError, BackendErrorCode};
 use crate::pomodoro_log::{PomodoroEntryDto, PomodoroEntryInput};
 use crate::task_board_actions::{
-    apply_column_rule, board_members, board_plan, board_projects, initials, next_member_color, next_project_color,
-    resolve_board_actions, subtasks_to_column, BoardIntentOutcome, BoardViewer,
+    board_members, board_plan, board_projects, bottom_order, initials, listed_order, next_member_color,
+    next_project_color, order_at, resolve_board_actions, siblings, BoardIntentOutcome, BoardViewer,
 };
 use crate::task_board_plan::{
-    date_range, day_month, division_title, division_with_offset, fold, hours_label, next_sprint, sprint_at,
-    sprint_label, TaskBoardPlanDto, TaskColumnKind, BOARD_PALETTE, BOARD_PALETTE_NAMES,
+    date_range, day_month, fold, hours_label, TaskBoardPlanDto, BOARD_PALETTE, BOARD_PALETTE_NAMES,
 };
 use crate::task_manager_tools::{
-    TaskBoardDto, TaskManagerLibrarySnapshotDto, TaskManagerSnapshotReadDto, TaskMutationDto,
-    TaskPriority, TaskState, TaskTicketDto, TaskUpdateFieldsDto, MAX_TASK_ORDER,
+    TaskBoardDto, TaskManagerLibrarySnapshotDto, TaskManagerSnapshotReadDto, TaskMutationDto, TaskPriority,
+    TaskState, TaskTicketDto, TaskUpdateFieldsDto, TaskWorkflowDto, TaskWorkflowStateDto,
 };
+use crate::task_workflow::{workflow_chip, TaskWorkflowChipDto};
 
 pub const DEFAULT_BOARD_NAME: &str = "default";
 pub const DEFAULT_BOARD_COLOR: &str = "#2e6db0";
 pub const DEFAULT_CONTEXT_TAG: &str = "#Personal";
 pub const FINISHED_PANEL_ID: &str = "__finished__";
 pub const CANCELLED_PANEL_ID: &str = "__cancelled__";
-/// Order of tickets that were never arranged; they sort after arranged ones.
-const UNARRANGED_ORDER: f64 = 999_999.0;
+/// The Table: the open tasks of every board.
+pub const TABLE_PANEL_ID: &str = "__table__";
 const MAX_ACTIVITY_HOURS: f64 = 24.0;
-const MAX_ARRANGEMENT_UPDATES: usize = 2_000;
 /// Gap between consecutive task orders, so a move usually rewrites one task.
 pub(crate) const ORDER_STEP: f64 = 10.0;
 
@@ -88,18 +88,27 @@ pub struct TaskBoardCountsDto {
     pub pending: usize,
 }
 
+/// A state of the tasks: the columns every board has, in order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TaskGroupSettingsDto {
-    pub name: String,
-    pub color: String,
+pub struct TaskStateColumnDto {
+    pub state: TaskState,
+    /// Names the color of the column (`pending`, `in-progress`…).
+    pub key: String,
+    pub label: String,
+    /// Finished and cancelled tasks.
+    pub archived: bool,
+}
+
+/// The tasks of a board, by path. Subtasks are listed by their task.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskBoardListDto {
     pub board: String,
-    pub kind: TaskColumnKind,
-    /// «Sprint 21 · 12 oct – 25 oct» for the sprint and division columns.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub hint: Option<String>,
-    /// Open root tasks of the column.
-    pub task_count: usize,
+    /// Open tasks in the order the person gave them.
+    pub open_paths: Vec<String>,
+    /// Finished and cancelled tasks, newest first.
+    pub closed_paths: Vec<String>,
 }
 
 /// A person on a task, with the board's color for them.
@@ -119,13 +128,6 @@ pub struct TaskPaletteColorDto {
     pub color: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TaskColumnKindOptionDto {
-    pub kind: TaskColumnKind,
-    pub label: String,
-}
-
 /// A row of Completadas or Canceladas.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -134,8 +136,7 @@ pub struct TaskArchiveRowDto {
     pub path: String,
     pub title: String,
     pub board: String,
-    pub group: String,
-    pub group_color: Option<String>,
+    pub board_color: Option<String>,
     pub priority: TaskPriority,
     pub project: Option<String>,
     pub assignees: Vec<String>,
@@ -167,12 +168,12 @@ pub struct TaskItemViewDto {
     pub end_date: String,
     pub dynamic_end_date: bool,
     pub board: String,
-    pub group: String,
     pub priority: TaskPriority,
     pub dedicated_hours: f64,
     pub estimated_hours: f64,
     pub deviation_hours: f64,
-    pub parent_task_name: String,
+    /// Logical path of its task; none for a task.
+    pub parent_path: Option<String>,
     pub order: f64,
     pub preview: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -189,8 +190,11 @@ pub struct TaskItemViewDto {
     pub block_note: String,
     /// Logical paths of the tasks it waits for.
     pub dependencies: Vec<String>,
+    /// Subtasks in their order, the cancelled ones too.
+    pub subtask_paths: Vec<String>,
     pub subtask_done: usize,
     pub subtask_total: usize,
+    pub workflow: Option<TaskWorkflowChipDto>,
 }
 
 /// Everything the board renders, derived from one snapshot generation.
@@ -199,17 +203,21 @@ pub struct TaskItemViewDto {
 pub struct TaskBoardViewDto {
     pub generation: u64,
     pub boards: Vec<TaskBoardSettingsDto>,
-    pub groups: Vec<TaskGroupSettingsDto>,
+    pub columns: Vec<TaskStateColumnDto>,
+    /// The tasks of each board, in the order of `boards`.
+    pub lists: Vec<TaskBoardListDto>,
     pub tasks: Vec<TaskItemViewDto>,
     pub pomodoro_entries: Vec<PomodoroEntryDto>,
-    /// Ticket paths of each panel (board name, finished or cancelled), as
-    /// the explorer shows them; the chat scope of the visible panel.
+    /// Ticket paths of each panel (board name, table, finished or
+    /// cancelled), as the explorer shows them; the chat scope of the visible
+    /// panel.
     pub panel_paths: BTreeMap<String, Vec<String>>,
     pub archive: TaskArchiveDto,
     pub finished_count: usize,
     pub cancelled_count: usize,
     pub palette: Vec<TaskPaletteColorDto>,
-    pub column_kinds: Vec<TaskColumnKindOptionDto>,
+    /// Workflow templates of the library.
+    pub workflows: Vec<TaskWorkflowDto>,
 }
 
 /// Replaces the logical ticket paths meant for display with the paths the
@@ -245,8 +253,8 @@ pub(crate) fn activity_hours(snapshot: &TaskManagerLibrarySnapshotDto, board: &T
         .unwrap_or(MAX_ACTIVITY_HOURS)
 }
 
-/// Projects a snapshot into the board view. The default board comes first;
-/// groups keep the store order inside each board.
+/// Projects a snapshot into the view of the Task Manager, with the boards
+/// in the order the person gave them.
 pub fn project_board_view(
     snapshot: &TaskManagerLibrarySnapshotDto,
     pomodoro_entries: Vec<PomodoroEntryDto>,
@@ -254,12 +262,30 @@ pub fn project_board_view(
     project_board_view_for(snapshot, pomodoro_entries, &BoardViewer::default())
 }
 
-fn is_archived(state: TaskState) -> bool {
-    matches!(state, TaskState::Completed | TaskState::Cancelled)
+/// Newest closed first; without a date, by title.
+fn closed_order(left: &&TaskTicketDto, right: &&TaskTicketDto) -> std::cmp::Ordering {
+    right
+        .closed_at_unix_ms
+        .unwrap_or(0)
+        .cmp(&left.closed_at_unix_ms.unwrap_or(0))
+        .then_with(|| right.end_date.cmp(&left.end_date))
+        .then_with(|| left.summary.title.cmp(&right.summary.title))
 }
 
-/// Board view for a person: their name marks «vos» and today's date names
-/// the sprint and division columns.
+/// The states every board has as columns.
+pub fn state_columns() -> Vec<TaskStateColumnDto> {
+    TaskState::COLUMNS
+        .iter()
+        .map(|state| TaskStateColumnDto {
+            state: *state,
+            key: state.key().to_string(),
+            label: state.label().to_string(),
+            archived: state.is_archived(),
+        })
+        .collect()
+}
+
+/// View for a person: their name marks «vos».
 pub fn project_board_view_for(
     snapshot: &TaskManagerLibrarySnapshotDto,
     pomodoro_entries: Vec<PomodoroEntryDto>,
@@ -276,7 +302,7 @@ pub fn project_board_view_for(
         .iter()
         .map(|board| (board.board_id.clone(), board_projects(snapshot, &board.board_id)))
         .collect::<HashMap<_, _>>();
-    let open = |ticket: &&TaskTicketDto| !is_archived(ticket.summary.state);
+    let open = |ticket: &&TaskTicketDto| !ticket.summary.state.is_archived();
     let path_by_id = snapshot
         .tickets
         .iter()
@@ -287,24 +313,19 @@ pub fn project_board_view_for(
         .iter()
         .map(|board| (board.board_id.as_str(), board.name.as_str()))
         .collect::<HashMap<_, _>>();
-    let group_names = snapshot
-        .groups
-        .iter()
-        .map(|group| (group.group_id.as_str(), group.name.as_str()))
-        .collect::<HashMap<_, _>>();
-    let file_names = snapshot
-        .tickets
-        .iter()
-        .map(|ticket| {
-            (
-                ticket.summary.ticket_id.as_str(),
-                file_name_of(&ticket.summary.logical_path),
-            )
-        })
-        .collect::<HashMap<_, _>>();
+    let mut children_by_parent = HashMap::<&str, Vec<&TaskTicketDto>>::new();
+    for ticket in &snapshot.tickets {
+        if let Some(parent) = ticket.summary.parent_ticket_id.as_deref() {
+            children_by_parent.entry(parent).or_default().push(ticket);
+        }
+    }
+    for children in children_by_parent.values_mut() {
+        children.sort_by(listed_order);
+    }
+    let mut ordered_boards = snapshot.boards.iter().collect::<Vec<_>>();
+    ordered_boards.sort_by(|left, right| left.shown_order(right));
 
-    let mut boards = snapshot
-        .boards
+    let boards = ordered_boards
         .iter()
         .map(|board| {
             let board_tickets = snapshot
@@ -375,48 +396,22 @@ pub fn project_board_view_for(
             }
         })
         .collect::<Vec<_>>();
-    boards.sort_by_key(|board| board.name != DEFAULT_BOARD_NAME);
-
-    let groups = snapshot
-        .groups
+    // A subtask whose task is gone is listed as a task.
+    let is_root = |ticket: &TaskTicketDto| {
+        ticket.summary.parent_ticket_id.as_deref().is_none_or(|parent| !path_by_id.contains_key(parent))
+    };
+    let lists = ordered_boards
         .iter()
-        .map(|group| {
-            let kind = group.column_kind();
-            let plan = board_plan(snapshot, &group.board_id);
-            let hint = viewer.today.and_then(|today| match kind {
-                TaskColumnKind::CurrentSprint => {
-                    let sprint = sprint_at(&plan, today);
-                    Some(format!("{} · {}", sprint_label(&sprint), date_range(sprint.start, sprint.end)))
-                }
-                TaskColumnKind::NextSprint => {
-                    let sprint = next_sprint(&plan, today);
-                    Some(format!("{} · {}", sprint_label(&sprint), date_range(sprint.start, sprint.end)))
-                }
-                TaskColumnKind::NextDivision => {
-                    let division = division_with_offset(&plan, today, 1);
-                    Some(format!("{} · {}", division_title(&plan, &division), date_range(division.start, division.end)))
-                }
-                _ => None,
-            });
-            TaskGroupSettingsDto {
-                name: group.name.clone(),
-                color: group.color.clone(),
-                board: board_names
-                    .get(group.board_id.as_str())
-                    .map(|name| name.to_string())
-                    .unwrap_or_else(|| group.board_id.clone()),
-                kind,
-                hint,
-                task_count: snapshot
-                    .tickets
-                    .iter()
-                    .filter(open)
-                    .filter(|ticket| {
-                        ticket.summary.parent_ticket_id.is_none()
-                            && ticket.summary.group_id.as_deref() == Some(group.group_id.as_str())
-                    })
-                    .count(),
-            }
+        .map(|board| {
+            let (mut closed, mut open) = snapshot
+                .tickets
+                .iter()
+                .filter(|ticket| ticket.summary.board_id == board.board_id && is_root(ticket))
+                .partition::<Vec<_>, _>(|ticket| ticket.summary.state.is_archived());
+            open.sort_by(listed_order);
+            closed.sort_by(closed_order);
+            let paths = |tickets: Vec<&TaskTicketDto>| tickets.iter().map(|ticket| ticket.summary.logical_path.clone()).collect();
+            TaskBoardListDto { board: board.name.clone(), open_paths: paths(open), closed_paths: paths(closed) }
         })
         .collect::<Vec<_>>();
 
@@ -433,7 +428,10 @@ pub fn project_board_view_for(
             let panel = match summary.state {
                 TaskState::Completed => FINISHED_PANEL_ID.to_string(),
                 TaskState::Cancelled => CANCELLED_PANEL_ID.to_string(),
-                _ => board.clone(),
+                _ => {
+                    panel_paths.entry(TABLE_PANEL_ID.to_string()).or_default().push(summary.logical_path.clone());
+                    board.clone()
+                }
             };
             panel_paths
                 .entry(panel)
@@ -453,12 +451,7 @@ pub fn project_board_view_for(
                     .map(|candidate| candidate.color.clone())
                     .unwrap_or_else(|| BOARD_PALETTE[7].to_string())
             });
-            let children = snapshot
-                .tickets
-                .iter()
-                .filter(|child| child.summary.parent_ticket_id.as_deref() == Some(summary.ticket_id.as_str()))
-                .filter(|child| child.summary.state != TaskState::Cancelled)
-                .collect::<Vec<_>>();
+            let children = children_by_parent.get(summary.ticket_id.as_str()).map(Vec::as_slice).unwrap_or_default();
             TaskItemViewDto {
                 project_color,
                 people: ticket
@@ -479,7 +472,9 @@ pub fn project_board_view_for(
                     .filter_map(|id| path_by_id.get(id.as_str()).map(|path| path.to_string()))
                     .collect(),
                 subtask_done: children.iter().filter(|child| child.summary.state == TaskState::Completed).count(),
-                subtask_total: children.len(),
+                subtask_total: children.iter().filter(|child| child.summary.state != TaskState::Cancelled).count(),
+                subtask_paths: children.iter().map(|child| child.summary.logical_path.clone()).collect(),
+                workflow: ticket.workflow.as_ref().map(|state| workflow_chip(&snapshot.config.workflows, state)),
                 id: summary.ticket_id.clone(),
                 file_path: summary.logical_path.clone(),
                 path: summary.logical_path.clone(),
@@ -491,25 +486,14 @@ pub fn project_board_view_for(
                 end_date: ticket.end_date.clone(),
                 dynamic_end_date: ticket.dynamic_end_date,
                 board,
-                group: summary
-                    .group_id
-                    .as_deref()
-                    .map(|id| {
-                        group_names
-                            .get(id)
-                            .map(|name| name.to_string())
-                            .unwrap_or_else(|| id.to_string())
-                    })
-                    .unwrap_or_default(),
                 priority: summary.priority,
                 dedicated_hours: ticket.dedicated_hours,
                 estimated_hours: ticket.estimated_hours,
                 deviation_hours: ticket.deviation_hours,
-                parent_task_name: summary
+                parent_path: summary
                     .parent_ticket_id
                     .as_deref()
-                    .and_then(|id| file_names.get(id).cloned())
-                    .unwrap_or_default(),
+                    .and_then(|id| path_by_id.get(id).map(|path| path.to_string())),
                 order: ticket.order,
                 preview: summary.detail_preview.clone(),
                 contexto: ticket.context.clone(),
@@ -528,7 +512,8 @@ pub fn project_board_view_for(
     TaskBoardViewDto {
         generation: snapshot.generation,
         boards,
-        groups,
+        columns: state_columns(),
+        lists,
         tasks,
         pomodoro_entries,
         panel_paths,
@@ -540,10 +525,7 @@ pub fn project_board_view_for(
             .zip(BOARD_PALETTE_NAMES)
             .map(|(color, name)| TaskPaletteColorDto { name: name.to_string(), color: color.to_string() })
             .collect(),
-        column_kinds: TaskColumnKind::ALL
-            .iter()
-            .map(|kind| TaskColumnKindOptionDto { kind: *kind, label: kind.label("Q") })
-            .collect(),
+        workflows: snapshot.config.workflows.clone(),
     }
 }
 
@@ -556,28 +538,20 @@ fn leading_date(value: &str) -> Option<jiff::civil::Date> {
 /// its task is gone; otherwise it is part of its task's checklist.
 fn archive_rows(snapshot: &TaskManagerLibrarySnapshotDto, board_names: &HashMap<&str, &str>) -> TaskArchiveDto {
     let ids = snapshot.tickets.iter().map(|ticket| ticket.summary.ticket_id.as_str()).collect::<HashSet<_>>();
-    let groups = snapshot
-        .groups
+    let board_colors = snapshot
+        .boards
         .iter()
-        .map(|group| (group.group_id.as_str(), group))
+        .map(|board| (board.board_id.as_str(), board.color.as_str()))
         .collect::<HashMap<_, _>>();
     let mut rows = snapshot
         .tickets
         .iter()
-        .filter(|ticket| is_archived(ticket.summary.state))
+        .filter(|ticket| ticket.summary.state.is_archived())
         .filter(|ticket| ticket.summary.parent_ticket_id.as_deref().is_none_or(|parent| !ids.contains(parent)))
         .collect::<Vec<_>>();
-    rows.sort_by(|left, right| {
-        right
-            .closed_at_unix_ms
-            .unwrap_or(0)
-            .cmp(&left.closed_at_unix_ms.unwrap_or(0))
-            .then_with(|| right.end_date.cmp(&left.end_date))
-            .then_with(|| left.summary.title.cmp(&right.summary.title))
-    });
+    rows.sort_by(closed_order);
     let mut archive = TaskArchiveDto::default();
     for ticket in rows {
-        let group = ticket.summary.group_id.as_deref().and_then(|id| groups.get(id));
         let hours_label = match (ticket.dedicated_hours > 0.0, ticket.estimated_hours > 0.0) {
             (_, true) => Some(format!("{} / {} h", hours_label(ticket.dedicated_hours), hours_label(ticket.estimated_hours))),
             (true, false) => Some(format!("{} h", hours_label(ticket.dedicated_hours))),
@@ -598,8 +572,7 @@ fn archive_rows(snapshot: &TaskManagerLibrarySnapshotDto, board_names: &HashMap<
                 .get(ticket.summary.board_id.as_str())
                 .map(|name| name.to_string())
                 .unwrap_or_else(|| ticket.summary.board_id.clone()),
-            group: group.map(|group| group.name.clone()).unwrap_or_default(),
-            group_color: group.map(|group| group.color.clone()),
+            board_color: board_colors.get(ticket.summary.board_id.as_str()).map(|color| color.to_string()),
             priority: ticket.summary.priority,
             project: ticket.project.clone(),
             assignees: ticket.assignees.clone(),
@@ -623,16 +596,8 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Debug, Clone, PartialEq)]
-struct TaskArrangementDto {
-    task_path: String,
-    order: f64,
-    group: Option<String>,
-    parent_task_name: Option<String>,
-}
-
-/// What the person did on the board. Boards and groups are named, tasks
-/// are identified by their ticket path.
+/// What the person did. Boards are named, tasks are identified by their
+/// ticket path.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(
     tag = "kind",
@@ -646,12 +611,11 @@ pub enum TaskBoardIntent {
         #[serde(default)]
         detail: String,
         #[serde(default)]
-        group: String,
-        #[serde(default)]
         priority: Option<TaskPriority>,
         state: TaskState,
+        /// Path of the task a subtask belongs to; its board is that task's.
         #[serde(default)]
-        parent_task_name: String,
+        parent_path: String,
         #[serde(default)]
         end_date: String,
         #[serde(default = "default_true")]
@@ -663,29 +627,9 @@ pub enum TaskBoardIntent {
         project: String,
         #[serde(default)]
         assignees: Vec<String>,
-    },
-    EditTask {
-        task_path: String,
-        title: String,
+        /// Workflow template it starts; empty, none.
         #[serde(default)]
-        detail: String,
-        state: TaskState,
-        #[serde(default)]
-        priority: Option<TaskPriority>,
-        #[serde(default)]
-        group: String,
-        #[serde(default)]
-        end_date: String,
-        #[serde(default = "default_true")]
-        dynamic_end_date: bool,
-        #[serde(default)]
-        estimated_hours: f64,
-        #[serde(default)]
-        parent_task_name: String,
-        #[serde(default)]
-        project: String,
-        #[serde(default)]
-        assignees: Vec<String>,
+        workflow_id: String,
     },
     ChangeState {
         task_path: String,
@@ -695,10 +639,7 @@ pub enum TaskBoardIntent {
         task_path: String,
         priority: TaskPriority,
     },
-    SetDedicatedHours {
-        task_path: String,
-        hours: f64,
-    },
+    /// Urgente, En progreso and first of its list.
     MarkUrgent {
         task_path: String,
     },
@@ -709,16 +650,19 @@ pub enum TaskBoardIntent {
         task_path: String,
         comment: String,
     },
-    /// A task dropped into a column (group) or under a parent task.
-    /// `ordered_paths` is the destination list as displayed after the drop,
-    /// including the moved task.
+    /// A task dropped among the tasks of its board (or a subtask among its
+    /// siblings), or in the column of another state. `ordered_paths` is the
+    /// destination list as displayed after the drop, including the moved one.
     PlaceTask {
         task_path: String,
         ordered_paths: Vec<String>,
         #[serde(default)]
-        group: String,
-        #[serde(default)]
-        parent_task_name: String,
+        state: Option<TaskState>,
+    },
+    /// Takes the task and its subtasks to the end of another board.
+    MoveTaskToBoard {
+        task_path: String,
+        board: String,
     },
     CreateBoard {
         name: String,
@@ -745,31 +689,40 @@ pub enum TaskBoardIntent {
     DeleteBoard {
         name: String,
     },
-    CreateGroup {
-        board: String,
+    /// Moves a board one place `up` or `down`.
+    MoveBoard {
         name: String,
-        #[serde(default)]
-        color: String,
-        #[serde(default)]
-        column_kind: Option<TaskColumnKind>,
+        direction: String,
     },
-    UpdateGroup {
-        previous_board: String,
-        previous_name: String,
-        name: String,
+    /// The boards in their new order.
+    ReorderBoards {
+        names: Vec<String>,
+    },
+    /// Starts a workflow in the task, dropping the progress of the one it
+    /// had; an empty id takes it out.
+    SetTaskWorkflow {
+        task_path: String,
+        workflow_id: String,
+    },
+    /// Completes the current step, or takes a branch of a decision.
+    AdvanceWorkflow {
+        task_path: String,
         #[serde(default)]
-        color: String,
-        #[serde(default)]
-        column_kind: Option<TaskColumnKind>,
+        branch: Option<String>,
     },
-    DeleteGroup {
-        board: String,
-        name: String,
+    /// Takes the task to a step of its workflow.
+    GoToWorkflowStep {
+        task_path: String,
+        step_id: String,
     },
-    ReorderGroups {
-        board: String,
-        group_names: Vec<String>,
+    /// Creates a workflow template or replaces the one with its id.
+    SaveWorkflow {
+        workflow: TaskWorkflowDto,
     },
+    DeleteWorkflow {
+        workflow_id: String,
+    },
+    /// En progreso and first of its list, with the time running.
     StartTask {
         task_path: String,
     },
@@ -788,11 +741,6 @@ pub enum TaskBoardIntent {
     RenameTask {
         task_path: String,
         title: String,
-    },
-    /// Appends the task to the end of a column of its board.
-    MoveTask {
-        task_path: String,
-        group: String,
     },
     DuplicateTask {
         task_path: String,
@@ -860,12 +808,6 @@ pub enum TaskBoardIntent {
         board: String,
         name: String,
     },
-    /// Moves a column one place to the `left` or `right`.
-    MoveGroup {
-        board: String,
-        name: String,
-        direction: String,
-    },
 }
 
 pub(crate) fn invalid(message: impl Into<String>) -> BackendError {
@@ -896,7 +838,7 @@ fn paths_match(left: &str, right: &str) -> bool {
 }
 
 /// Board names become workspace folders: separators and reserved
-/// characters are replaced and the name is lowercase.
+/// characters are replaced.
 pub fn sanitize_board_name(value: &str) -> String {
     value
         .chars()
@@ -906,7 +848,17 @@ pub fn sanitize_board_name(value: &str) -> String {
         })
         .collect::<String>()
         .trim()
-        .to_lowercase()
+        .to_string()
+}
+
+/// Identity of a new board: its name in lowercase, numbered when a renamed
+/// board keeps that id.
+pub fn new_board_id<'b>(name: &str, taken: impl Fn(&str) -> bool + 'b) -> String {
+    let base = name.to_lowercase();
+    if !taken(&base) {
+        return base;
+    }
+    (2..).map(|number| format!("{base}-{number}")).find(|id| !taken(id)).unwrap_or(base)
 }
 
 /// `#Tag` without spaces; a bare word gets its `#`.
@@ -970,36 +922,9 @@ impl<'a> BoardResolver<'a> {
             .ok_or_else(|| not_found(format!("El tablero \"{requested}\" no existe.")))
     }
 
-    fn board_exists(&self, name: &str) -> bool {
+    fn board_named(&self, name: &str) -> Option<&'a TaskBoardDto> {
         let normalized = normalize_name(name);
-        self.library()
-            .boards
-            .iter()
-            .any(|board| normalize_name(&board.name) == normalized)
-    }
-
-    /// Group id by name inside a board; an empty name means "no group".
-    pub(crate) fn group(&self, board_id: &str, name: &str) -> Result<Option<String>, BackendError> {
-        let requested = name.trim();
-        if requested.is_empty() {
-            return Ok(None);
-        }
-        let normalized = normalize_name(requested);
-        self.library()
-            .groups
-            .iter()
-            .find(|group| {
-                group.board_id == board_id
-                    && (group.name == requested
-                        || group.group_id == requested
-                        || normalize_name(&group.name) == normalized)
-            })
-            .map(|group| Some(group.group_id.clone()))
-            .ok_or_else(|| {
-                not_found(format!(
-                    "El grupo \"{requested}\" no existe en el tablero solicitado."
-                ))
-            })
+        self.library().boards.iter().find(|board| normalize_name(&board.name) == normalized)
     }
 
     pub(crate) fn ticket(&self, task_path: &str) -> Result<&'a TaskTicketDto, BackendError> {
@@ -1038,40 +963,6 @@ impl<'a> BoardResolver<'a> {
             .ok_or_else(|| not_found("La tarea ya no existe o no está disponible."))
     }
 
-    /// Parent ticket by title or file name (`[[name]]` accepted); an empty
-    /// reference clears the parent.
-    fn parent(
-        &self,
-        reference: &str,
-        current_ticket_id: Option<&str>,
-    ) -> Result<Option<String>, BackendError> {
-        let reference = reference.trim();
-        let reference = reference
-            .strip_prefix("[[")
-            .and_then(|value| value.strip_suffix("]]"))
-            .unwrap_or(reference);
-        let normalized = normalize_name(reference);
-        if normalized.is_empty() {
-            return Ok(None);
-        }
-        let file_suffix = format!("/{normalized}.md");
-        self.library()
-            .tickets
-            .iter()
-            .filter(|ticket| Some(ticket.summary.ticket_id.as_str()) != current_ticket_id)
-            .find(|ticket| {
-                normalize_name(&ticket.summary.title) == normalized
-                    || normalize_path(&ticket.summary.logical_path).ends_with(&file_suffix)
-            })
-            .map(|ticket| Some(ticket.summary.ticket_id.clone()))
-            .ok_or_else(|| not_found("La tarea padre no existe."))
-    }
-
-    fn group_name_taken(&self, board_id: &str, name: &str, except: Option<&str>) -> bool {
-        self.library().groups.iter().any(|group| {
-            group.board_id == board_id && group.name == name && Some(group.group_id.as_str()) != except
-        })
-    }
 }
 
 fn schedule_fields(
@@ -1141,74 +1032,69 @@ fn resolve_basic_intent(
             board,
             title,
             detail,
-            group,
             priority,
             state,
-            parent_task_name,
+            parent_path,
             end_date,
             dynamic_end_date,
             estimated_hours,
             project,
             assignees,
+            workflow_id,
         } => {
-            let board = resolver.board(board)?;
-            let mut initial_fields = schedule_fields(end_date, *dynamic_end_date, *estimated_hours)?;
-            initial_fields.project = Some(project.clone());
-            initial_fields.assignees = Some(assignees.clone());
-            initial_fields.context = Some(
+            let library = resolver.library();
+            let parent = match parent_path.trim() {
+                "" => None,
+                path => Some(resolver.ticket(path)?),
+            };
+            let board = resolver.board(parent.map_or(board.as_str(), |parent| parent.summary.board_id.as_str()))?;
+            let priority = priority.unwrap_or(TaskPriority::Medium);
+            let mut fields = schedule_fields(end_date, *dynamic_end_date, *estimated_hours)?;
+            fields.project = Some(project.clone());
+            fields.assignees = Some(assignees.clone());
+            fields.context = Some(
                 board
                     .context
                     .clone()
                     .unwrap_or_else(|| DEFAULT_CONTEXT_TAG.to_string()),
             );
-            vec![TaskMutationDto::CreateTicket {
+            match state {
+                TaskState::InProgress => fields.started_at_unix_ms = Some(Some(now_unix_ms)),
+                state if state.is_archived() => fields.closed_at_unix_ms = Some(Some(now_unix_ms)),
+                _ => {}
+            }
+            if !workflow_id.trim().is_empty() {
+                let workflow = library
+                    .config
+                    .workflows
+                    .iter()
+                    .find(|workflow| workflow.id == workflow_id.trim())
+                    .ok_or_else(|| not_found("Ese workflow no existe."))?;
+                fields.workflow = Some(Some(TaskWorkflowStateDto::start(workflow)));
+            }
+            let parent_id = parent.map(|parent| parent.summary.ticket_id.as_str());
+            let listed = siblings(library, &board.board_id, parent_id, "");
+            // What is being done and what is urgent goes first.
+            let first = parent.is_none() && (*state == TaskState::InProgress || priority >= TaskPriority::Urgent);
+            let (order, moved) = if first { order_at(&listed, 0) } else { (bottom_order(&listed), Vec::new()) };
+            fields.order = Some(order);
+            let mut mutations = Vec::new();
+            if !moved.is_empty() {
+                mutations.push(TaskMutationDto::ArrangeTickets { orders: moved });
+            }
+            mutations.push(TaskMutationDto::CreateTicket {
                 board_id: board.board_id.clone(),
                 ticket_id: new_id(),
-                group_id: resolver.group(&board.board_id, group)?,
                 title: title.trim().to_string(),
                 content: detail.clone(),
                 state: *state,
-                priority: priority.unwrap_or(TaskPriority::Medium),
-                parent_ticket_id: resolver.parent(parent_task_name, None)?,
+                priority,
+                parent_ticket_id: parent_id.map(str::to_string),
                 tags: Vec::new(),
-                initial_fields: Some(initial_fields),
-            }]
+                initial_fields: Some(fields),
+            });
+            mutations
         }
-        TaskBoardIntent::EditTask {
-            task_path,
-            title,
-            detail,
-            state,
-            priority,
-            group,
-            end_date,
-            dynamic_end_date,
-            estimated_hours,
-            parent_task_name,
-            project,
-            assignees,
-        } => {
-            let ticket = resolver.ticket(task_path)?;
-            let ticket_id = ticket.summary.ticket_id.as_str();
-            let title = title.trim();
-            if title.is_empty() {
-                return Err(invalid("El título de la tarea no es válido."));
-            }
-            let mut fields = schedule_fields(end_date, *dynamic_end_date, *estimated_hours)?;
-            fields.title = Some(title.to_string());
-            fields.content = Some(detail.clone());
-            fields.state = Some(*state);
-            fields.priority = *priority;
-            fields.group_id = resolver.group(&ticket.summary.board_id, group)?;
-            fields.parent_ticket_id = Some(resolver.parent(parent_task_name, Some(ticket_id))?);
-            fields.project = Some(project.clone());
-            fields.assignees = Some(assignees.clone());
-            vec![update(ticket_id, fields)]
-        }
-        TaskBoardIntent::ChangeState { task_path, state } => vec![TaskMutationDto::ChangeState {
-            ticket_id: resolver.ticket(task_path)?.summary.ticket_id.clone(),
-            state: *state,
-        }],
         TaskBoardIntent::ChangePriority {
             task_path,
             priority,
@@ -1216,35 +1102,6 @@ fn resolve_basic_intent(
             ticket_id: resolver.ticket(task_path)?.summary.ticket_id.clone(),
             priority: *priority,
         }],
-        TaskBoardIntent::SetDedicatedHours { task_path, hours } => {
-            if !hours.is_finite() {
-                return Err(invalid("Las horas dedicadas no son válidas."));
-            }
-            let ticket = resolver.ticket(task_path)?;
-            vec![update(
-                &ticket.summary.ticket_id,
-                TaskUpdateFieldsDto {
-                    dedicated_hours: Some(round_hours(hours.max(0.0))),
-                    ..TaskUpdateFieldsDto::default()
-                },
-            )]
-        }
-        TaskBoardIntent::MarkUrgent { task_path } => {
-            let ticket = resolver.ticket(task_path)?;
-            let state = if ticket.summary.state == TaskState::Pending {
-                TaskState::InProgress
-            } else {
-                ticket.summary.state
-            };
-            vec![update(
-                &ticket.summary.ticket_id,
-                TaskUpdateFieldsDto {
-                    priority: Some(TaskPriority::Urgent),
-                    state: Some(state),
-                    ..TaskUpdateFieldsDto::default()
-                },
-            )]
-        }
         TaskBoardIntent::DeleteTask { task_path } => vec![TaskMutationDto::DeleteTicket {
             ticket_id: resolver.ticket(task_path)?.summary.ticket_id.clone(),
         }],
@@ -1260,31 +1117,6 @@ fn resolve_basic_intent(
                 created_at_unix_ms: now_unix_ms,
             }]
         }
-        TaskBoardIntent::PlaceTask {
-            task_path,
-            ordered_paths,
-            group,
-            parent_task_name,
-        } => {
-            let mut mutations = place_task(&resolver, task_path, ordered_paths, group, parent_task_name)?;
-            // A task dropped in «Bloqueado» is blocked; out of it, pending.
-            let moved = resolver.ticket(task_path)?;
-            let mut followers = Vec::new();
-            for mutation in &mut mutations {
-                if let TaskMutationDto::UpdateTicket { ticket_id, fields } = mutation {
-                    if *ticket_id == moved.summary.ticket_id && fields.group_id.is_some() && fields.group_id != moved.summary.group_id {
-                        let target = fields.group_id.clone();
-                        apply_column_rule(resolver.library(), moved, target.as_deref(), fields, now_unix_ms);
-                        // Its subtasks go with it.
-                        if moved.summary.parent_ticket_id.is_none() {
-                            followers = subtasks_to_column(resolver.library(), &moved.summary.ticket_id, target.as_deref());
-                        }
-                    }
-                }
-            }
-            mutations.extend(followers);
-            mutations
-        }
         TaskBoardIntent::CreateBoard {
             name,
             color,
@@ -1296,11 +1128,12 @@ fn resolve_basic_intent(
             if name.is_empty() {
                 return Err(invalid("El tablero necesita un nombre válido."));
             }
-            if resolver.board_exists(&name) {
+            if resolver.board_named(&name).is_some() {
                 return Err(conflict(format!("Ya existe un tablero llamado \"{name}\".")));
             }
+            let boards = &resolver.library().boards;
             vec![TaskMutationDto::CreateBoard {
-                board_id: name.clone(),
+                board_id: new_board_id(&name, |id| boards.iter().any(|board| board.board_id == id)),
                 name,
                 color: board_color(color),
                 context: Some(
@@ -1336,7 +1169,7 @@ fn resolve_basic_intent(
             } else {
                 board_color(color)
             };
-            if next_name != board.name && resolver.board_exists(&next_name) {
+            if resolver.board_named(&next_name).is_some_and(|other| other.board_id != board.board_id) {
                 return Err(conflict(format!(
                     "Ya existe un tablero llamado \"{next_name}\"."
                 )));
@@ -1362,106 +1195,6 @@ fn resolve_basic_intent(
                 board_id: board.board_id.clone(),
             }]
         }
-        TaskBoardIntent::CreateGroup { board, name, color, column_kind } => {
-            let name = name.trim();
-            if name.is_empty() {
-                return Err(invalid("El grupo necesita un nombre válido."));
-            }
-            let board = resolver.board(if board.trim().is_empty() {
-                DEFAULT_BOARD_NAME
-            } else {
-                board
-            })?;
-            if resolver.group_name_taken(&board.board_id, name, None) {
-                return Err(conflict(format!(
-                    "Ya existe un grupo llamado \"{name}\" en \"{}\".",
-                    board.name
-                )));
-            }
-            vec![TaskMutationDto::CreateGroup {
-                board_id: board.board_id.clone(),
-                group_id: new_id(),
-                name: name.to_string(),
-                color: board_color(color),
-                column_kind: *column_kind,
-            }]
-        }
-        TaskBoardIntent::UpdateGroup {
-            previous_board,
-            previous_name,
-            name,
-            color,
-            column_kind,
-        } => {
-            let name = name.trim();
-            if name.is_empty() {
-                return Err(invalid("El grupo necesita un nombre válido."));
-            }
-            let board = resolver.board(previous_board)?;
-            let group_id = resolver
-                .group(&board.board_id, previous_name)?
-                .ok_or_else(|| not_found("El grupo solicitado no existe."))?;
-            if resolver.group_name_taken(&board.board_id, name, Some(&group_id)) {
-                return Err(conflict(format!(
-                    "Ya existe un grupo llamado \"{name}\" en \"{}\".",
-                    board.name
-                )));
-            }
-            vec![TaskMutationDto::UpdateGroup {
-                board_id: board.board_id.clone(),
-                group_id,
-                name: name.to_string(),
-                color: board_color(color),
-                column_kind: *column_kind,
-            }]
-        }
-        TaskBoardIntent::DeleteGroup { board, name } => {
-            let board = resolver.board(board)?;
-            let group_id = resolver
-                .group(&board.board_id, name)?
-                .ok_or_else(|| not_found("El grupo solicitado no existe."))?;
-            vec![TaskMutationDto::DeleteGroup {
-                board_id: board.board_id.clone(),
-                group_id,
-            }]
-        }
-        TaskBoardIntent::ReorderGroups { board, group_names } => {
-            let board = resolver.board(board)?;
-            let mut seen = HashSet::new();
-            let mut group_ids = Vec::new();
-            for name in group_names.iter().map(|name| name.trim()) {
-                if name.is_empty() || !seen.insert(name.to_string()) {
-                    continue;
-                }
-                if let Ok(Some(group_id)) = resolver.group(&board.board_id, name) {
-                    group_ids.push(group_id);
-                }
-            }
-            let current = resolver
-                .library()
-                .groups
-                .iter()
-                .filter(|group| group.board_id == board.board_id)
-                .map(|group| group.group_id.clone())
-                .collect::<Vec<_>>();
-            if group_ids.is_empty() || current.starts_with(&group_ids) {
-                return Ok(Vec::new());
-            }
-            // Groups the view did not name keep their relative order after
-            // the named ones: the store only accepts a complete order.
-            for group_id in &current {
-                if !group_ids.contains(group_id) {
-                    group_ids.push(group_id.clone());
-                }
-            }
-            if group_ids == current {
-                return Ok(Vec::new());
-            }
-            vec![TaskMutationDto::ReorderGroups {
-                board_id: board.board_id.clone(),
-                group_ids,
-            }]
-        }
         TaskBoardIntent::Undo { .. } => {
             return Err(invalid("Deshacer lo resuelve el adaptador de Task Manager."));
         }
@@ -1475,146 +1208,6 @@ fn resolve_basic_intent(
 fn plan_activity_hours(plan: Option<&TaskBoardPlanDto>, activity_hours_per_day: f64) -> f64 {
     plan.map(TaskBoardPlanDto::hours_per_day)
         .unwrap_or_else(|| normalize_activity_hours(activity_hours_per_day))
-}
-
-/// New order of the moved task between its neighbours, or a renumbering of
-/// the whole list when there is no room left between them.
-fn place_task(
-    resolver: &BoardResolver<'_>,
-    task_path: &str,
-    ordered_paths: &[String],
-    group: &str,
-    parent_task_name: &str,
-) -> Result<Vec<TaskMutationDto>, BackendError> {
-    if ordered_paths.len() > MAX_ARRANGEMENT_UPDATES {
-        return Err(invalid("La reorganización supera el límite de tareas."));
-    }
-    let moved = normalize_path(task_path);
-    let moved_index = ordered_paths
-        .iter()
-        .position(|path| normalize_path(path) == moved)
-        .ok_or_else(|| invalid("La tarea movida no está en la lista de destino."))?;
-    let orders = ordered_paths
-        .iter()
-        .map(|path| resolver.ticket(path).map(|ticket| ticket.order))
-        .collect::<Result<Vec<_>, _>>()?;
-    let previous = moved_index.checked_sub(1).map(|index| orders[index]);
-    let next = orders.get(moved_index + 1).copied();
-    let single_order = match (previous, next) {
-        (None, None) => Some(ORDER_STEP),
-        // Before the first: a step below it, or halfway to 0 when a step
-        // would go below 0 (orders are never negative).
-        (None, Some(next)) if next.is_finite() => {
-            let order = if next >= ORDER_STEP { next - ORDER_STEP } else { next / 2.0 };
-            (order < next).then_some(order)
-        }
-        (Some(previous), None) if previous.is_finite() => Some(previous + ORDER_STEP),
-        (Some(previous), Some(next))
-            if previous.is_finite() && next.is_finite() && previous < next =>
-        {
-            let middle = (previous + next) / 2.0;
-            (middle != previous && middle != next).then_some(middle)
-        }
-        _ => None,
-    }
-    // Out of the valid range: the whole list is numbered again.
-    .filter(|order| (0.0..=MAX_TASK_ORDER).contains(order));
-    let arrangement = |path: &str, order: f64| TaskArrangementDto {
-        task_path: path.to_string(),
-        order,
-        group: Some(group.trim().to_string()),
-        parent_task_name: Some(parent_task_name.trim().to_string()),
-    };
-    let updates = match single_order {
-        Some(order) => vec![arrangement(task_path, order)],
-        None => ordered_paths
-            .iter()
-            .enumerate()
-            .map(|(index, path)| arrangement(path, (index as f64 + 1.0) * ORDER_STEP))
-            .collect(),
-    };
-    arrange_tasks(resolver, &updates)
-}
-
-/// Keeps the last update of each ticket and only the ones that change its
-/// order, group or parent.
-fn arrange_tasks(
-    resolver: &BoardResolver<'_>,
-    updates: &[TaskArrangementDto],
-) -> Result<Vec<TaskMutationDto>, BackendError> {
-    if updates.len() > MAX_ARRANGEMENT_UPDATES {
-        return Err(invalid("La reorganización supera el límite de tareas."));
-    }
-    let mut latest = Vec::<(String, &TaskArrangementDto)>::new();
-    for update in updates {
-        let key = normalize_path(&update.task_path);
-        if key.is_empty() {
-            continue;
-        }
-        latest.retain(|(existing, _)| existing != &key);
-        latest.push((key, update));
-    }
-
-    let library = resolver.library();
-    let group_names = library
-        .groups
-        .iter()
-        .map(|group| (group.group_id.as_str(), group.name.as_str()))
-        .collect::<HashMap<_, _>>();
-    let file_names = library
-        .tickets
-        .iter()
-        .map(|ticket| {
-            (
-                ticket.summary.ticket_id.as_str(),
-                file_name_of(&ticket.summary.logical_path),
-            )
-        })
-        .collect::<HashMap<_, _>>();
-
-    let mut mutations = Vec::new();
-    for (_, arrangement) in latest {
-        let ticket = resolver.ticket(&arrangement.task_path)?;
-        let order = if arrangement.order.is_finite() {
-            arrangement.order
-        } else {
-            UNARRANGED_ORDER
-        };
-        let current_group = ticket
-            .summary
-            .group_id
-            .as_deref()
-            .and_then(|id| group_names.get(id).copied())
-            .unwrap_or_default();
-        let current_parent = ticket
-            .summary
-            .parent_ticket_id
-            .as_deref()
-            .and_then(|id| file_names.get(id).cloned())
-            .unwrap_or_default();
-        let parent = arrangement.parent_task_name.as_deref().map(str::trim);
-        let group_changed = arrangement
-            .group
-            .as_deref()
-            .is_some_and(|group| group != current_group);
-        let parent_changed = parent.is_some_and(|parent| parent != current_parent);
-        if ticket.order == order && !group_changed && !parent_changed {
-            continue;
-        }
-        let mut fields = TaskUpdateFieldsDto {
-            order: Some(order),
-            ..TaskUpdateFieldsDto::default()
-        };
-        if let Some(group) = arrangement.group.as_deref() {
-            fields.group_id = resolver.group(&ticket.summary.board_id, group)?;
-        }
-        if let Some(parent) = parent {
-            fields.parent_ticket_id =
-                Some(resolver.parent(parent, Some(&ticket.summary.ticket_id))?);
-        }
-        mutations.push(update(&ticket.summary.ticket_id, fields));
-    }
-    Ok(mutations)
 }
 
 // ---------------------------------------------------------------------------
@@ -1870,7 +1463,7 @@ pub fn pomodoro_ticket<'a>(
 mod tests {
     use super::*;
     use crate::task_manager_tools::{
-        TaskDocumentRouteDto, TaskGroupDto, TaskManagerConfigDto, TaskManagerContextDto,
+        TaskDocumentRouteDto, TaskManagerConfigDto, TaskManagerContextDto,
         TaskTicketSummaryDto, TASK_MANAGER_SNAPSHOT_READ_VERSION,
     };
 
@@ -1880,7 +1473,6 @@ mod tests {
                 library_id: "lib".into(),
                 ticket_id: id.into(),
                 board_id: board.into(),
-                group_id: None,
                 title: title.into(),
                 state: TaskState::Pending,
                 priority: TaskPriority::Medium,
@@ -1908,6 +1500,7 @@ mod tests {
             started_at_unix_ms: None,
             closed_at_unix_ms: None,
             block_note: None,
+            workflow: None,
         }
     }
 
@@ -1919,13 +1512,13 @@ mod tests {
             color: "#123456".into(),
             context: context.map(str::to_string),
             revision: 1,
+            order: 0,
         }
     }
 
     fn read() -> TaskManagerSnapshotReadDto {
         let mut child = ticket("t2", "Hija", "task-mannager/work/subTasks/Hija.md", "work");
         child.summary.parent_ticket_id = Some("t1".into());
-        child.summary.group_id = Some("g1".into());
         let mut done = ticket("t3", "Hecha", "task-mannager/finished/Hecha.md", "work");
         done.summary.state = TaskState::Completed;
         TaskManagerSnapshotReadDto {
@@ -1940,16 +1533,6 @@ mod tests {
                 library_id: "lib".into(),
                 users: Vec::new(),
                 boards: vec![board("work", Some("#Laboral")), board("default", None)],
-                groups: vec![TaskGroupDto {
-                    library_id: "lib".into(),
-                    group_id: "g1".into(),
-                    board_id: "work".into(),
-                    name: "Backend".into(),
-                    color: "#654321".into(),
-                    revision: 1,
-                    order: 0,
-                    kind: None,
-                }],
                 tickets: vec![
                     ticket("t1", "Madre", "task-mannager/work/Madre.md", "work"),
                     child,
@@ -1959,7 +1542,7 @@ mod tests {
                 generation: 7,
                 config: TaskManagerConfigDto {
                     activity_hours_per_day: BTreeMap::from([("work".to_string(), 6.0)]),
-                    boards: std::collections::BTreeMap::new(),
+                    ..TaskManagerConfigDto::default()
                 },
             },
             routes: vec![TaskDocumentRouteDto {
@@ -1989,90 +1572,75 @@ mod tests {
     }
 
     #[test]
-    fn view_names_boards_groups_parents_and_panels() {
-        let view = project_board_view(&read().snapshot, Vec::new());
+    fn view_lists_boards_states_tasks_and_panels() {
+        let mut read = read();
+        read.snapshot.boards[1].order = 0;
+        read.snapshot.boards[0].order = 1;
+        let mut urgent = ticket("t4", "Antes", "task-mannager/work/Antes.md", "work");
+        urgent.order = 5.0;
+        read.snapshot.tickets.push(urgent);
+        let view = project_board_view(&read.snapshot, Vec::new());
         assert_eq!(view.generation, 7);
-        assert_eq!(view.boards[0].name, "default");
+        assert_eq!(view.boards.iter().map(|board| board.name.as_str()).collect::<Vec<_>>(), ["default", "work"]);
         assert_eq!(view.boards[0].contexto, DEFAULT_CONTEXT_TAG);
         assert_eq!(view.boards[1].activity_hours_per_day, 6.0);
-        assert_eq!(view.groups[0].board, "work");
+        assert_eq!(
+            view.columns.iter().map(|column| (column.key.as_str(), column.label.as_str())).collect::<Vec<_>>(),
+            [
+                ("pending", "Pendiente"),
+                ("in-progress", "En progreso"),
+                ("blocked", "Bloqueado"),
+                ("completed", "Completado"),
+                ("cancelled", "Cancelado"),
+            ]
+        );
+        assert_eq!(
+            view.lists[1],
+            TaskBoardListDto {
+                board: "work".into(),
+                open_paths: vec!["task-mannager/work/Antes.md".into(), "task-mannager/work/Madre.md".into()],
+                closed_paths: vec!["task-mannager/finished/Hecha.md".into()],
+            }
+        );
+        let parent = view.tasks.iter().find(|task| task.id == "t1").unwrap();
+        assert_eq!(parent.subtask_paths, ["task-mannager/work/subTasks/Hija.md"]);
+        assert_eq!((parent.subtask_done, parent.subtask_total), (0, 1));
         let child = view.tasks.iter().find(|task| task.id == "t2").unwrap();
-        assert_eq!(child.parent_task_name, "Madre");
-        assert_eq!(child.group, "Backend");
+        assert_eq!(child.parent_path.as_deref(), Some("task-mannager/work/Madre.md"));
         assert_eq!(child.file_name, "Hija");
         assert_eq!(view.panel_paths[FINISHED_PANEL_ID], vec!["task-mannager/finished/Hecha.md"]);
-        assert_eq!(view.panel_paths["work"].len(), 2);
+        assert_eq!(view.panel_paths["work"].len(), 3);
+        assert_eq!(view.panel_paths[TABLE_PANEL_ID].len(), 3);
+        assert_eq!(view.archive.finished[0].board, "work");
+        assert_eq!(view.archive.finished[0].board_color.as_deref(), Some("#123456"));
     }
 
-    #[test]
-    fn a_reorder_keeps_the_groups_the_view_did_not_name_after_the_named_ones() {
-        let mut read = read();
-        for (id, name, order) in [("g2", "QA", 1), ("g3", "Deploy", 2)] {
-            read.snapshot.groups.push(TaskGroupDto {
-                library_id: "lib".into(),
-                group_id: id.into(),
-                board_id: "work".into(),
-                name: name.into(),
-                color: "#654321".into(),
-                revision: 1,
-                order,
-                kind: None,
-            });
-        }
-        let reorder = |names: &[&str]| {
-            resolve_in(
-                &read,
-                TaskBoardIntent::ReorderGroups {
-                    board: "work".into(),
-                    group_names: names.iter().map(|name| name.to_string()).collect(),
-                },
-            )
-            .unwrap()
-        };
-        assert_eq!(
-            reorder(&["Deploy", "Desconocido"]),
-            vec![TaskMutationDto::ReorderGroups {
-                board_id: "work".into(),
-                group_ids: vec!["g3".into(), "g1".into(), "g2".into()],
-            }]
-        );
-        assert!(reorder(&["Backend", "QA"]).is_empty());
-    }
-
-    #[test]
-    fn create_task_resolves_board_group_parent_and_board_context() {
-        let mutations = resolve(TaskBoardIntent::CreateTask {
+    fn new_task(title: &str, state: TaskState, priority: Option<TaskPriority>, parent_path: &str) -> TaskBoardIntent {
+        TaskBoardIntent::CreateTask {
             board: "WORK".into(),
-            title: " Nueva ".into(),
+            title: title.into(),
             detail: "detalle".into(),
-            group: "backend".into(),
-            priority: None,
-            state: TaskState::Pending,
-            parent_task_name: "[[Madre]]".into(),
+            priority,
+            state,
+            parent_path: parent_path.into(),
             end_date: "2026-10-01".into(),
             dynamic_end_date: false,
             estimated_hours: 3.0,
             project: " Remesas ".into(),
             assignees: vec!["Ana".into(), " ana ".into(), "Luis".into()],
-        })
-        .unwrap();
-        let TaskMutationDto::CreateTicket {
-            board_id,
-            ticket_id,
-            group_id,
-            title,
-            priority,
-            parent_ticket_id,
-            initial_fields,
-            ..
-        } = &mutations[0]
+            workflow_id: String::new(),
+        }
+    }
+
+    #[test]
+    fn create_task_resolves_board_parent_and_board_context() {
+        let mutations = resolve(new_task(" Nueva ", TaskState::Pending, None, "task-mannager/work/Madre.md")).unwrap();
+        let [TaskMutationDto::CreateTicket { board_id, ticket_id, title, priority, parent_ticket_id, initial_fields, .. }] =
+            mutations.as_slice()
         else {
             panic!("create ticket expected");
         };
-        assert_eq!(board_id, "work");
-        assert_eq!(ticket_id, "new-1");
-        assert_eq!(group_id.as_deref(), Some("g1"));
-        assert_eq!(title, "Nueva");
+        assert_eq!((board_id.as_str(), ticket_id.as_str(), title.as_str()), ("work", "new-1", "Nueva"));
         assert_eq!(*priority, TaskPriority::Medium);
         assert_eq!(parent_ticket_id.as_deref(), Some("t1"));
         let fields = initial_fields.as_ref().unwrap();
@@ -2080,43 +1648,34 @@ mod tests {
         assert_eq!(fields.dynamic_end_date, Some(false));
         assert_eq!(fields.project.as_deref(), Some(" Remesas "));
         assert_eq!(fields.assignees.as_ref().map(Vec::len), Some(3));
+        assert_eq!(fields.order, Some(20.0), "after its sibling");
     }
 
     #[test]
-    fn unknown_group_and_ambiguous_paths_are_rejected() {
-        assert!(resolve(TaskBoardIntent::CreateTask {
-            board: "work".into(),
-            title: "x".into(),
-            detail: String::new(),
-            group: "no existe".into(),
-            priority: None,
-            state: TaskState::Pending,
-            parent_task_name: String::new(),
-            end_date: String::new(),
-            dynamic_end_date: true,
-            estimated_hours: 0.0,
-            project: String::new(),
-            assignees: Vec::new(),
-        })
-        .is_err());
+    fn a_new_task_goes_last_and_an_urgent_or_running_one_first() {
+        let order = |state, priority| {
+            let mutations = resolve(new_task("Nueva", state, priority, "")).unwrap();
+            let [TaskMutationDto::CreateTicket { initial_fields: Some(fields), .. }] = mutations.as_slice() else {
+                panic!("create ticket expected");
+            };
+            (fields.order, fields.started_at_unix_ms)
+        };
+        assert_eq!(order(TaskState::Pending, None), (Some(20.0), None));
+        assert_eq!(order(TaskState::Pending, Some(TaskPriority::Urgent)), (Some(5.0), None));
+        assert_eq!(order(TaskState::InProgress, None), (Some(5.0), Some(Some(42))));
+    }
+
+    #[test]
+    fn unknown_boards_workflows_and_paths_are_rejected() {
+        let mut task = new_task("x", TaskState::Pending, None, "");
+        let TaskBoardIntent::CreateTask { workflow_id, .. } = &mut task else { unreachable!() };
+        *workflow_id = "no existe".into();
+        assert_eq!(resolve(task).unwrap_err().code, BackendErrorCode::NotFound);
         let error = resolve(TaskBoardIntent::DeleteTask {
             task_path: "missing.md".into(),
         })
         .unwrap_err();
         assert_eq!(error.code, BackendErrorCode::NotFound);
-    }
-
-    #[test]
-    fn mark_urgent_starts_pending_tasks() {
-        let mutations = resolve(TaskBoardIntent::MarkUrgent {
-            task_path: "work/Madre.md".into(),
-        })
-        .unwrap();
-        let TaskMutationDto::UpdateTicket { fields, .. } = &mutations[0] else {
-            panic!("update expected");
-        };
-        assert_eq!(fields.priority, Some(TaskPriority::Urgent));
-        assert_eq!(fields.state, Some(TaskState::InProgress));
     }
 
     #[test]
@@ -2133,7 +1692,7 @@ mod tests {
             mutations[0],
             TaskMutationDto::CreateBoard {
                 board_id: "mi-tablero".into(),
-                name: "mi-tablero".into(),
+                name: "Mi-Tablero".into(),
                 color: DEFAULT_BOARD_COLOR.into(),
                 context: Some("#Laboral".into()),
                 activity_hours_per_day: Some(24.0),
@@ -2152,6 +1711,18 @@ mod tests {
             .code,
             BackendErrorCode::Conflict
         );
+        // The same board may change only its case.
+        let mutations = resolve(TaskBoardIntent::UpdateBoard {
+            previous_name: "work".into(),
+            name: "Work".into(),
+            color: "#000000".into(),
+            activity_hours_per_day: 8.0,
+            contexto: String::new(),
+            plan: None,
+        })
+        .unwrap();
+        assert!(matches!(&mutations[0], TaskMutationDto::UpdateBoard { name: Some(name), .. } if name == "Work"));
+        assert_eq!(new_board_id("Casa", |id| id == "casa" || id == "casa-2"), "casa-3");
         let mutations = resolve(TaskBoardIntent::UpdateBoard {
             previous_name: "default".into(),
             name: "otro".into(),
@@ -2167,78 +1738,6 @@ mod tests {
         assert!(name.is_none() && color.is_none());
         assert!(resolve(TaskBoardIntent::DeleteBoard {
             name: "default".into()
-        })
-        .is_err());
-    }
-
-    /// Orders written by placing `Hija` before `Madre` stored with `first_order`.
-    fn orders_placing_before(first_order: f64) -> Vec<(String, f64)> {
-        let mut snapshot = read();
-        snapshot.snapshot.tickets[0].order = first_order;
-        let mutations = resolve_in(&snapshot, TaskBoardIntent::PlaceTask {
-            task_path: "task-mannager/work/subTasks/Hija.md".into(),
-            ordered_paths: vec![
-                "task-mannager/work/subTasks/Hija.md".into(),
-                "task-mannager/work/Madre.md".into(),
-            ],
-            group: "Backend".into(),
-            parent_task_name: String::new(),
-        })
-        .expect("placed");
-        mutations
-            .iter()
-            .filter_map(|mutation| match mutation {
-                TaskMutationDto::UpdateTicket { ticket_id, fields } => fields.order.map(|order| (ticket_id.clone(), order)),
-                _ => None,
-            })
-            .collect()
-    }
-
-    #[test]
-    fn placing_before_a_low_first_task_never_goes_below_zero() {
-        // A step would be negative: halfway to 0 instead.
-        assert_eq!(orders_placing_before(5.0), vec![("t2".to_string(), 2.5)]);
-        // The first task is already at 0: the list is numbered again.
-        assert_eq!(orders_placing_before(0.0), vec![("t2".to_string(), 10.0), ("t1".to_string(), 20.0)]);
-        assert_eq!(orders_placing_before(25.0), vec![("t2".to_string(), 15.0)]);
-    }
-
-    #[test]
-    fn placing_a_task_takes_the_gap_or_renumbers() {
-        // Hija (order 10) dropped before Madre (order 10): no gap left.
-        let mutations = resolve(TaskBoardIntent::PlaceTask {
-            task_path: "task-mannager/work/subTasks/Hija.md".into(),
-            ordered_paths: vec![
-                "task-mannager/work/subTasks/Hija.md".into(),
-                "task-mannager/work/Madre.md".into(),
-            ],
-            group: "Backend".into(),
-            parent_task_name: String::new(),
-        })
-        .unwrap();
-        let TaskMutationDto::UpdateTicket { ticket_id, fields } = &mutations[0] else {
-            panic!("update expected");
-        };
-        assert_eq!(ticket_id, "t2");
-        assert_eq!(fields.order, Some(0.0));
-        assert_eq!(fields.group_id, Some("g1".to_string()));
-        assert_eq!(fields.parent_ticket_id, Some(None));
-
-        // Dropped alone into an empty column.
-        let mutations = resolve(TaskBoardIntent::PlaceTask {
-            task_path: "task-mannager/work/Madre.md".into(),
-            ordered_paths: vec!["task-mannager/work/Madre.md".into()],
-            group: String::new(),
-            parent_task_name: String::new(),
-        })
-        .unwrap();
-        assert!(mutations.is_empty(), "same order, group and parent: nothing to write");
-
-        assert!(resolve(TaskBoardIntent::PlaceTask {
-            task_path: "task-mannager/work/Madre.md".into(),
-            ordered_paths: vec!["task-mannager/work/subTasks/Hija.md".into()],
-            group: String::new(),
-            parent_task_name: String::new(),
         })
         .is_err());
     }

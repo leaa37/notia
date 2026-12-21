@@ -12,6 +12,7 @@ use crate::task_board_plan::{
     division_with_offset, divisions_of_year, fiscal_year_label, fold, hours_label, month_long, next_sprint,
     sprint_at, sprints_between, weekday_day_month, weekday_short, CalendarSpan,
 };
+use crate::task_manager_tools::TaskState;
 use crate::task_planner::{
     analyze, by_start, plan, transitive_dependents, Analysis, Plan, PlannedTask, PlannerInput, EPS,
 };
@@ -476,9 +477,9 @@ pub struct CpmRowDto {
     pub task_path: String,
     pub letter: String,
     pub title: String,
-    /// Column of the task and its color.
-    pub group: String,
-    pub group_color: String,
+    /// Column of the task and its name.
+    pub state: TaskState,
+    pub state_label: String,
     /// «sin estimar (9 h por defecto)».
     pub unestimated_note: Option<String>,
     pub people: Vec<PersonChipDto>,
@@ -1248,7 +1249,7 @@ fn bar(context: &Context, timeline: &Timeline, index: usize, order: usize, compa
             if critical { " · crítica".to_string() } else { format!(" · holgura {}", hours(slack)) }
         ),
         critical,
-        blocked: task.task.blocked,
+        blocked: task.task.state == TaskState::Blocked,
         clipped_left,
         clipped_right,
         delay_ms: 160 + order as u32 * 45,
@@ -1418,7 +1419,7 @@ fn network(context: &Context) -> CpmNetworkDto {
                 None,
                 Some(task),
                 CpmEdgeKind::Dependency,
-                critical && (task.start - task.release).abs() < 0.05,
+                critical && task.start.abs() < 0.05,
                 curve(NET_PAD + ENDPOINT_SIZE, endpoint_mid, x - EDGE_GAP, mid),
             );
         }
@@ -1542,8 +1543,8 @@ fn table(context: &Context) -> CpmTableDto {
                 task_path: task.task.task_path.clone(),
                 letter: task.letter.clone(),
                 title: task.task.title.clone(),
-                group: task.task.column_name.clone(),
-                group_color: task.task.column_color.clone(),
+                state: task.task.state,
+                state_label: task.task.state.label().to_string(),
                 unestimated_note: task.unestimated.then(|| format!("sin estimar ({hours_per_day} h por defecto)")),
                 people: task.task.people.iter().take(MAX_AVATARS).map(|person| context.people.chip(person)).collect(),
                 unassigned_label: task.task.people.is_empty().then(|| "Sin asignar".to_string()),
@@ -1593,7 +1594,6 @@ mod tests {
     use crate::task_board_plan::TaskBoardPlanDto;
     use crate::task_manager_tools::TaskPriority;
     use crate::task_planner::creates_cycle;
-    use crate::task_board_plan::TaskColumnKind;
     use crate::task_planner::tests::{after, big_board, input, task, with};
     use std::time::Instant;
 
@@ -1618,9 +1618,9 @@ mod tests {
 
     #[test]
     fn an_empty_board_shows_the_empty_state() {
-        let mut note = task("A");
-        note.column_kind = TaskColumnKind::Notes;
-        let view = view(&input(vec![note]));
+        let mut done = task("A");
+        done.state = TaskState::Cancelled;
+        let view = view(&input(vec![done]));
         assert!(view.empty);
         assert!(view.kpis.is_empty());
         assert!(view.network.start.is_none());
@@ -1728,9 +1728,12 @@ mod tests {
 
     #[test]
     fn tasks_outside_the_division_are_counted_in_the_footer() {
-        let mut later = with(task("B"), 3.0, &[], TaskPriority::Medium);
-        later.column_kind = TaskColumnKind::NextDivision;
-        let board = input(vec![with(task("A"), 4.0, &[], TaskPriority::Medium), later]);
+        // 54 workdays of 9 h until 31 December: the same person's next task
+        // starts on 1 January.
+        let board = input(vec![
+            with(task("A"), 54.0 * 9.0, &["P1"], TaskPriority::Urgent),
+            with(task("B"), 3.0, &["P1"], TaskPriority::Medium),
+        ]);
         let current = view(&board);
         let outside = current.gantt.outside.as_ref().expect("outside");
         assert_eq!(outside.text, "1 tarea está planificada después de Q4.");

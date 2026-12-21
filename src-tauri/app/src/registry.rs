@@ -326,6 +326,11 @@ fn route(command: &str) -> Option<Route> {
         "task_manager_board_execute" => task_manager_board_execute,
         "task_manager_board_plan_preview" => task_manager_board_plan_preview,
         "task_manager_management_view" => task_manager_management_view,
+        "task_manager_workflow_view" => task_manager_workflow_view,
+        "task_manager_workflow_preview" => task_manager_workflow_preview,
+        "task_manager_import_pick_folder" => task_manager_import_pick_folder,
+        "task_manager_import_preview" => task_manager_import_preview,
+        "task_manager_import_apply" => task_manager_import_apply,
         "task_manager_pomodoro" => task_manager_pomodoro,
         "task_manager_delete_pomodoro" => task_manager_delete_pomodoro,
         "task_manager_read_ticket_source" => task_manager_read_ticket_source,
@@ -620,6 +625,11 @@ pub const COMMAND_NAMES: &[&str] = &[
     "task_manager_board_execute",
     "task_manager_board_plan_preview",
     "task_manager_management_view",
+    "task_manager_workflow_view",
+    "task_manager_workflow_preview",
+    "task_manager_import_pick_folder",
+    "task_manager_import_preview",
+    "task_manager_import_apply",
     "task_manager_pomodoro",
     "task_manager_delete_pomodoro",
     "task_manager_read_ticket_source",
@@ -697,6 +707,7 @@ pub const LOCAL_ONLY_COMMANDS: &[&str] = &[
     "coldpass_bluetooth_send_message",
     "coldpass_bluetooth_disconnect",
     "library_pick_directory",
+    "task_manager_import_pick_folder",
     "backend_pick_backup_directory",
     "coldpass_pick_csv_import",
     // The clipboard of this device.
@@ -740,6 +751,7 @@ pub const PUBLISHED_COMMANDS: &[&str] = &[
     "task_manager_board_view",
     "task_manager_board_execute",
     "task_manager_management_view",
+    "task_manager_workflow_view",
     // The notes of the published boards' contexts: explorer, editor and graph.
     "library_read_directory",
     "library_read_document",
@@ -2252,6 +2264,31 @@ fn task_manager_management_view(app: &AppHandle, _window_label: &str, command: &
     let arg0 = app.clone();
     let arg1 = arg(command, args, "payload")?;
     Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::task_manager_commands::task_manager_management_view(arg0, arg1).await) })))
+}
+
+fn task_manager_workflow_view(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    Ok(Dispatch::Ready(reply_result(crate::task_manager_commands::task_manager_workflow_view(app.clone(), arg(command, args, "payload")?, app.state(), app.state()))))
+}
+
+fn task_manager_workflow_preview(_app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    Ok(Dispatch::Ready(reply_result(crate::task_manager_commands::task_manager_workflow_preview(arg(command, args, "payload")?))))
+}
+
+fn task_manager_import_pick_folder(app: &AppHandle, _window_label: &str, _command: &str, _args: &Value) -> Result<Dispatch, Value> {
+    let arg0 = app.clone();
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::task_manager_import::task_manager_import_pick_folder(arg0).await) })))
+}
+
+fn task_manager_import_preview(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let arg0 = app.clone();
+    let arg1 = arg(command, args, "payload")?;
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::task_manager_import::task_manager_import_preview(arg0, arg1).await) })))
+}
+
+fn task_manager_import_apply(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let arg0 = app.clone();
+    let arg1 = arg(command, args, "payload")?;
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::task_manager_import::task_manager_import_apply(arg0, arg1).await) })))
 }
 
 fn task_manager_pomodoro(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {

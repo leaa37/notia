@@ -77,7 +77,6 @@ pub struct PublishedTask {
     state: String,
     start_date: String,
     end_date: String,
-    group: String,
     priority: String,
     dedicated_hours: f64,
     estimated_hours: f64,
@@ -87,16 +86,9 @@ pub struct PublishedTask {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct PublishedGroup {
-    name: String,
-    color: String,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PublishedBoard {
     name: String,
     color: String,
-    groups: Vec<PublishedGroup>,
     tasks: Vec<PublishedTask>,
 }
 
@@ -1183,44 +1175,6 @@ fn sanitize_publication_settings(
             .take(64)
             .collect();
     }
-    if let Some(Value::Array(groups)) = object.get_mut("groups") {
-        let mut seen = HashSet::new();
-        *groups = groups
-            .iter()
-            .filter_map(|group| {
-                let name = group
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|name| is_safe_publication_name(name, 180))?
-                    .to_string();
-                let board = group
-                    .get("board")
-                    .and_then(Value::as_str)
-                    .unwrap_or("default")
-                    .trim()
-                    .to_lowercase();
-                if !allowed_boards.contains(&board) {
-                    return None;
-                }
-                let key = format!("{board}::{name}");
-                if !seen.insert(key) {
-                    return None;
-                }
-                let color = group
-                    .get("color")
-                    .and_then(Value::as_str)
-                    .filter(|color| is_safe_publication_color(color))
-                    .unwrap_or("#2e6db0");
-                Some(serde_json::json!({
-                    "name": name,
-                    "color": color,
-                    "board": board,
-                }))
-            })
-            .take(512)
-            .collect();
-    }
     Ok(settings)
 }
 
@@ -1267,10 +1221,8 @@ fn merge_shared_publication_settings(candidate: Value, current: &Value) -> Resul
         .as_object()
         .ok_or_else(|| "Los settings actuales de publicacion son invalidos.".to_string())?;
     let mut merged = serde_json::Map::new();
-    for key in ["boards", "groups"] {
-        if let Some(value) = candidate.get(key).or_else(|| current.get(key)) {
-            merged.insert(key.to_string(), value.clone());
-        }
+    if let Some(boards) = candidate.get("boards").or_else(|| current.get("boards")) {
+        merged.insert("boards".to_string(), boards.clone());
     }
     merged.insert("activeVaultPath".to_string(), Value::Null);
     Ok(Value::Object(merged))
@@ -1637,11 +1589,6 @@ fn build_publication_client_settings(publication: &TaskManagerPublicationPayload
         .filter(|value| value.is_array())
         .cloned()
         .unwrap_or_else(|| Value::Array(Vec::new()));
-    let groups = sanitized
-        .get("groups")
-        .filter(|value| value.is_array())
-        .cloned()
-        .unwrap_or_else(|| Value::Array(Vec::new()));
     let board_names = boards
         .as_array()
         .map(|items| {
@@ -1668,13 +1615,12 @@ fn build_publication_client_settings(publication: &TaskManagerPublicationPayload
         })
         .unwrap_or_else(|| "default".to_string());
 
-    // Only shared board/group metadata crosses the publication boundary. The
+    // Only shared board metadata crosses the publication boundary. The
     // timer and selection are deliberately reset per browser and never carry
     // local vault paths from the host payload.
     serde_json::json!({
         "activeVaultPath": null,
         "boards": boards,
-        "groups": groups,
         "pomodoro": {
             "phase": "work",
             "runState": "idle",
@@ -4510,12 +4456,10 @@ mod tests {
                 "activeVaultPath": null,
                 "activeTab": "equipo",
                 "boards": [{ "name": "equipo", "color": "#123456" }],
-                "groups": [],
             }),
             boards: vec![PublishedBoard {
                 name: "equipo".to_string(),
                 color: "#123456".to_string(),
-                groups: Vec::new(),
                 tasks: Vec::new(),
             }],
         }
@@ -4668,7 +4612,6 @@ mod tests {
                 "activeVaultPath": "C:/private",
                 "activeTab": "otro",
                 "boards": [{ "name": "equipo", "color": "#abcdef" }],
-                "groups": [{ "name": "Nuevo", "board": "equipo" }],
             }),
             &publication.settings,
         )
@@ -4677,7 +4620,6 @@ mod tests {
         assert_eq!(merged["activeVaultPath"], Value::Null);
         assert_eq!(merged["activeTab"], Value::Null);
         assert_eq!(merged["boards"][0]["color"], "#abcdef");
-        assert_eq!(merged["groups"][0]["name"], "Nuevo");
     }
 
     #[test]
@@ -4687,11 +4629,6 @@ mod tests {
                 "boards": [
                     { "name": " EQUIPO ", "color": "red; background:url(https://attacker)", "activityHoursPerDay": 99, "contexto": "#Laboral" },
                     { "name": "privado", "color": "#fff" }
-                ],
-                "groups": [
-                    { "name": "Visible", "board": "equipo", "color": "#abcdef" },
-                    { "name": "Invisible", "board": "privado", "color": "#fff" },
-                    { "name": "<script>", "board": "equipo", "color": "#fff" }
                 ],
                 "activeVaultPath": "C:/private",
             }),
@@ -4703,8 +4640,7 @@ mod tests {
         assert_eq!(sanitized["boards"][0]["color"], "#2e6db0");
         assert_eq!(sanitized["boards"][0]["activityHoursPerDay"], 24.0);
         assert_eq!(sanitized["boards"][0]["contexto"], "#Laboral");
-        assert_eq!(sanitized["groups"].as_array().map(Vec::len), Some(1));
-        assert_eq!(sanitized["groups"][0]["name"], "Visible");
+        assert_eq!(sanitized["boards"].as_array().map(Vec::len), Some(1));
     }
 
     #[test]

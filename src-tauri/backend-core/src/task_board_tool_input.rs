@@ -1,10 +1,10 @@
 //! Agent tools that run the board's own actions.
 //!
 //! Each tool becomes the same [`TaskBoardIntent`] the interface sends, so the
-//! assistant follows the board's rules: the running time, the «Bloqueado»
-//! column, people and projects of the board, dependencies without cycles,
-//! subtasks that follow their task. The model names tickets, boards and
-//! groups by the ids the read tools return.
+//! assistant follows the board's rules: the running time, people and
+//! projects of the board, dependencies without cycles, subtasks that follow
+//! their task, the steps of a workflow. The model names tickets, boards and
+//! workflows by the ids the read tools return.
 
 use serde_json::{json, Value};
 
@@ -12,15 +12,16 @@ use crate::error::BackendError;
 use crate::task_board_actions::{board_members, board_plan, board_projects};
 use crate::task_board_plan::{
     clock, date_range, division_title, division_with_offset, fold, hours_label, month_long, next_sprint, sprint_at,
-    sprint_label, weekday_long, TaskBoardPlanDto, TaskColumnKind,
+    sprint_label, weekday_long, TaskBoardPlanDto,
 };
 use crate::task_management_view::ManagementViewDto;
 use crate::task_manager_tools::{TaskBoardDto, TaskManagerLibrarySnapshotDto, TaskState, TaskTicketDto};
 use crate::task_manager_ui::{TaskBoardIntent, DEFAULT_CONTEXT_TAG};
+use crate::task_workflow::{workflow_view, TaskWorkflowNodeKind};
 
 /// Tools that change the board through its own actions; each asks for
 /// confirmation.
-pub const TASK_BOARD_ACTION_TOOLS: [&str; 18] = [
+pub const TASK_BOARD_ACTION_TOOLS: [&str; 20] = [
     "set_task_time",
     "set_task_people",
     "set_task_project",
@@ -32,7 +33,9 @@ pub const TASK_BOARD_ACTION_TOOLS: [&str; 18] = [
     "change_task_state",
     "archive_task",
     "restore_task",
-    "move_task_group",
+    "move_task_board",
+    "set_task_workflow",
+    "advance_task_workflow",
     "duplicate_task",
     "add_task_board_member",
     "remove_task_board_member",
@@ -41,8 +44,8 @@ pub const TASK_BOARD_ACTION_TOOLS: [&str; 18] = [
     "update_task_board_calendar",
 ];
 
-/// Reads of a board's settings and plan.
-pub const TASK_BOARD_READ_TOOLS: [&str; 2] = ["get_task_board_settings", "get_task_board_plan"];
+/// Reads of a board's settings and plan, and of the workflows.
+pub const TASK_BOARD_READ_TOOLS: [&str; 3] = ["get_task_board_settings", "get_task_board_plan", "get_task_workflow"];
 
 pub fn is_task_board_action_tool(name: &str) -> bool {
     TASK_BOARD_ACTION_TOOLS.contains(&name)
@@ -122,16 +125,6 @@ fn quoted(names: &[String]) -> String {
         [] => String::new(),
         [single] => single.clone(),
         [rest @ .., last] => format!("{} y {last}", rest.join(", ")),
-    }
-}
-
-fn state_label(state: TaskState) -> &'static str {
-    match state {
-        TaskState::Pending => "Pendiente",
-        TaskState::InProgress => "En progreso",
-        TaskState::Blocked => "Bloqueada",
-        TaskState::Completed => "Finalizada",
-        TaskState::Cancelled => "Cancelada",
     }
 }
 
@@ -376,7 +369,7 @@ pub fn board_tool_plan(
                 .map_err(|_| invalid("state no es un estado permitido."))?;
             one(
                 TaskBoardIntent::ChangeState { task_path: path(ticket), state },
-                format!("Cambiar el estado de «{}» a {}.", title(ticket), state_label(state)),
+                format!("Cambiar el estado de «{}» a {}.", title(ticket), state.label()),
             )
         }
         "archive_task" => {
@@ -387,26 +380,65 @@ pub fn board_tool_plan(
             let ticket = task()?;
             one(
                 TaskBoardIntent::RestoreTasks { task_paths: vec![path(ticket)] },
-                format!("Recuperar «{}» como pendiente en su columna.", title(ticket)),
+                format!("Recuperar «{}» como pendiente.", title(ticket)),
             )
         }
-        "move_task_group" => {
+        "move_task_board" => {
             let ticket = task()?;
-            let group_id = required(arguments, "groupId")?;
-            let group = snapshot
-                .groups
-                .iter()
-                .find(|group| group.group_id == group_id && group.board_id == ticket.summary.board_id)
-                .ok_or_else(|| invalid("El grupo no existe en el tablero del ticket; consultalo con get_task_manager_options."))?;
-            let note = match group.column_kind() {
-                TaskColumnKind::Blocked => " (queda bloqueada)",
-                _ if ticket.summary.state == TaskState::Blocked => " (deja de estar bloqueada)",
-                _ => "",
-            };
+            let target = board(snapshot, &required(arguments, "boardId")?)?;
+            if ticket.summary.parent_ticket_id.is_some() {
+                return Err(invalid("Las subtareas cambian de tablero con su tarea."));
+            }
+            if target.board_id == ticket.summary.board_id {
+                return Ok(none(format!("«{}» ya está en el tablero «{}».", title(ticket), target.name)));
+            }
             one(
-                TaskBoardIntent::MoveTask { task_path: path(ticket), group: group.group_id.clone() },
-                format!("Mover «{}» a la columna «{}»{note}; sus subtareas van con ella.", title(ticket), group.name),
+                TaskBoardIntent::MoveTaskToBoard { task_path: path(ticket), board: target.board_id.clone() },
+                format!("Mover «{}» al tablero «{}»; sus subtareas van con ella.", title(ticket), target.name),
             )
+        }
+        "set_task_workflow" => {
+            let ticket = task()?;
+            let id = text(arguments, "workflowId");
+            let restarts = if ticket.workflow.is_some() { " (se pierde el avance del que tenía)" } else { "" };
+            let summary = if id.is_empty() {
+                format!("Quitar el workflow de «{}»{restarts}.", title(ticket))
+            } else {
+                let workflow = snapshot
+                    .config
+                    .workflows
+                    .iter()
+                    .find(|workflow| workflow.id == id)
+                    .ok_or_else(|| invalid("El workflow no existe; consultalo con get_task_workflow."))?;
+                format!("Iniciar el workflow «{}» en «{}»{restarts}.", workflow.name, title(ticket))
+            };
+            one(TaskBoardIntent::SetTaskWorkflow { task_path: path(ticket), workflow_id: id }, summary)
+        }
+        "advance_task_workflow" => {
+            let ticket = task()?;
+            let state = ticket
+                .workflow
+                .as_ref()
+                .ok_or_else(|| invalid("El ticket no tiene workflow; se lo pone set_task_workflow."))?;
+            let workflow = snapshot.config.workflows.iter().find(|workflow| workflow.id == state.workflow_id);
+            let label = |id: &str| workflow.and_then(|workflow| workflow.node(id)).map(|node| node.label.clone());
+            let current = state.current.as_deref().and_then(label).unwrap_or_else(|| "sin paso actual".to_string());
+            let (step, branch) = (text(arguments, "stepId"), text(arguments, "branch"));
+            if !step.is_empty() {
+                let target = label(&step).ok_or_else(|| invalid("El paso no existe; consultalo con get_task_workflow."))?;
+                one(
+                    TaskBoardIntent::GoToWorkflowStep { task_path: path(ticket), step_id: step },
+                    format!("Llevar «{}» al paso «{target}» de su workflow (está en «{current}»).", title(ticket)),
+                )
+            } else if !branch.is_empty() {
+                let summary = format!("Responder «{branch}» en «{current}», del workflow de «{}».", title(ticket));
+                one(TaskBoardIntent::AdvanceWorkflow { task_path: path(ticket), branch: Some(branch) }, summary)
+            } else {
+                one(
+                    TaskBoardIntent::AdvanceWorkflow { task_path: path(ticket), branch: None },
+                    format!("Completar el paso «{current}» del workflow de «{}».", title(ticket)),
+                )
+            }
         }
         "duplicate_task" => {
             let ticket = task()?;
@@ -467,7 +499,7 @@ pub fn board_tool_plan(
 }
 
 fn open(ticket: &TaskTicketDto) -> bool {
-    !matches!(ticket.summary.state, TaskState::Completed | TaskState::Cancelled)
+    !ticket.summary.state.is_archived()
 }
 
 /// `get_task_board_settings`: calendar, people, projects and columns of a
@@ -489,8 +521,6 @@ pub fn board_settings_for_agent(
     let next = next_sprint(&plan, today);
     let division = division_with_offset(&plan, today, 0);
     let next_division = division_with_offset(&plan, today, 1);
-    let mut groups = snapshot.groups.iter().filter(|group| group.board_id == board.board_id).collect::<Vec<_>>();
-    groups.sort_by_key(|group| group.order);
     Ok(json!({
         "boardId": board.board_id,
         "name": board.name,
@@ -519,14 +549,59 @@ pub fn board_settings_for_agent(
             "color": project.color,
             "openTasks": tickets.iter().filter(|ticket| ticket.project.as_deref().is_some_and(|name| fold(name) == fold(&project.name))).count(),
         })).collect::<Vec<_>>(),
-        "columns": groups.iter().map(|group| json!({
-            "groupId": group.group_id,
-            "name": group.name,
-            "kind": group.column_kind(),
-            "kindLabel": group.column_kind().label(&plan.division_prefix),
-            "openTasks": tickets.iter().filter(|ticket| ticket.summary.parent_ticket_id.is_none() && ticket.summary.group_id.as_deref() == Some(group.group_id.as_str())).count(),
+        "states": TaskState::COLUMNS.iter().map(|state| json!({
+            "state": state,
+            "column": state.label(),
+            "tasks": snapshot.tickets.iter().filter(|ticket| {
+                ticket.summary.board_id == board.board_id && ticket.summary.parent_ticket_id.is_none() && ticket.summary.state == *state
+            }).count(),
         })).collect::<Vec<_>>(),
     }))
+}
+
+/// `get_task_workflow`: the workflow templates with their steps and, with a
+/// ticket, where it is in its own and what can be done next.
+pub fn workflow_for_agent(
+    snapshot: &TaskManagerLibrarySnapshotDto,
+    arguments: &Value,
+    local_time_of: &dyn Fn(i64) -> jiff::civil::DateTime,
+) -> Result<Value, BackendError> {
+    let mut result = json!({
+        "workflows": snapshot.config.workflows.iter().map(|workflow| json!({
+            "workflowId": workflow.id,
+            "name": workflow.name,
+            "steps": workflow.nodes.iter().map(|node| json!({
+                "stepId": node.id,
+                "label": node.label,
+                "decision": node.kind == TaskWorkflowNodeKind::Decision,
+                "options": node.branches.iter().map(|branch| branch.label.clone()).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+    });
+    let ticket_id = text(arguments, "ticketId");
+    if !ticket_id.is_empty() {
+        let ticket = find_ticket(snapshot, &ticket_id)?;
+        let view = workflow_view(
+            &snapshot.config.workflows,
+            ticket.workflow.as_ref(),
+            &ticket.summary.logical_path,
+            &ticket.summary.title,
+            local_time_of,
+        );
+        result["ticket"] = json!({
+            "ticketId": ticket_id,
+            "title": view.task_title,
+            "workflowId": view.workflow_id,
+            "workflow": view.name,
+            "status": view.status,
+            "message": view.message,
+            "currentStep": view.current_label,
+            "question": view.question,
+            "options": view.actions.iter().map(|action| json!({ "label": action.label, "branch": action.branch })).collect::<Vec<_>>(),
+            "history": view.history,
+        });
+    }
+    Ok(result)
 }
 
 /// `get_task_board_plan`: what Management shows, in words: the range, the
@@ -553,7 +628,7 @@ pub fn board_plan_for_agent(view: &ManagementViewDto, snapshot: &TaskManagerLibr
             "letter": row.letter,
             "ticketId": ticket_id(&row.task_path),
             "title": row.title,
-            "column": row.group,
+            "column": row.state_label,
             "people": row.people.iter().map(|person| person.name.clone()).collect::<Vec<_>>(),
             "remaining": row.remaining,
             "unestimated": row.unestimated_note,
@@ -571,15 +646,14 @@ pub fn board_plan_for_agent(view: &ManagementViewDto, snapshot: &TaskManagerLibr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::task_manager_tools::{TaskGroupDto, TaskManagerConfigDto, TaskPriority, TaskTicketSummaryDto};
+    use crate::task_manager_tools::{TaskManagerConfigDto, TaskPriority, TaskTicketSummaryDto, TaskWorkflowDto, TaskWorkflowStateDto};
 
-    fn ticket(id: &str, title: &str, group: &str) -> TaskTicketDto {
+    fn ticket(id: &str, title: &str) -> TaskTicketDto {
         TaskTicketDto {
             summary: TaskTicketSummaryDto {
                 library_id: "lib".into(),
                 ticket_id: id.into(),
                 board_id: "work".into(),
-                group_id: Some(group.into()),
                 title: title.into(),
                 state: TaskState::Pending,
                 priority: TaskPriority::Medium,
@@ -607,38 +681,40 @@ mod tests {
             started_at_unix_ms: None,
             closed_at_unix_ms: None,
             block_note: None,
+            workflow: None,
         }
     }
 
     fn snapshot() -> TaskManagerLibrarySnapshotDto {
-        let group = |id: &str, name: &str, order: u32| TaskGroupDto {
+        let workflow: TaskWorkflowDto = serde_json::from_value(json!({
+            "id": "release", "name": "Salida", "start": "check",
+            "nodes": [
+                {"id": "check", "type": "step", "label": "Validar", "next": "ok"},
+                {"id": "ok", "type": "decision", "label": "¿Funciona?", "branches": [{"label": "Sí"}, {"label": "No", "next": "check"}]},
+            ],
+        }))
+        .unwrap();
+        let mut child = ticket("a1", "Primer paso");
+        child.summary.parent_ticket_id = Some("a".into());
+        let mut review = ticket("b", "Revisión");
+        review.workflow = Some(TaskWorkflowStateDto::start(&workflow));
+        let board = |id: &str, name: &str, order: u32| TaskBoardDto {
             library_id: "lib".into(),
-            group_id: id.into(),
-            board_id: "work".into(),
+            board_id: id.into(),
             name: name.into(),
-            color: "#4FD1C5".into(),
+            color: "#6C8EFF".into(),
+            context: Some("#Laboral".into()),
             revision: 1,
             order,
-            kind: None,
         };
-        let mut child = ticket("a1", "Primer paso", "sprint");
-        child.summary.parent_ticket_id = Some("a".into());
         TaskManagerLibrarySnapshotDto {
             library_id: "lib".into(),
             users: vec![],
-            boards: vec![TaskBoardDto {
-                library_id: "lib".into(),
-                board_id: "work".into(),
-                name: "work".into(),
-                color: "#6C8EFF".into(),
-                context: Some("#Laboral".into()),
-                revision: 1,
-            }],
-            groups: vec![group("sprint", "Sprint actual", 0), group("blocked", "Bloqueado", 1)],
-            tickets: vec![ticket("a", "Informe", "sprint"), ticket("b", "Revisión", "sprint"), child],
+            boards: vec![board("work", "work", 0), board("home", "Casa", 1)],
+            tickets: vec![ticket("a", "Informe"), review, child],
             comments: vec![],
             generation: 1,
-            config: TaskManagerConfigDto::default(),
+            config: TaskManagerConfigDto { workflows: vec![workflow], ..TaskManagerConfigDto::default() },
         }
     }
 
@@ -670,8 +746,8 @@ mod tests {
             "Cambiar el tiempo de «Informe»: estimado 6,5 h, dedicado 2 h."
         );
         assert_eq!(
-            plan("move_task_group", json!({"ticketId": "a", "groupId": "blocked"})).unwrap().summary,
-            "Mover «Informe» a la columna «Bloqueado» (queda bloqueada); sus subtareas van con ella."
+            plan("move_task_board", json!({"ticketId": "a", "boardId": "home"})).unwrap().summary,
+            "Mover «Informe» al tablero «Casa»; sus subtareas van con ella."
         );
         assert_eq!(
             plan("set_task_project", json!({"ticketId": "a", "project": "Remesas"})).unwrap().summary,
@@ -688,6 +764,37 @@ mod tests {
         assert_eq!(toggle.summary, "Marcar la subtarea «Primer paso» como hecha.");
         let copy = plan("duplicate_task", json!({"ticketId": "a", "title": "Informe Q1"})).unwrap();
         assert_eq!(copy.rename_copy_to.as_deref(), Some("Informe Q1"));
+    }
+
+    #[test]
+    fn the_workflow_tools_name_the_step_and_the_answer() {
+        assert!(plan("move_task_board", json!({"ticketId": "a1", "boardId": "home"})).is_err());
+        assert_eq!(
+            plan("change_task_state", json!({"ticketId": "a", "state": "Bloqueado"})).unwrap().summary,
+            "Cambiar el estado de «Informe» a Bloqueado."
+        );
+        assert_eq!(
+            plan("set_task_workflow", json!({"ticketId": "a", "workflowId": "release"})).unwrap().summary,
+            "Iniciar el workflow «Salida» en «Informe»."
+        );
+        assert!(plan("set_task_workflow", json!({"ticketId": "a", "workflowId": "otro"})).is_err());
+        assert_eq!(
+            plan("set_task_workflow", json!({"ticketId": "b"})).unwrap().summary,
+            "Quitar el workflow de «Revisión» (se pierde el avance del que tenía)."
+        );
+        assert!(plan("advance_task_workflow", json!({"ticketId": "a"})).is_err());
+        assert_eq!(
+            plan("advance_task_workflow", json!({"ticketId": "b"})).unwrap().summary,
+            "Completar el paso «Validar» del workflow de «Revisión»."
+        );
+        assert_eq!(
+            plan("advance_task_workflow", json!({"ticketId": "b", "stepId": "ok"})).unwrap().summary,
+            "Llevar «Revisión» al paso «¿Funciona?» de su workflow (está en «Validar»)."
+        );
+        let read = workflow_for_agent(&snapshot(), &json!({"ticketId": "b"}), &|ms| jiff::Timestamp::from_millisecond(ms).unwrap().to_zoned(jiff::tz::TimeZone::UTC).datetime()).unwrap();
+        assert_eq!(read["workflows"][0]["steps"][1]["options"], json!(["Sí", "No"]));
+        assert_eq!(read["ticket"]["currentStep"], "Validar");
+        assert_eq!(read["ticket"]["status"], "active");
     }
 
     #[test]
@@ -721,7 +828,7 @@ mod tests {
         assert_eq!(settings["calendar"]["nextDivision"], "Q1 2027 · 1 ene – 31 mar");
         assert_eq!(settings["people"][0]["name"], "Gabriel");
         assert_eq!(settings["people"][1]["openTasks"], 3);
-        assert_eq!(settings["columns"][1]["kind"], "blocked");
-        assert_eq!(settings["columns"][0]["openTasks"], 2);
+        assert_eq!(settings["states"][2]["column"], "Bloqueado");
+        assert_eq!(settings["states"][0]["tasks"], 2);
     }
 }

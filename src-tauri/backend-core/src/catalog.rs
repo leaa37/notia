@@ -1346,7 +1346,7 @@ mod tests {
             assert!(library.iter().any(|candidate| candidate.name == tool.name), "{}", tool.name);
         }
         assert!(crate::tool_routing::offered_areas(&library).contains(&crate::tool_routing::ToolArea::Tasks));
-        for name in ["update_task_group", "reorder_task_groups"] {
+        for name in ["move_task_board", "advance_task_workflow"] {
             assert_eq!(tool_policy(name), ToolPolicy::TaskWrite, "{name}");
         }
         // Task tools stay out of the chats that are not about tasks.

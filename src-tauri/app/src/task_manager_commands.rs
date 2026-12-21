@@ -14,6 +14,7 @@ use crate::library_users::authorize_task_manager_user;
 use crate::task_manager_store::MarkdownTaskManagerStore;
 use notia_backend_core::task_board_actions::{BoardUndoKind, BoardViewer, UNDO_WINDOW_MS};
 use notia_backend_core::task_board_plan::{TaskBoardPlanDto, TaskBoardPlanPreviewDto};
+use notia_backend_core::task_workflow::{self, TaskWorkflowDto, TaskWorkflowPreviewDto, TaskWorkflowViewDto};
 
 #[derive(Default)]
 pub(crate) struct TaskManagerBackendState {
@@ -116,6 +117,9 @@ pub(crate) fn execute_backend_read_tool(
             let view = notia_backend_core::task_management_view::management_view(&input, &request);
             Ok(notia_backend_core::task_board_tool_input::board_plan_for_agent(&view, &snapshot))
         }
+        "get_task_workflow" => {
+            notia_backend_core::task_board_tool_input::workflow_for_agent(&manager.read_snapshot(&context)?, arguments, &local_time_of)
+        }
         _ => Err(BackendError::new(
             BackendErrorCode::Unsupported,
             "La lectura de Task Manager no está disponible.",
@@ -141,7 +145,6 @@ pub(crate) fn execute_backend_mutation_tool(
     let manager = manager(app, state, registry, library_id, library_user_id)?;
     let context = scoped_context(library_id, library_user_id, allowed_board_ids)?;
     let snapshot = manager.read_snapshot(&context)?;
-    let groups = snapshot.groups;
     // A section edit becomes the whole body, read now so the store's revision
     // check still guards what changed since.
     let arguments = &notia_backend_core::task_manager_tool_input::expand_section_edit(name, arguments, &snapshot.tickets)?;
@@ -152,7 +155,6 @@ pub(crate) fn execute_backend_mutation_tool(
         mutation: notia_backend_core::task_mutation_from_tool(
             name,
             arguments,
-            &groups,
             &mut || uuid::Uuid::new_v4().to_string(),
             unix_now_ms(),
         )?,
@@ -236,8 +238,7 @@ pub(crate) fn execute_board_action_tool(
 }
 
 /// Library as the user may see it, for the confirmation of a Task Manager
-/// tool: a group update fills what it leaves out, and summaries name groups
-/// and quote comments.
+/// tool: summaries name tickets and quote comments.
 pub(crate) fn backend_tool_snapshot(
     app: &AppHandle,
     state: &TaskManagerBackendState,
@@ -257,7 +258,7 @@ fn unix_now_ms() -> i64 {
         .unwrap_or_default()
 }
 
-fn manager(
+pub(crate) fn manager(
     app: &AppHandle,
     state: &TaskManagerBackendState,
     registry: &LibraryBindingRegistry,
@@ -269,7 +270,7 @@ fn manager(
 }
 
 /// Markdown store of a library, sharing the library's commit lock.
-fn library_store(
+pub(crate) fn library_store(
     app: &AppHandle,
     state: &TaskManagerBackendState,
     registry: &LibraryBindingRegistry,
@@ -430,7 +431,7 @@ pub(crate) fn task_manager_board_view(
 
 /// Previews and applies each mutation as its own confirmed operation, so
 /// the store keeps enforcing revisions and idempotency.
-fn apply_mutations(
+pub(crate) fn apply_mutations(
     manager: &PersistentTaskManager,
     context: &TaskManagerContextDto,
     mutations: Vec<TaskMutationDto>,
@@ -623,6 +624,61 @@ pub(crate) async fn task_manager_management_view(
     })
     .await
     .map_err(|_| BackendError::new(BackendErrorCode::Internal, "No se pudo calcular el plan del tablero.", true))?
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WorkflowViewPayload {
+    pub context: TaskManagerContextPayload,
+    pub logical_path: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WorkflowPreviewPayload {
+    pub context: TaskManagerContextPayload,
+    pub workflow: TaskWorkflowDto,
+}
+
+/// Workflow of a task: where it is, its diagram, what can be done next and
+/// what was done.
+fn workflow_view_in(
+    app: &AppHandle,
+    state: &TaskManagerBackendState,
+    registry: &LibraryBindingRegistry,
+    context: &TaskManagerContextDto,
+    logical_path: &str,
+) -> Result<TaskWorkflowViewDto, BackendError> {
+    let manager = manager(app, state, registry, &context.library_id, &context.library_user_id)?;
+    let snapshot = manager.read_snapshot(context)?;
+    let ticket = snapshot
+        .tickets
+        .iter()
+        .find(|ticket| ticket.summary.logical_path == logical_path)
+        .ok_or_else(|| BackendError::new(BackendErrorCode::NotFound, "La tarea no existe o no está disponible.", false))?;
+    Ok(task_workflow::workflow_view(
+        &snapshot.config.workflows,
+        ticket.workflow.as_ref(),
+        logical_path,
+        &ticket.summary.title,
+        &local_time_of,
+    ))
+}
+
+pub(crate) fn task_manager_workflow_view(
+    app: AppHandle,
+    payload: WorkflowViewPayload,
+    state: State<'_, TaskManagerBackendState>,
+    registry: State<'_, LibraryBindingRegistry>,
+) -> Result<TaskWorkflowViewDto, BackendError> {
+    let context = payload.context.into_core()?;
+    workflow_view_in(&app, &state, &registry, &context, &payload.logical_path)
+}
+
+/// What the workflow editor shows for the template being edited.
+pub(crate) fn task_manager_workflow_preview(payload: WorkflowPreviewPayload) -> Result<TaskWorkflowPreviewDto, BackendError> {
+    payload.context.into_core()?;
+    Ok(task_workflow::workflow_preview(&payload.workflow))
 }
 
 /// What «Editar tablero» shows for the settings being edited.
@@ -855,8 +911,7 @@ pub(crate) fn owner_board_names(app: &AppHandle, library_id: &str) -> Result<Vec
     Ok(manager.read_snapshot(&context)?.boards.into_iter().map(|board| board.name).collect())
 }
 
-/// Creates pending tasks (title and detail) in the first group of `board`,
-/// as the owner. Returns how many were created.
+/// Creates pending tasks (title and detail) in `board`, as the owner. Returns how many were created.
 pub(crate) fn create_owner_tasks(
     app: &AppHandle,
     library_id: &str,
@@ -872,15 +927,15 @@ pub(crate) fn create_owner_tasks(
             board: board.to_string(),
             title: title.clone(),
             detail: detail.clone(),
-            group: String::new(),
             priority: None,
             state: notia_backend_core::task_manager_tools::TaskState::Pending,
-            parent_task_name: String::new(),
+            parent_path: String::new(),
             end_date: String::new(),
             dynamic_end_date: true,
             estimated_hours: 0.0,
             project: String::new(),
             assignees: Vec::new(),
+            workflow_id: String::new(),
         };
         if board_execute_in(app, &state, &registry, &context, &intent)?.changed {
             created += 1;
@@ -1106,6 +1161,10 @@ pub(crate) fn task_manager_execute_for_publication(
             let detail = task_detail_in(app, state, registry, &context, &text("logicalPath")?)?;
             Ok((json!(detail), false))
         }
+        "task_manager_workflow_view" => {
+            let view = workflow_view_in(app, state, registry, &context, &text("logicalPath")?)?;
+            Ok((json!(view), false))
+        }
         "task_manager_write_ticket_source" => {
             let source = write_ticket_source_in(
                 app,
@@ -1330,7 +1389,7 @@ pub(crate) struct TaskManagerContextPayload {
 }
 
 impl TaskManagerContextPayload {
-    fn into_core(self) -> Result<TaskManagerContextDto, BackendError> {
+    pub(crate) fn into_core(self) -> Result<TaskManagerContextDto, BackendError> {
         let context = TaskManagerContextDto {
             library_id: self.library_id,
             library_user_id: self.library_user_id,

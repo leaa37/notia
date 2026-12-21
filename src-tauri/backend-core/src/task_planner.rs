@@ -1,6 +1,6 @@
 //! Management planner of a Task Manager board: gives every active task a
-//! start and an end in working hours, respecting its dependencies, the date
-//! its column releases it and that each person does one task at a time.
+//! start and an end in working hours, respecting its dependencies and that
+//! each person does one task at a time.
 //!
 //! Everything here is pure. Hours count working time from the start of the
 //! plan (`WorkCalendar::origin`); `Plan::date_time` turns them into local
@@ -11,10 +11,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use jiff::civil::DateTime;
 
-use crate::task_board_plan::{
-    division_with_offset, next_sprint, TaskBoardMemberDto, TaskBoardPlanDto, TaskColumnKind, WorkCalendar,
-};
-use crate::task_manager_tools::TaskPriority;
+use crate::task_board_plan::{TaskBoardMemberDto, TaskBoardPlanDto, WorkCalendar};
+use crate::task_manager_tools::{TaskPriority, TaskState};
 
 /// Hours under this are treated as equal.
 pub const EPS: f64 = 1e-3;
@@ -37,12 +35,9 @@ pub struct PlannerTask {
     /// Logical path, identity for the UI.
     pub task_path: String,
     pub title: String,
-    pub column_kind: TaskColumnKind,
-    pub column_name: String,
-    pub column_color: String,
+    /// Column of the task; finished and cancelled ones are not planned.
+    pub state: TaskState,
     pub priority: TaskPriority,
-    pub in_progress: bool,
-    pub blocked: bool,
     /// `None` or <= 0: unestimated.
     pub estimate_hours: Option<f64>,
     /// Live dedicated hours.
@@ -54,7 +49,7 @@ pub struct PlannerTask {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlannerInput {
-    /// Board column order, then card order.
+    /// The order of the Table.
     pub tasks: Vec<PlannerTask>,
     pub plan: TaskBoardPlanDto,
     /// Device local time.
@@ -85,9 +80,7 @@ pub struct PlannedTask {
     pub duration: f64,
     /// Without estimate: it lasts one workday.
     pub unestimated: bool,
-    /// Earliest hour its column lets it start.
-    pub release: f64,
-    /// Hour its release and predecessors allow it to start.
+    /// Hour its predecessors allow it to start.
     pub ready: f64,
     pub start: f64,
     pub finish: f64,
@@ -200,13 +193,12 @@ fn topological_order(predecessors: &[Vec<usize>], successors: &[Vec<usize>]) -> 
     order
 }
 
-/// Late starts of the plan with dependencies and releases only.
+/// Late starts of the plan with dependencies only.
 fn unleveled_late_starts(
     order: &[usize],
     predecessors: &[Vec<usize>],
     successors: &[Vec<usize>],
     durations: &[f64],
-    releases: &[f64],
 ) -> Vec<f64> {
     let count = durations.len();
     let mut early = vec![None::<f64>; count];
@@ -214,7 +206,7 @@ fn unleveled_late_starts(
         let start = predecessors[index]
             .iter()
             .filter_map(|pred| early[*pred].map(|value| value + durations[*pred]))
-            .fold(releases[index], f64::max);
+            .fold(0.0, f64::max);
         early[index] = Some(start);
     }
     let end = (0..count).map(|index| early[index].unwrap_or(0.0) + durations[index]).fold(0.0, f64::max);
@@ -233,11 +225,8 @@ fn unleveled_late_starts(
 pub fn plan(input: &PlannerInput) -> Plan {
     let calendar = WorkCalendar::new(&input.plan, input.now);
     let hours_per_day = calendar.hours_per_day();
-    let today = input.now.date();
-    let next_sprint_release = calendar.hours_at_date(next_sprint(&input.plan, today).start).max(0.0);
-    let next_division_release = calendar.hours_at_date(division_with_offset(&input.plan, today, 1).start).max(0.0);
 
-    let sources = input.tasks.iter().filter(|task| task.column_kind.is_planned()).collect::<Vec<_>>();
+    let sources = input.tasks.iter().filter(|task| !task.state.is_archived()).collect::<Vec<_>>();
     let mut by_id: HashMap<&str, usize> = HashMap::new();
     for (index, task) in sources.iter().enumerate() {
         by_id.entry(task.id.as_str()).or_insert(index);
@@ -257,16 +246,8 @@ pub fn plan(input: &PlannerInput) -> Plan {
     }
     let durations_flags = sources.iter().map(|task| duration_of(task, hours_per_day)).collect::<Vec<_>>();
     let durations = durations_flags.iter().map(|(hours, _)| *hours).collect::<Vec<_>>();
-    let releases = sources
-        .iter()
-        .map(|task| match task.column_kind {
-            TaskColumnKind::NextSprint => next_sprint_release,
-            TaskColumnKind::NextDivision => next_division_release,
-            _ => 0.0,
-        })
-        .collect::<Vec<_>>();
     let order = topological_order(&predecessors, &successors);
-    let late_starts = unleveled_late_starts(&order, &predecessors, &successors, &durations, &releases);
+    let late_starts = unleveled_late_starts(&order, &predecessors, &successors, &durations);
 
     let mut person_ids: HashMap<String, usize> = HashMap::new();
     let mut persons: Vec<String> = Vec::new();
@@ -295,9 +276,8 @@ pub fn plan(input: &PlannerInput) -> Plan {
     let mut pending = (0..count).collect::<Vec<_>>();
     let ranks = |a: usize, b: usize| -> Ordering {
         let (left, right) = (sources[a], sources[b]);
-        right
-            .in_progress
-            .cmp(&left.in_progress)
+        (right.state == TaskState::InProgress)
+            .cmp(&(left.state == TaskState::InProgress))
             .then_with(|| right.priority.cmp(&left.priority))
             .then_with(|| late_starts[a].partial_cmp(&late_starts[b]).unwrap_or(Ordering::Equal))
             .then_with(|| a.cmp(&b))
@@ -316,7 +296,7 @@ pub fn plan(input: &PlannerInput) -> Plan {
             .iter()
             .filter(|pred| done[**pred])
             .map(|pred| finishes[*pred])
-            .fold(releases[index], f64::max);
+            .fold(0.0, f64::max);
         let mut start = ready;
         loop {
             let mut moved = false;
@@ -370,7 +350,6 @@ pub fn plan(input: &PlannerInput) -> Plan {
             letter: task_letter(index),
             duration: durations[index],
             unestimated: durations_flags[index].1,
-            release: releases[index],
             ready: readies[index],
             start: starts[index],
             finish: finishes[index],
@@ -589,12 +568,8 @@ pub(crate) mod tests {
             id: id.to_string(),
             task_path: format!("Tareas/{id}.md"),
             title: format!("Tarea {id}"),
-            column_kind: TaskColumnKind::CurrentSprint,
-            column_name: "Sprint actual".to_string(),
-            column_color: "#4FD1C5".to_string(),
+            state: TaskState::Pending,
             priority: TaskPriority::Medium,
-            in_progress: false,
-            blocked: false,
             estimate_hours: Some(1.0),
             spent_hours: 0.0,
             people: Vec::new(),
@@ -657,14 +632,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn notes_stay_out_and_durations_use_the_remaining_hours() {
-        let mut note = task("N");
-        note.column_kind = TaskColumnKind::Notes;
+    fn closed_tasks_stay_out_and_durations_use_the_remaining_hours() {
+        let mut done = task("N");
+        done.state = TaskState::Completed;
         let mut spent = with(task("S"), 4.0, &[], TaskPriority::Medium);
         spent.spent_hours = 1.1;
         let mut over = with(task("O"), 2.0, &[], TaskPriority::Medium);
         over.spent_hours = 5.0;
-        let plan = plan(&input(vec![note, spent, over]));
+        let plan = plan(&input(vec![done, spent, over]));
         assert_eq!(plan.tasks.len(), 2);
         assert_eq!(plan.tasks[0].letter, "A");
         assert_eq!(plan.tasks[0].duration, 3.0);
@@ -697,7 +672,7 @@ pub(crate) mod tests {
     #[test]
     fn case_2_the_task_in_progress_goes_first() {
         let mut a = with(task("A"), 2.0, &["P1"], TaskPriority::Medium);
-        a.in_progress = true;
+        a.state = TaskState::InProgress;
         let plan = plan(&input(vec![a, with(task("B"), 3.0, &["P1"], TaskPriority::Urgent)]));
         assert_eq!(span(&plan, "A"), (at(19, 9), at(19, 11)));
         assert_eq!(span(&plan, "B"), (at(19, 11), at(19, 14)));
@@ -817,23 +792,6 @@ pub(crate) mod tests {
         let analysis = analyze(&plan, &only_c);
         assert_eq!(analysis.critical_path, "C");
         assert!(!analysis.is_visible(0));
-    }
-
-    #[test]
-    fn case_11_the_next_division_releases_its_tasks() {
-        let mut next = with(task("A"), 3.0, &[], TaskPriority::Medium);
-        next.column_kind = TaskColumnKind::NextDivision;
-        let plan = plan(&input(vec![next]));
-        // 1 January 2027 is a Friday.
-        assert_eq!(span(&plan, "A").0, date(2027, 1, 1).at(9, 0, 0, 0));
-    }
-
-    #[test]
-    fn the_next_sprint_releases_its_tasks() {
-        let mut next = with(task("A"), 3.0, &[], TaskPriority::Medium);
-        next.column_kind = TaskColumnKind::NextSprint;
-        let plan = plan(&input(vec![next]));
-        assert_eq!(span(&plan, "A").0, at(26, 9));
     }
 
     #[test]

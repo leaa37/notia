@@ -10,12 +10,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use notia_backend_core::task_manager_tools::{
-    TaskBoardConfigDto, TaskBoardMemberDto, TaskBoardPlanDto, TaskBoardProjectDto, TaskColumnKind,
-    MAX_TASK_BLOCK_NOTE_CHARS,
+    TaskBoardConfigDto, TaskBoardMemberDto, TaskBoardPlanDto, TaskBoardProjectDto, TaskWorkflowDto,
+    TaskWorkflowStateDto, MAX_TASK_BLOCK_NOTE_CHARS,
+};
+use notia_backend_core::task_workflow::{
+    validate_workflows, TaskWorkflowEventDto, MAX_TASK_WORKFLOWS, MAX_WORKFLOW_HISTORY,
 };
 use notia_backend_core::{
     BackendError, BackendErrorCode, TaskBoardDto, TaskCommentDto, TaskDocumentRouteDto,
-    TaskEntityRevisionDto, TaskGroupDto, TaskManagerConfigDto, TaskManagerLibrarySnapshotDto,
+    TaskEntityRevisionDto, TaskManagerConfigDto, TaskManagerLibrarySnapshotDto,
     TaskManagerSnapshotDto, TaskManagerSnapshotStore, TaskManagerStoreCommit, TaskPriority,
     TaskState, TaskTicketDto, TaskTicketSummaryDto, MAX_TASK_DATE_CHARS, MAX_TASK_HOURS,
     MAX_TASK_LIBRARY_COMMENTS, MAX_TASK_ORDER, MAX_TASK_REFERENCE_CHARS, MAX_TASK_RELATED_REFERENCES,
@@ -42,7 +45,7 @@ const MAX_FILE_CHARS: usize = 512_000;
 const MAX_TOTAL_CHARS: usize = MAX_TASK_SNAPSHOT_BYTES / 2;
 const SHARED_METADATA_FILE: &str = ".notia-task-manager.json";
 const POMODORO_LOG_FILE: &str = "pomodoro.md";
-const MAX_SHARED_METADATA_BYTES: usize = 256 * 1024;
+const MAX_SHARED_METADATA_BYTES: usize = 1024 * 1024;
 const MAX_JS_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 #[derive(Debug, Clone)]
@@ -77,8 +80,8 @@ struct RawTicket {
     ticket_id: String,
     title: String,
     parent_reference: String,
+    parent_id: Option<String>,
     board_id: String,
-    group_id: Option<String>,
     state: TaskState,
     priority: TaskPriority,
     revision: u64,
@@ -101,6 +104,7 @@ struct RawTicket {
     started_at_unix_ms: Option<i64>,
     closed_at_unix_ms: Option<i64>,
     block_note: Option<String>,
+    workflow: Option<TaskWorkflowStateDto>,
     comments: Vec<TaskCommentDto>,
 }
 
@@ -155,7 +159,7 @@ impl MarkdownTaskManagerStore {
 
     /// Root path the store works under plus the storage backing it: the
     /// canonical desktop root, or a virtual root mapped onto the SAF tree.
-    fn storage(&self) -> Result<(PathBuf, Rc<dyn TaskFileSystem>), BackendError> {
+    pub(crate) fn storage(&self) -> Result<(PathBuf, Rc<dyn TaskFileSystem>), BackendError> {
         let binding = self.registry.lookup(&self.library_id)?;
         match binding.root {
             Some(LibraryBindingRoot::Desktop { canonical_root }) => {
@@ -668,8 +672,7 @@ fn collect_markdown_paths(directory: &Path, output: &mut Vec<PathBuf>) -> Result
 
 /// Whether a library logical path is an index the store rebuilds on every
 /// commit (`<board>TaskIndex.md`, `taskIndex.md`, `taskIndexFinished.md`…):
-/// its groups and links are written from the snapshot and the shared
-/// metadata, so an edit to the file itself is lost or breaks the board.
+/// its settings and links are written from the snapshot, so an edit to the file itself is lost or breaks the board.
 pub(crate) fn is_task_manager_index(logical_path: &str) -> bool {
     let root = logical_path.split('/').next().unwrap_or_default();
     let name = logical_path.rsplit('/').next().unwrap_or_default();
@@ -731,10 +734,7 @@ fn hydrate_snapshot(
             .filter(|value| !value.trim().is_empty())
             .map(|value| normalize_name(&value))
             .unwrap_or_else(|| board_from_path(&document.path, workspace));
-        let group_id = field_string(&document.frontmatter, "equipo")
-            .filter(|value| !value.trim().is_empty())
-            .map(|value| normalize_name(&value));
-        let state = parse_state(field_string(&document.frontmatter, "estado").as_deref());
+        let state = ticket_state(&document.frontmatter);
         let priority = parse_priority(field_string(&document.frontmatter, "prioridad").as_deref());
         let (content, comments) = split_comments(
             &document.body,
@@ -751,10 +751,12 @@ fn hydrate_snapshot(
                     .as_deref()
                     .unwrap_or_default(),
             ),
+            parent_id: field_string(&document.frontmatter, "parentId")
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
             ticket_id,
             title,
             board_id,
-            group_id,
             state,
             priority,
             content: if content.trim().is_empty() {
@@ -804,6 +806,7 @@ fn hydrate_snapshot(
             block_note: field_string(&document.frontmatter, "bloqueo")
                 .map(|value| value.trim().chars().take(MAX_TASK_BLOCK_NOTE_CHARS).collect::<String>())
                 .filter(|value| !value.is_empty()),
+            workflow: frontmatter_workflow(&document.frontmatter),
             comments,
             document: document.clone(),
         };
@@ -815,35 +818,42 @@ fn hydrate_snapshot(
         ));
     }
 
-    let mut by_name = HashMap::new();
-    for ticket in &raw_tickets {
-        by_name.insert(ticket.title.to_ascii_lowercase(), ticket.ticket_id.clone());
-        by_name.insert(
+    let mut by_name = HashMap::<String, Vec<usize>>::new();
+    for (index, ticket) in raw_tickets.iter().enumerate() {
+        let mut names = vec![
+            ticket.title.to_ascii_lowercase(),
+            normalize_parent_reference(&ticket.title).to_ascii_lowercase(),
             basename(&ticket.document.path).to_ascii_lowercase(),
-            ticket.ticket_id.clone(),
-        );
+        ];
+        names.sort();
+        names.dedup();
+        for name in names {
+            by_name.entry(name).or_default().push(index);
+        }
     }
+    let parents = raw_tickets
+        .iter()
+        .enumerate()
+        .map(|(index, ticket)| parent_of(index, ticket, &raw_tickets, &by_name))
+        .collect::<Vec<_>>();
     let metadata = read_board_metadata(workspace, documents)?;
+    let SharedMetadata { boards: metadata, workflows } = metadata;
     let mut tickets = Vec::with_capacity(raw_tickets.len());
     let mut comments = Vec::new();
-    for raw in raw_tickets {
-        let parent_ticket_id = if raw.parent_reference.is_empty() {
-            None
-        } else {
-            by_name
-                .get(&raw.parent_reference.to_ascii_lowercase())
-                .cloned()
-        };
+    for (raw, parent_ticket_id) in raw_tickets.into_iter().zip(parents) {
+        // A note that only names its workflow is at the first step.
+        let workflow = raw.workflow.map(|state| {
+            let template = workflows.iter().find(|workflow| workflow.id == state.workflow_id);
+            match template {
+                Some(template) if state.current.is_none() && state.history.is_empty() => TaskWorkflowStateDto::start(template),
+                _ => state,
+            }
+        });
         tickets.push(TaskTicketDto {
             summary: TaskTicketSummaryDto {
                 library_id: library_id.to_string(),
                 ticket_id: raw.ticket_id.clone(),
                 board_id: raw.board_id.clone(),
-                group_id: resolve_group_reference(
-                    &metadata,
-                    &raw.board_id,
-                    raw.group_id.as_deref(),
-                ),
                 title: raw.title.clone(),
                 state: raw.state,
                 priority: raw.priority,
@@ -871,6 +881,7 @@ fn hydrate_snapshot(
             started_at_unix_ms: raw.started_at_unix_ms,
             closed_at_unix_ms: raw.closed_at_unix_ms,
             block_note: raw.block_note,
+            workflow,
         });
         comments.extend(raw.comments);
     }
@@ -886,11 +897,16 @@ fn hydrate_snapshot(
     let mut board_names = BTreeSet::from(["default".to_string()]);
     board_names.extend(ticket_boards);
     board_names.extend(metadata.keys().cloned());
+    // In the order the person gave them; the others after, the main one first.
+    let mut board_names = board_names.into_iter().collect::<Vec<_>>();
+    board_names.sort_by_key(|id| {
+        let order = metadata.get(id).and_then(|board| board.order).unwrap_or(u32::MAX);
+        (order, id != "default", id.clone())
+    });
     let mut boards = Vec::new();
-    let mut groups = Vec::new();
     let mut activity_hours_per_day = BTreeMap::new();
     let mut board_configs = BTreeMap::new();
-    for board_id in board_names {
+    for (order, board_id) in board_names.into_iter().enumerate() {
         let value = metadata.get(&board_id);
         let board_revision = value
             .map(|item| item.revision)
@@ -903,37 +919,18 @@ fn hydrate_snapshot(
         boards.push(TaskBoardDto {
             library_id: library_id.to_string(),
             board_id: board_id.clone(),
-            name: board_id.clone(),
+            name: value.and_then(|item| item.name.clone()).unwrap_or_else(|| board_id.clone()),
             color,
             context,
             revision: board_revision,
+            order: order as u32,
         });
         activity_hours_per_day.insert(board_id.clone(), activity);
         if let Some(config) = value.map(|item| item.config.clone()).filter(|config| *config != TaskBoardConfigDto::default()) {
             board_configs.insert(board_id.clone(), config);
         }
-        if let Some(value) = value {
-            for group in &value.groups {
-                groups.push(TaskGroupDto {
-                    library_id: library_id.to_string(),
-                    group_id: group.id.clone(),
-                    board_id: board_id.clone(),
-                    name: group.name.clone(),
-                    color: group.color.clone(),
-                    revision: group.revision,
-                    order: group.order,
-                    kind: group.kind,
-                });
-            }
-        }
     }
     boards.sort_by(|left, right| left.board_id.cmp(&right.board_id));
-    groups.sort_by(|left, right| {
-        left.board_id
-            .cmp(&right.board_id)
-            .then_with(|| left.order.cmp(&right.order))
-            .then_with(|| left.group_id.cmp(&right.group_id))
-    });
     tickets.sort_by(|left, right| left.summary.ticket_id.cmp(&right.summary.ticket_id));
     comments.sort_by(|left, right| {
         left.ticket_id
@@ -952,82 +949,105 @@ fn hydrate_snapshot(
         library_id: library_id.to_string(),
         users,
         boards,
-        groups,
         tickets,
         comments,
         generation,
         config: TaskManagerConfigDto {
             activity_hours_per_day,
             boards: board_configs,
+            workflows,
         },
     })
 }
 
+/// State of a ticket file. Boards used to have free columns named by
+/// `equipo`; a pending task in a «Bloqueado» one was blocked.
+fn ticket_state(fields: &BTreeMap<String, YamlValue>) -> TaskState {
+    let state = parse_state(field_string(fields, "estado").as_deref());
+    if state == TaskState::Pending && in_blocked_column(fields) {
+        TaskState::Blocked
+    } else {
+        state
+    }
+}
+
+fn in_blocked_column(fields: &BTreeMap<String, YamlValue>) -> bool {
+    field_string(fields, "equipo").is_some_and(|column| normalize_name(&column).starts_with("bloquead"))
+}
+
+/// Task a subtask names in `parent`: the one of `parentId` while it still
+/// has that name, or else the main task of the same board with it.
+fn parent_of(
+    index: usize,
+    ticket: &RawTicket,
+    tickets: &[RawTicket],
+    by_name: &HashMap<String, Vec<usize>>,
+) -> Option<String> {
+    if ticket.parent_reference.is_empty() {
+        return None;
+    }
+    let candidates = by_name.get(&ticket.parent_reference.to_ascii_lowercase())?;
+    let named = |test: &dyn Fn(&RawTicket) -> bool| {
+        candidates.iter().filter(|candidate| **candidate != index).map(|candidate| &tickets[*candidate]).find(|candidate| test(candidate))
+    };
+    named(&|candidate| Some(&candidate.ticket_id) == ticket.parent_id.as_ref())
+        .or_else(|| named(&|candidate| candidate.board_id == ticket.board_id && candidate.parent_reference.is_empty()))
+        .or_else(|| named(&|_| true))
+        .map(|parent| parent.ticket_id.clone())
+}
+
+/// Workflow of a ticket: template, current step and what was done, one
+/// `date|action|step|branch` per event.
+fn frontmatter_workflow(fields: &BTreeMap<String, YamlValue>) -> Option<TaskWorkflowStateDto> {
+    let workflow_id = field_string(fields, "workflow").map(|value| value.trim().to_string()).filter(|value| !value.is_empty())?;
+    let events = field_strings(fields, "workflow_history");
+    let history = events
+        .iter()
+        .skip(events.len().saturating_sub(MAX_WORKFLOW_HISTORY))
+        .filter_map(|event| TaskWorkflowEventDto::decode(event))
+        .collect();
+    let current = field_string(fields, "workflow_current").map(|value| value.trim().to_string()).filter(|value| !value.is_empty());
+    Some(TaskWorkflowStateDto { workflow_id, current, history }).filter(|state| state.validate().is_ok())
+}
+
 #[derive(Debug, Clone)]
 struct BoardMetadata {
+    /// Name as the person wrote it; none, the board id.
+    name: Option<String>,
+    /// Place among the boards; none, not given.
+    order: Option<u32>,
     color: String,
     context: Option<String>,
     activity_hours: f64,
     revision: u64,
-    groups: Vec<GroupMetadata>,
     /// Calendar, people and projects (only in the shared metadata file).
     config: TaskBoardConfigDto,
 }
 
-#[derive(Debug, Clone)]
-struct GroupMetadata {
-    id: String,
-    name: String,
-    color: String,
-    revision: u64,
-    order: u32,
-    kind: Option<TaskColumnKind>,
+/// Settings of the boards and the workflow templates.
+#[derive(Debug, Clone, Default)]
+struct SharedMetadata {
+    boards: BTreeMap<String, BoardMetadata>,
+    workflows: Vec<TaskWorkflowDto>,
 }
 
 fn read_board_metadata(
     workspace: &Workspace,
     documents: &HashMap<String, ParsedDocument>,
-) -> Result<BTreeMap<String, BoardMetadata>, BackendError> {
-    let mut result = BTreeMap::new();
+) -> Result<SharedMetadata, BackendError> {
+    let mut result = SharedMetadata::default();
     for board in board_names_from_documents(workspace, documents) {
         let path = board_index_path(workspace, &board);
         let logical = logical_path(&workspace.library_root, &path)?;
         let Some(document) = documents.get(&logical) else {
-            result.insert(board, default_board_metadata());
+            result.boards.insert(board, default_board_metadata());
             continue;
         };
-        let mut groups = Vec::new();
-        for (order, encoded) in field_strings(&document.frontmatter, "groups")
-            .into_iter()
-            .enumerate()
-        {
-            let parts = encoded.split('|').collect::<Vec<_>>();
-            let name = parts.first().map(|value| value.trim()).unwrap_or_default();
-            if name.is_empty() {
-                continue;
-            }
-            let color = parts.get(1).copied().unwrap_or("#2e6db0");
-            let revision = parts
-                .get(2)
-                .and_then(|value| value.parse().ok())
-                .unwrap_or_else(|| stable_revision("group", &format!("{board}:{name}")));
-            let id = parts
-                .get(3)
-                .filter(|value| !value.trim().is_empty())
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| deterministic_id("group", &format!("{board}:{name}")));
-            groups.push(GroupMetadata {
-                id,
-                name: name.to_string(),
-                color: color.to_string(),
-                revision,
-                order: order as u32,
-                kind: parts.get(4).and_then(|value| TaskColumnKind::from_key(value)),
-            });
-        }
-        result.insert(
+        result.boards.insert(
             board.clone(),
             BoardMetadata {
+                name: None,
+                order: None,
                 color: field_string(&document.frontmatter, "color")
                     .unwrap_or_else(|| "#2e6db0".to_string()),
                 context: field_string(&document.frontmatter, "contexto"),
@@ -1036,7 +1056,6 @@ fn read_board_metadata(
                     .clamp(0.0, 24.0),
                 revision: field_u64(&document.frontmatter, "revision")
                     .unwrap_or_else(|| stable_revision("board", &board)),
-                groups,
                 config: TaskBoardConfigDto::default(),
             },
         );
@@ -1051,80 +1070,48 @@ fn read_board_metadata(
     Ok(result)
 }
 
-fn merge_shared_metadata(
-    metadata: &mut BTreeMap<String, BoardMetadata>,
-    value: &serde_json::Value,
-) {
-    if let Some(boards) = value.get("boards").and_then(serde_json::Value::as_array) {
-        for board in boards {
-            let Some(name) = board.get("name").and_then(serde_json::Value::as_str) else {
-                continue;
-            };
-            let board_id = normalize_name(name);
-            if board_id.is_empty() {
-                continue;
-            }
-            let entry = metadata
-                .entry(board_id.clone())
-                .or_insert_with(default_board_metadata);
-            if let Some(color) = board.get("color").and_then(serde_json::Value::as_str) {
-                entry.color = color.to_string();
-            }
-            if let Some(activity) = board
-                .get("activityHoursPerDay")
-                .and_then(serde_json::Value::as_f64)
-            {
-                entry.activity_hours = activity.clamp(0.0, 24.0);
-            }
-            entry.config = shared_board_config(board);
-        }
-    }
-    let Some(groups) = value.get("groups").and_then(serde_json::Value::as_array) else {
-        return;
-    };
-    for group in groups {
-        let Some(name) = group
-            .get("name")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-        else {
+fn merge_shared_metadata(metadata: &mut SharedMetadata, value: &serde_json::Value) {
+    let boards = value.get("boards").and_then(serde_json::Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    // Files written before boards had an order list them without `id`.
+    let ordered = boards.iter().any(|board| board.get("id").is_some());
+    for (order, board) in boards.iter().enumerate() {
+        let text = |key: &str| {
+            board.get(key).and_then(serde_json::Value::as_str).map(str::trim).filter(|value| !value.is_empty())
+        };
+        let Some(name) = text("name") else {
             continue;
         };
-        let board_id = group
-            .get("board")
-            .and_then(serde_json::Value::as_str)
-            .map(normalize_name)
-            .filter(|board| !board.is_empty())
-            .unwrap_or_else(|| "default".to_string());
         let entry = metadata
-            .entry(board_id.clone())
+            .boards
+            .entry(normalize_name(text("id").unwrap_or(name)))
             .or_insert_with(default_board_metadata);
-        let kind = group
-            .get("kind")
-            .and_then(serde_json::Value::as_str)
-            .and_then(TaskColumnKind::from_key);
-        if let Some(existing) = entry
-            .groups
-            .iter_mut()
-            .find(|candidate| normalize_name(&candidate.name) == normalize_name(name))
-        {
-            existing.kind = existing.kind.or(kind);
-            continue;
+        entry.name = Some(name.to_string());
+        entry.order = ordered.then_some(order as u32);
+        if let Some(color) = text("color") {
+            entry.color = color.to_string();
         }
-        let color = group
-            .get("color")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("#2e6db0");
-        let order = entry.groups.len() as u32;
-        entry.groups.push(GroupMetadata {
-            id: deterministic_id("group", &format!("{board_id}:{name}")),
-            name: name.to_string(),
-            color: color.to_string(),
-            revision: stable_revision("group", &format!("{board_id}:{name}")),
-            order,
-            kind,
-        });
+        if let Some(activity) = board
+            .get("activityHoursPerDay")
+            .and_then(serde_json::Value::as_f64)
+        {
+            entry.activity_hours = activity.clamp(0.0, 24.0);
+        }
+        entry.config = shared_board_config(board);
+    }
+    // One broken template does not take the others away.
+    let workflows = value.get("workflows").and_then(serde_json::Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    for workflow in workflows.iter().take(MAX_TASK_WORKFLOWS) {
+        let Ok(workflow) = serde_json::from_value::<TaskWorkflowDto>(workflow.clone()) else {
+            log::warn!("[notia:task-manager] un workflow guardado no se pudo leer");
+            continue;
+        };
+        let mut known = metadata.workflows.clone();
+        known.push(workflow);
+        if validate_workflows(&known).is_ok() {
+            metadata.workflows = known;
+        } else {
+            log::warn!("[notia:task-manager] un workflow guardado no es válido");
+        }
     }
 }
 
@@ -1150,31 +1137,14 @@ fn shared_board_config(board: &serde_json::Value) -> TaskBoardConfigDto {
     TaskBoardConfigDto { plan, members, projects }
 }
 
-fn resolve_group_reference(
-    metadata: &BTreeMap<String, BoardMetadata>,
-    board_id: &str,
-    reference: Option<&str>,
-) -> Option<String> {
-    let reference = reference?.trim();
-    let board = metadata.get(board_id)?;
-    board
-        .groups
-        .iter()
-        .find(|group| {
-            group.id == reference
-                || normalize_name(&group.id) == normalize_name(reference)
-                || normalize_name(&group.name) == normalize_name(reference)
-        })
-        .map(|group| group.id.clone())
-}
-
 fn default_board_metadata() -> BoardMetadata {
     BoardMetadata {
+        name: None,
+        order: None,
         color: "#2e6db0".to_string(),
         context: Some("#Personal".to_string()),
         activity_hours: 24.0,
         revision: 1,
-        groups: Vec::new(),
         config: TaskBoardConfigDto::default(),
     }
 }
@@ -1456,12 +1426,14 @@ fn build_file_changes(
             .cloned()
             .filter(|value| !value.is_empty());
         let state_changed = old.is_none_or(|ticket| ticket.summary.state != next.summary.state);
+        let board_changed = old.is_some_and(|ticket| ticket.summary.board_id != next.summary.board_id);
         let path = choose_ticket_path(
             &loaded.workspace,
             next,
             old_path.as_deref(),
             route.as_deref(),
             state_changed,
+            board_changed,
         )?;
         let moved = old_path.as_deref().is_some_and(|old_path| old_path != path);
         // A new or moved ticket never takes over an existing file.
@@ -1551,8 +1523,8 @@ fn build_file_changes(
             )?;
         }
     }
-    // Board and group settings are derived from the committed snapshot so the
-    // shared metadata can never resurrect a deleted board or group.
+    // Board settings are derived from the committed snapshot so the shared
+    // metadata can never resurrect a deleted board.
     let metadata_path = loaded.workspace.root.join(SHARED_METADATA_FILE);
     let metadata = render_shared_metadata(&effective_snapshot)?;
     let existing_metadata = task_fs::read(&metadata_path);
@@ -1567,19 +1539,16 @@ fn build_file_changes(
     Ok((deduplicate_changes(changes), effective_snapshot))
 }
 
-/// `.notia-task-manager.json` (version 1): boards with color, context and
-/// activity hours, and groups by board in display order.
+/// `.notia-task-manager.json` (version 1): boards in display order with
+/// their settings, and the workflow templates.
 fn render_shared_metadata(snapshot: &TaskManagerLibrarySnapshotDto) -> Result<String, BackendError> {
-    let board_names = snapshot
-        .boards
-        .iter()
-        .map(|board| (board.board_id.as_str(), board.name.as_str()))
-        .collect::<HashMap<_, _>>();
-    let boards = snapshot
-        .boards
-        .iter()
+    let mut ordered = snapshot.boards.iter().collect::<Vec<_>>();
+    ordered.sort_by(|left, right| left.shown_order(right));
+    let boards = ordered
+        .into_iter()
         .map(|board| {
             let mut value = serde_json::json!({
+                "id": board.board_id,
                 "name": board.name,
                 "color": board.color,
                 "activityHoursPerDay": snapshot
@@ -1606,31 +1575,10 @@ fn render_shared_metadata(snapshot: &TaskManagerLibrarySnapshotDto) -> Result<St
             value
         })
         .collect::<Vec<_>>();
-    let mut groups = snapshot.groups.iter().collect::<Vec<_>>();
-    groups.sort_by(|left, right| {
-        left.board_id
-            .cmp(&right.board_id)
-            .then(left.order.cmp(&right.order))
-            .then(left.name.cmp(&right.name))
-    });
-    let groups = groups
-        .into_iter()
-        .map(|group| {
-            let mut value = serde_json::json!({
-                "name": group.name,
-                "color": group.color,
-                "board": board_names.get(group.board_id.as_str()).copied().unwrap_or("default"),
-            });
-            if let Some(kind) = group.kind {
-                value["kind"] = serde_json::Value::String(kind.key().to_string());
-            }
-            value
-        })
-        .collect::<Vec<_>>();
     let text = serde_json::to_string_pretty(&serde_json::json!({
         "version": 1,
         "boards": boards,
-        "groups": groups,
+        "workflows": snapshot.config.workflows,
     }))
     .map_err(|_| BackendError::invalid_input("No se pudo serializar la metadata de Task Manager."))?;
     if text.len() > MAX_SHARED_METADATA_BYTES {
@@ -1676,6 +1624,7 @@ fn choose_ticket_path(
     old_path: Option<&Path>,
     route: Option<&str>,
     state_changed: bool,
+    board_changed: bool,
 ) -> Result<PathBuf, BackendError> {
     let archived_folder = match ticket.summary.state {
         TaskState::Completed => Some(&workspace.finished),
@@ -1691,8 +1640,12 @@ fn choose_ticket_path(
             Some(folder) => routed.starts_with(folder) || !state_changed,
             // A ticket that is no longer finished or cancelled leaves the
             // archive folders and returns to its board: neither the board nor
-            // the archive panels show an open ticket stored there.
-            None => !is_in_archive_folder(workspace, &routed),
+            // the archive panels show an open ticket stored there. A task that
+            // changes board goes to its folder; subtasks share one.
+            None => {
+                !is_in_archive_folder(workspace, &routed)
+                    && !(board_changed && ticket.summary.parent_ticket_id.is_none())
+            }
         };
         if keep_route {
             return Ok(routed);
@@ -1777,26 +1730,11 @@ fn render_ticket(
     set_string(&mut fields, "detalle", "");
     set_string(&mut fields, "estado", state_string(ticket.summary.state));
     set_string(&mut fields, "tablero", &ticket.summary.board_id);
-    let persisted_group = ticket
-        .summary
-        .group_id
-        .as_deref()
-        .map(|group_id| {
-            snapshot
-                .groups
-                .iter()
-                .find(|group| {
-                    group.group_id == group_id && group.board_id == ticket.summary.board_id
-                })
-                .map(|group| group.name.as_str())
-                .unwrap_or(group_id)
-        })
-        .unwrap_or_default();
-    set_string(
-        &mut fields,
-        "equipo",
-        persisted_group,
-    );
+    // `equipo` named the column of a board; it stays in the note as the person
+    // left it, except the one whose tasks were blocked: it would block it again.
+    if in_blocked_column(&fields) {
+        fields.retain(|key, _| !key.eq_ignore_ascii_case("equipo"));
+    }
     set_string(
         &mut fields,
         "prioridad",
@@ -1833,12 +1771,23 @@ fn render_ticket(
     if let Some(note) = &ticket.block_note {
         set_string(&mut fields, "bloqueo", note);
     }
+    fields.retain(|key, _| {
+        !["workflow", "workflow_current", "workflow_history"].iter().any(|name| key.eq_ignore_ascii_case(name))
+    });
+    if let Some(workflow) = &ticket.workflow {
+        set_string(&mut fields, "workflow", &workflow.workflow_id);
+        set_string(&mut fields, "workflow_current", workflow.current.as_deref().unwrap_or_default());
+        let events = workflow.history.iter().map(TaskWorkflowEventDto::encode).collect::<Vec<_>>();
+        set_array(&mut fields, "workflow_history", &events);
+    }
     set_string(
         &mut fields,
         "revision",
         &ticket.summary.revision.to_string(),
     );
+    fields.retain(|key, _| !key.eq_ignore_ascii_case("parentId"));
     if let Some(parent_id) = &ticket.summary.parent_ticket_id {
+        set_string(&mut fields, "parentId", parent_id);
         let parent = snapshot
             .tickets
             .iter()
@@ -1905,23 +1854,6 @@ fn render_board_index(
             .copied()
             .unwrap_or(24.0);
         set_string(&mut fields, "activityHoursPerDay", &activity.to_string());
-        let groups = snapshot
-            .groups
-            .iter()
-            .filter(|group| group.board_id == board)
-            .map(|group| {
-                let mut encoded = format!(
-                    "{}|{}|{}|{}",
-                    group.name, group.color, group.revision, group.group_id
-                );
-                if let Some(kind) = group.kind {
-                    encoded.push('|');
-                    encoded.push_str(kind.key());
-                }
-                encoded
-            })
-            .collect::<Vec<_>>();
-        set_array(&mut fields, "groups", &groups);
     }
     let mut links = snapshot
         .tickets
@@ -2028,16 +1960,6 @@ fn board_is_affected(
     let before_board = before.boards.iter().find(|item| item.board_id == board);
     let after_board = after.boards.iter().find(|item| item.board_id == board);
     before_board != after_board
-        || before
-            .groups
-            .iter()
-            .filter(|item| item.board_id == board)
-            .collect::<Vec<_>>()
-            != after
-                .groups
-                .iter()
-                .filter(|item| item.board_id == board)
-                .collect::<Vec<_>>()
         || changed_ticket
 }
 
@@ -2234,17 +2156,12 @@ fn validate_requested_revisions(
                 .iter()
                 .find(|item| item.board_id == revision.entity_id)
                 .map(|item| item.revision),
-            "group" => current
-                .groups
-                .iter()
-                .find(|item| item.group_id == revision.entity_id)
-                .map(|item| item.revision),
             _ => None,
         };
         if previous.is_some_and(|value| revision.revision != value.saturating_add(1)) {
             return Err(BackendError::new(
                 BackendErrorCode::Conflict,
-                "El ticket, grupo o tablero cambió desde el preview.",
+                "El ticket o el tablero cambió desde el preview.",
                 true,
             ));
         }
@@ -2371,6 +2288,12 @@ fn parse_yaml_lines(lines: &[&str]) -> BTreeMap<String, YamlValue> {
     let mut index = 0;
     while index < lines.len() {
         let line = lines[index].trim_end();
+        // Nested values (an object, a folded text) belong to the property
+        // above, which this format does not read.
+        if line.starts_with([' ', '\t']) {
+            index += 1;
+            continue;
+        }
         let Some((key, raw)) = line.split_once(':') else {
             index += 1;
             continue;
@@ -2393,8 +2316,8 @@ fn parse_yaml_lines(lines: &[&str]) -> BTreeMap<String, YamlValue> {
             result.insert(key.to_string(), YamlValue::Array(values));
             index = cursor;
         } else if raw.starts_with('[') && raw.ends_with(']') {
-            let values = raw[1..raw.len() - 1]
-                .split(',')
+            let values = split_inline_list(&raw[1..raw.len() - 1])
+                .into_iter()
                 .map(|item| unquote(item.trim()))
                 .filter(|item| !item.is_empty())
                 .collect();
@@ -2415,6 +2338,30 @@ fn parse_yaml_lines(lines: &[&str]) -> BTreeMap<String, YamlValue> {
         }
     }
     result
+}
+
+/// Items of `[a, "b, c"]`: a comma inside quotes is part of its item.
+fn split_inline_list(list: &str) -> Vec<&str> {
+    let mut items = Vec::new();
+    let mut start = 0;
+    let mut quote = None;
+    let mut escaped = false;
+    for (index, character) in list.char_indices() {
+        match quote {
+            Some('"') if escaped => escaped = false,
+            Some('"') if character == '\\' => escaped = true,
+            Some(open) if character == open => quote = None,
+            Some(_) => {}
+            None if character == ',' => {
+                items.push(&list[start..index]);
+                start = index + 1;
+            }
+            None if matches!(character, '"' | '\'') && list[start..index].trim().is_empty() => quote = Some(character),
+            None => {}
+        }
+    }
+    items.push(&list[start..]);
+    items
 }
 
 fn render_document(fields: &BTreeMap<String, YamlValue>, body: &str) -> String {
@@ -2645,13 +2592,14 @@ fn field_strings(fields: &BTreeMap<String, YamlValue>, key: &str) -> Vec<String>
 }
 
 fn parse_state(value: Option<&str>) -> TaskState {
-    match value.unwrap_or("").trim().to_ascii_lowercase().as_str() {
-        "cancelada" | "cancelled" => TaskState::Cancelled,
-        "en progreso" | "in progress" => TaskState::InProgress,
-        "finalizada" | "completed" => TaskState::Completed,
-        "bloqueada" | "blocked" => TaskState::Blocked,
+    let value = value.unwrap_or_default();
+    TaskState::from_name(value).unwrap_or_else(|| match value.trim().to_ascii_lowercase().as_str() {
+        "cancelled" => TaskState::Cancelled,
+        "in progress" => TaskState::InProgress,
+        "completed" => TaskState::Completed,
+        "blocked" => TaskState::Blocked,
         _ => TaskState::Pending,
-    }
+    })
 }
 fn parse_priority(value: Option<&str>) -> TaskPriority {
     match value.unwrap_or("").trim().to_ascii_lowercase().as_str() {
@@ -2779,7 +2727,6 @@ fn empty_snapshot(library_id: &str) -> TaskManagerLibrarySnapshotDto {
         library_id: library_id.to_string(),
         users: Vec::new(),
         boards: Vec::new(),
-        groups: Vec::new(),
         tickets: Vec::new(),
         comments: Vec::new(),
         generation: 1,
@@ -2882,34 +2829,47 @@ mod tests {
     }
 
     #[test]
-    fn shared_metadata_resolves_legacy_group_names_to_stable_ids() {
-        let mut metadata = BTreeMap::new();
+    fn shared_metadata_keeps_the_name_order_and_workflows_of_the_library() {
+        let mut metadata = SharedMetadata::default();
         merge_shared_metadata(
             &mut metadata,
             &serde_json::json!({
-                "boards": [{ "name": "default", "color": "#2e6db0" }],
-                "groups": [{ "name": "Proximo Q", "board": "default", "color": "#2e6db0" }]
+                "boards": [{ "id": "acme", "name": "Acme - Sprint 6" }, { "id": "default", "name": "default" }],
+                "workflows": [
+                    { "id": "salida", "name": "Salida", "start": "a", "nodes": [{ "id": "a", "type": "step", "label": "Validar" }] },
+                    { "id": "roto", "name": "Roto", "start": "a", "nodes": [] },
+                    { "id": "salida", "name": "Repetido", "start": "a", "nodes": [{ "id": "a", "type": "step", "label": "Validar" }] },
+                ],
             }),
         );
+        let acme = &metadata.boards["acme"];
+        assert_eq!((acme.name.as_deref(), acme.order), (Some("Acme - Sprint 6"), Some(0)));
+        assert_eq!(metadata.workflows.iter().map(|workflow| workflow.name.as_str()).collect::<Vec<_>>(), ["Salida"]);
 
-        let group_id = resolve_group_reference(&metadata, "default", Some("Proximo Q"));
-        assert!(group_id.as_deref().is_some_and(|id| id.starts_with("legacy-group-")));
+        // A file from before the boards had an order.
+        let mut legacy = SharedMetadata::default();
+        merge_shared_metadata(&mut legacy, &serde_json::json!({ "boards": [{ "name": "work" }], "groups": [{ "name": "Sprint" }] }));
+        assert_eq!(legacy.boards["work"].order, None);
     }
 
     #[test]
-    fn removed_group_reference_is_unassigned() {
-        let mut metadata = BTreeMap::new();
-        merge_shared_metadata(
-            &mut metadata,
-            &serde_json::json!({
-                "groups": [{ "name": "Proximo Q", "board": "default" }]
-            }),
-        );
+    fn a_task_of_an_old_blocked_column_is_blocked() {
+        let state = |source: &str| ticket_state(&parse_frontmatter(source).0);
+        assert_eq!(state("---\nestado: Pendiente\nequipo: Bloqueado\n---\n"), TaskState::Blocked);
+        assert_eq!(state("---\nestado: Pendiente\nequipo: Sprint actual\n---\n"), TaskState::Pending);
+        assert_eq!(state("---\nestado: Completado\nequipo: Bloqueado\n---\n"), TaskState::Completed);
+    }
 
-        assert_eq!(
-            resolve_group_reference(&metadata, "default", Some("Del Q")),
-            None
+    #[test]
+    fn lists_keep_commas_inside_quotes_and_nested_values_are_not_properties() {
+        let (fields, _) = parse_frontmatter(
+            "---\nworkflow_history: [\"2026-10-01T10:00:00Z|decision|ok|Sí, con \\\"cambios\\\"\", O'Brien, 'a, b']\nhistorial:\n  - node: uno\n    estado: Finalizada\nestado: Pendiente\n---\n",
         );
+        assert_eq!(
+            field_strings(&fields, "workflow_history"),
+            ["2026-10-01T10:00:00Z|decision|ok|Sí, con \"cambios\"", "O'Brien", "a, b"]
+        );
+        assert_eq!(field_string(&fields, "estado").as_deref(), Some("Pendiente"));
     }
 
     #[test]
@@ -2954,7 +2914,6 @@ mod tests {
                 library_id: "library".into(),
                 ticket_id: "ticket-metadata".into(),
                 board_id: "default".into(),
-                group_id: Some("backlog".into()),
                 title: "Metadata".into(),
                 state: TaskState::Pending,
                 priority: TaskPriority::High,
@@ -2982,21 +2941,12 @@ mod tests {
             started_at_unix_ms: None,
             closed_at_unix_ms: None,
             block_note: None,
+            workflow: None,
         };
         let snapshot = TaskManagerLibrarySnapshotDto {
             library_id: "library".into(),
             users: vec![],
             boards: vec![],
-            groups: vec![TaskGroupDto {
-                library_id: "library".into(),
-                group_id: "backlog".into(),
-                board_id: "default".into(),
-                name: "Backlog".into(),
-                color: "#2e6db0".into(),
-                revision: 1,
-                order: 0,
-                kind: None,
-            }],
             tickets: vec![ticket.clone()],
             comments: vec![],
             generation: 1,
@@ -3004,7 +2954,7 @@ mod tests {
         };
         let content = render_ticket(&ticket, &snapshot, None, &path, &HashMap::new()).unwrap();
         let (frontmatter, body) = parse_frontmatter(&content);
-        assert_eq!(field_string(&frontmatter, "equipo").as_deref(), Some("Backlog"));
+        assert_eq!(field_string(&frontmatter, "equipo"), None);
         let mut documents = HashMap::new();
         documents.insert(
             "task-manager/tasks/default/metadata.md".into(),
@@ -3018,11 +2968,7 @@ mod tests {
         );
         let index_path = workspace.active.join("defaultTaskIndex.md");
         let mut index_fields = BTreeMap::new();
-        set_array(
-            &mut index_fields,
-            "groups",
-            &["Backlog|#2e6db0|1|group-backlog".into()],
-        );
+        set_string(&mut index_fields, "color", "#D9B44A");
         let index_content = render_document(&index_fields, "");
         let (index_frontmatter, index_body) = parse_frontmatter(&index_content);
         let index_logical_path = logical_path(&workspace.library_root, &index_path).unwrap();
@@ -3039,7 +2985,7 @@ mod tests {
 
         let hydrated = hydrate_snapshot("library", &workspace, &documents, &HashMap::new()).unwrap();
         let hydrated_ticket = &hydrated.tickets[0];
-        assert_eq!(hydrated_ticket.summary.group_id.as_deref(), Some("group-backlog"));
+        assert_eq!(hydrated.boards[0].color, "#D9B44A");
         assert_eq!(hydrated_ticket.start_date, ticket.start_date);
         assert_eq!(hydrated_ticket.end_date, ticket.end_date);
         assert!(!hydrated_ticket.dynamic_end_date);
@@ -3100,7 +3046,6 @@ mod tests {
                 library_id: "library".into(),
                 ticket_id: "ticket".into(),
                 board_id: "default".into(),
-                group_id: None,
                 title: "Pago de tarjetas".into(),
                 state: TaskState::Pending,
                 priority: TaskPriority::Medium,
@@ -3128,6 +3073,7 @@ mod tests {
             started_at_unix_ms: None,
             closed_at_unix_ms: None,
             block_note: None,
+            workflow: None,
         };
         let comment = |id: &str, minute: i64, body: &str| TaskCommentDto {
             library_id: "library".into(),
@@ -3187,11 +3133,11 @@ mod tests {
         let ticket = archived_ticket_for_test(route);
         let old_path = workspace.library_root.join(route);
 
-        let kept = choose_ticket_path(&workspace, &ticket, Some(&old_path), Some(route), false)
+        let kept = choose_ticket_path(&workspace, &ticket, Some(&old_path), Some(route), false, false)
             .expect("path");
         assert_eq!(kept, old_path);
 
-        let archived = choose_ticket_path(&workspace, &ticket, Some(&old_path), Some(route), true)
+        let archived = choose_ticket_path(&workspace, &ticket, Some(&old_path), Some(route), true, false)
             .expect("path");
         assert_eq!(archived, workspace.finished.join(SUBTASKS).join("Hecha.md"));
     }
@@ -3214,6 +3160,7 @@ mod tests {
                     Some(&old_path),
                     Some(&route),
                     state_changed,
+                    false,
                 )
                 .expect("path");
                 assert_eq!(restored, workspace.active.join("work").join("Hecha.md"), "{folder}");
@@ -3237,7 +3184,6 @@ mod tests {
                 library_id: "library".into(),
                 ticket_id: "ticket-done".into(),
                 board_id: "default".into(),
-                group_id: None,
                 title: "Hecha".into(),
                 state: TaskState::Completed,
                 priority: TaskPriority::Medium,
@@ -3265,6 +3211,7 @@ mod tests {
             started_at_unix_ms: None,
             closed_at_unix_ms: None,
             block_note: None,
+            workflow: None,
         }
     }
 
@@ -3309,7 +3256,6 @@ mod tests {
                 library_id: "library".into(),
                 ticket_id: "ticket-new".into(),
                 board_id: "default".into(),
-                group_id: None,
                 title: "Nueva".into(),
                 state: TaskState::Pending,
                 priority: TaskPriority::Medium,
@@ -3338,6 +3284,7 @@ mod tests {
             started_at_unix_ms: None,
             closed_at_unix_ms: None,
             block_note: None,
+            workflow: None,
         };
         let comment = TaskCommentDto {
             library_id: "library".into(),
@@ -3534,54 +3481,87 @@ parent: \"[[borrada]]\"
         assert!(TaskPriority::Overdue > TaskPriority::Urgent);
     }
 
-    #[test]
-    fn the_running_time_block_note_column_kind_and_board_calendar_survive_a_reload() {
-        use notia_backend_core::task_manager_tools::{TaskBoardMemberDto, TaskBoardPlanDto, TaskBoardProjectDto, TaskColumnKind};
-        use notia_backend_core::{
-            TaskManagerContextDto, TaskManagerMutationPort, TaskMutationApplyRequestDto, TaskMutationDto,
-            TaskMutationRequestDto, TaskUpdateFieldsDto,
-        };
-        let library_root = std::env::temp_dir().join(format!("notia-task-plan-{}", uuid::Uuid::new_v4()));
-        let root = library_root.join(PRIMARY_ROOT);
-        std::fs::create_dir_all(root.join("work")).expect("board");
-        std::fs::write(
-            root.join(SHARED_METADATA_FILE),
-            r##"{"version":1,"boards":[{"name":"work","color":"#2e6db0"}],"groups":[{"name":"Espera","color":"#FF6B6B","board":"work"}]}"##,
-        )
-        .expect("metadata");
-        std::fs::write(
-            root.join("work").join("Informe.md"),
-            "---\ntarea: Informe\ntablero: work\nequipo: Espera\nestado: Pendiente\nasignados: [Doris]\n---\nDetalle\n\n## Comentario - 12/09/2026 13:11\nNota\n",
-        )
-        .expect("ticket");
-        let registry = LibraryBindingRegistry::default();
-        registry.register_desktop_root("library-plan", &library_root).expect("binding");
-        let store = Arc::new(MarkdownTaskManagerStore::new("library-plan".to_string(), registry, Arc::new(Mutex::new(()))));
-        let manager = notia_backend_core::PersistentTaskManager::open("library-plan", store.clone()).expect("manager");
-        let context = TaskManagerContextDto::new("library-plan", OWNER_USER_ID).expect("context");
-        let initial = manager.read_snapshot(&context).expect("snapshot");
-        let ticket_id = initial.tickets[0].summary.ticket_id.clone();
-        let group = initial.groups[0].clone();
-        let apply = |key: &str, mutation: TaskMutationDto| {
-            manager
+    /// A library on disk with a manager over it, as the commands open it.
+    struct TestLibrary {
+        id: String,
+        root: PathBuf,
+        store: Arc<MarkdownTaskManagerStore>,
+        manager: notia_backend_core::PersistentTaskManager,
+        context: notia_backend_core::TaskManagerContextDto,
+    }
+
+    impl TestLibrary {
+        fn open(name: &str, files: &[(&str, &str)]) -> Self {
+            let id = format!("library-{name}");
+            let root = std::env::temp_dir().join(format!("notia-task-{name}-{}", uuid::Uuid::new_v4()));
+            for (path, content) in files {
+                let path = root.join(PRIMARY_ROOT).join(path);
+                std::fs::create_dir_all(path.parent().expect("folder")).expect("folder");
+                std::fs::write(path, content).expect("file");
+            }
+            let registry = LibraryBindingRegistry::default();
+            registry.register_desktop_root(&id, &root).expect("binding");
+            let store = Arc::new(MarkdownTaskManagerStore::new(id.clone(), registry, Arc::new(Mutex::new(()))));
+            let manager = notia_backend_core::PersistentTaskManager::open(&id, store.clone()).expect("manager");
+            let context = notia_backend_core::TaskManagerContextDto::new(&id, OWNER_USER_ID).expect("context");
+            Self { id, root, store, manager, context }
+        }
+
+        fn apply(&self, mutation: notia_backend_core::TaskMutationDto) {
+            use notia_backend_core::{TaskManagerMutationPort, TaskMutationApplyRequestDto, TaskMutationRequestDto};
+            let key = uuid::Uuid::new_v4().to_string();
+            self.manager
                 .preview_mutation(&TaskMutationRequestDto {
-                    context: context.clone(),
-                    operation_id: format!("op-{key}"),
-                    idempotency_key: format!("idem-{key}"),
+                    context: self.context.clone(),
+                    operation_id: key.clone(),
+                    idempotency_key: key.clone(),
                     mutation,
                 })
                 .expect("preview");
-            manager
+            self.manager
                 .apply_mutation(&TaskMutationApplyRequestDto {
-                    context: context.clone(),
-                    operation_id: format!("op-{key}"),
-                    idempotency_key: format!("idem-{key}"),
+                    context: self.context.clone(),
+                    operation_id: key.clone(),
+                    idempotency_key: key,
                     confirmed: true,
                 })
                 .expect("apply");
-        };
-        apply("ticket", TaskMutationDto::UpdateTicket {
-            ticket_id: ticket_id.clone(),
+        }
+
+        /// What another start of the app reads.
+        fn reload(&self) -> TaskManagerLibrarySnapshotDto {
+            self.store.load(&self.id).expect("workspace loads").expect("snapshot")
+        }
+
+        fn file(&self, path: &str) -> PathBuf {
+            self.root.join(PRIMARY_ROOT).join(path)
+        }
+    }
+
+    impl Drop for TestLibrary {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn ticket_named<'a>(snapshot: &'a TaskManagerLibrarySnapshotDto, title: &str) -> &'a TaskTicketDto {
+        snapshot.tickets.iter().find(|ticket| ticket.summary.title == title).expect(title)
+    }
+
+    #[test]
+    fn the_running_time_block_note_and_board_calendar_survive_a_reload() {
+        use notia_backend_core::task_manager_tools::{TaskBoardMemberDto, TaskBoardPlanDto, TaskBoardProjectDto};
+        use notia_backend_core::{TaskMutationDto, TaskUpdateFieldsDto};
+        let library = TestLibrary::open("plan", &[
+            (SHARED_METADATA_FILE, r##"{"version":1,"boards":[{"name":"work","color":"#2e6db0"}]}"##),
+            (
+                "work/Informe.md",
+                "---\ntarea: Informe\ntablero: work\nequipo: Espera\nestado: Pendiente\nasignados: [Doris]\n---\nDetalle\n\n## Comentario - 12/09/2026 13:11\nNota\n",
+            ),
+        ]);
+        let ticket_id = library.reload().tickets[0].summary.ticket_id.clone();
+        library.apply(TaskMutationDto::UpdateTicket {
+            ticket_id,
             fields: TaskUpdateFieldsDto {
                 state: Some(TaskState::InProgress),
                 started_at_unix_ms: Some(Some(1_792_000_000_000)),
@@ -3589,17 +3569,10 @@ parent: \"[[borrada]]\"
                 ..TaskUpdateFieldsDto::default()
             },
         });
-        apply("group", TaskMutationDto::UpdateGroup {
-            board_id: "work".into(),
-            group_id: group.group_id.clone(),
-            name: group.name.clone(),
-            color: group.color.clone(),
-            column_kind: Some(TaskColumnKind::Blocked),
-        });
         let mut plan = TaskBoardPlanDto::default();
         plan.sprint_weeks = 3;
         plan.day_end_minutes = 17 * 60;
-        apply("plan", TaskMutationDto::UpdateBoard {
+        library.apply(TaskMutationDto::UpdateBoard {
             board_id: "work".into(),
             name: None,
             color: None,
@@ -3607,7 +3580,7 @@ parent: \"[[borrada]]\"
             activity_hours_per_day: None,
             plan: Some(plan.clone()),
         });
-        apply("people", TaskMutationDto::UpdateBoardPeople {
+        library.apply(TaskMutationDto::UpdateBoardPeople {
             board_id: "work".into(),
             members: Some(vec![TaskBoardMemberDto { name: "Doris".into(), color: "#A78BFA".into(), is_owner: false }]),
             projects: Some(vec![TaskBoardProjectDto { name: "Remesas".into(), color: "#4FD1C5".into() }]),
@@ -3615,20 +3588,94 @@ parent: \"[[borrada]]\"
             removed_projects: Vec::new(),
         });
 
-        let ticket_file = std::fs::read_to_string(root.join("work").join("Informe.md")).expect("ticket file");
+        let ticket_file = std::fs::read_to_string(library.file("work/Informe.md")).expect("ticket file");
         assert!(ticket_file.contains("inicioProgreso:"), "{ticket_file}");
         assert!(ticket_file.contains("bloqueo: \"Esperando la librería\""), "{ticket_file}");
-        let snapshot = store.load("library-plan").expect("workspace loads").expect("snapshot");
+        // A column of the old boards stays in the note as it was.
+        assert!(ticket_file.contains("equipo: \"Espera\""), "{ticket_file}");
+        let snapshot = library.reload();
         let ticket = &snapshot.tickets[0];
         assert_eq!(ticket.started_at_unix_ms, Some(1_792_000_000_000));
         assert_eq!(ticket.block_note.as_deref(), Some("Esperando la librería"));
-        assert_eq!(snapshot.groups[0].kind, Some(TaskColumnKind::Blocked));
         let config = &snapshot.config.boards["work"];
         assert_eq!(config.plan.as_ref(), Some(&plan));
         assert_eq!(config.members.as_ref().map(Vec::len), Some(1));
         assert_eq!(config.projects.as_ref().map(|projects| projects[0].name.as_str()), Some("Remesas"));
         assert_eq!(snapshot.config.activity_hours_per_day["work"], 8.0);
-        let _ = std::fs::remove_dir_all(library_root);
+    }
+
+    #[test]
+    fn boards_keep_their_name_and_order_and_a_moved_task_its_folder() {
+        use notia_backend_core::TaskMutationDto;
+        let note = |title: &str, board: &str, extra: &str| {
+            format!("---\ntarea: {title}\ntablero: {board}\nestado: Pendiente\n{extra}---\nDetalle\n\n## Comentario - 12/09/2026 13:11\nNota\n")
+        };
+        let library = TestLibrary::open("boards", &[
+            ("work/Informe #1.md", &note("\"Informe #1\"", "work", "")),
+            ("casa/Informe #1.md", &note("\"Informe #1\"", "casa", "")),
+            ("subTasks/Paso.md", &note("Paso", "work", "parent: \"[[Informe #1]]\"\n")),
+        ]);
+        let before = library.reload();
+        assert_eq!(before.boards.iter().map(|board| board.board_id.as_str()).collect::<Vec<_>>(), ["casa", "default", "work"]);
+        let parent = before.tickets.iter().find(|ticket| ticket.summary.logical_path.contains("/work/")).unwrap();
+        assert_eq!(ticket_named(&before, "Paso").summary.parent_ticket_id.as_ref(), Some(&parent.summary.ticket_id));
+        let parent_id = parent.summary.ticket_id.clone();
+        library.apply(TaskMutationDto::ReorderBoards { board_ids: vec!["work".into(), "casa".into(), "default".into()] });
+        library.apply(TaskMutationDto::UpdateBoard {
+            board_id: "work".into(),
+            name: Some("Acme - Sprint 6".into()),
+            color: None,
+            context: None,
+            activity_hours_per_day: None,
+            plan: None,
+        });
+        library.apply(TaskMutationDto::MoveTicket { ticket_id: parent_id.clone(), board_id: "casa".into(), order: None });
+
+        let snapshot = library.reload();
+        let mut boards = snapshot.boards.clone();
+        boards.sort_by_key(|board| board.order);
+        assert_eq!(
+            boards.iter().map(|board| (board.board_id.as_str(), board.name.as_str())).collect::<Vec<_>>(),
+            [("work", "Acme - Sprint 6"), ("casa", "casa"), ("default", "default")]
+        );
+        assert!(!library.file("work/Informe #1.md").exists());
+        assert!(library.file("casa/Informe #1 (2).md").is_file());
+        let step = ticket_named(&snapshot, "Paso");
+        assert_eq!((step.summary.board_id.as_str(), step.summary.parent_ticket_id.as_ref()), ("casa", Some(&parent_id)));
+        assert_eq!(step.summary.logical_path, format!("{PRIMARY_ROOT}/subTasks/Paso.md"));
+    }
+
+    #[test]
+    fn a_workflow_and_what_was_done_survive_a_reload() {
+        use notia_backend_core::{TaskMutationDto, TaskUpdateFieldsDto};
+        let library = TestLibrary::open("workflow", &[(
+            "work/Ticket.md",
+            "---\ntarea: Ticket\ntablero: work\nworkflow: salida\n---\nDetalle\n\n## Comentario - 12/09/2026 13:11\nNota\n",
+        )]);
+        let workflow: TaskWorkflowDto = serde_json::from_value(serde_json::json!({
+            "id": "salida", "name": "Salida", "start": "ok",
+            "nodes": [{ "id": "ok", "type": "decision", "label": "¿Va?", "branches": [{ "label": "Sí, \"todo\"" }, { "label": "No" }] }],
+        }))
+        .expect("workflow");
+        library.apply(TaskMutationDto::SaveWorkflow { workflow: workflow.clone() });
+        let ticket = library.reload().tickets[0].clone();
+        // The note only named the workflow: it is at the first step.
+        let state = ticket.workflow.expect("workflow");
+        assert_eq!(state.current.as_deref(), Some("ok"));
+        let done = notia_backend_core::task_workflow::advance(&workflow, &state, Some("Sí, \"todo\""), 1_792_000_000_000).expect("advance");
+        library.apply(TaskMutationDto::UpdateTicket {
+            ticket_id: ticket.summary.ticket_id,
+            fields: TaskUpdateFieldsDto { workflow: Some(Some(done.clone())), ..TaskUpdateFieldsDto::default() },
+        });
+        let snapshot = library.reload();
+        assert_eq!(snapshot.config.workflows, vec![workflow]);
+        assert_eq!(snapshot.tickets[0].workflow.as_ref(), Some(&done));
+        library.apply(TaskMutationDto::UpdateTicket {
+            ticket_id: snapshot.tickets[0].summary.ticket_id.clone(),
+            fields: TaskUpdateFieldsDto { workflow: Some(None), ..TaskUpdateFieldsDto::default() },
+        });
+        assert_eq!(library.reload().tickets[0].workflow, None);
+        assert!(!std::fs::read_to_string(library.file("work/Ticket.md")).expect("note").contains("workflow"));
     }
 
     #[test]
@@ -3642,7 +3689,7 @@ parent: \"[[borrada]]\"
         std::fs::create_dir_all(root.join("work")).expect("board");
         std::fs::write(
             root.join(SHARED_METADATA_FILE),
-            r##"{"version":1,"boards":[{"name":"work","color":"#2e6db0"}],"groups":[{"name":"Sprint","color":"#4FD1C5","board":"work"}]}"##,
+            r##"{"version":1,"boards":[{"name":"work","color":"#2e6db0"}]}"##,
         )
         .expect("metadata");
         for title in ["Hecha", "Descartada"] {
@@ -3707,7 +3754,6 @@ parent: \"[[borrada]]\"
             let task = view.tasks.iter().find(|task| task.title == title).expect(title);
             assert_eq!(task.state, TaskState::Pending);
             assert_eq!(task.board, "work");
-            assert_eq!(task.group, "Sprint");
             assert_eq!(task.file_path, format!("{PRIMARY_ROOT}/work/{title}.md"));
             assert!(view.panel_paths["work"].contains(&task.file_path), "{title}");
         }

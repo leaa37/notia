@@ -289,26 +289,28 @@ fn task_tools(guidance: &mut Guidance) {
     guidance.push_if(&["read_all_task_tickets"], "Si el usuario pide todos los tickets, un inventario, un conteo o un resumen completo, llamá read_all_task_tickets y recorré las páginas mientras hasMore sea true. Una búsqueda devuelve coincidencias parciales y nunca sirve para afirmar que encontraste todos.");
     guidance.push_if(
         &["get_task_board_settings", "set_task_people", "set_task_project", "set_task_time"],
-        "Para estimar, asignar personas o proyectos, cronometrar, bloquear o encadenar tareas usá las herramientas del tablero (set_task_time, set_task_people, set_task_project, start_task_timer, pause_task_timer, set_task_block_note, set_task_dependencies, toggle_task_subtask, move_task_group, change_task_state): siguen las mismas reglas que la pantalla. Solo se asignan personas del tablero: consultá get_task_board_settings y, si falta alguien, proponé add_task_board_member. La jornada, los sprints y las divisiones se cambian con update_task_board_calendar.",
+        "Para estimar, asignar personas o proyectos, cronometrar, bloquear o encadenar tareas usá las herramientas del tablero (set_task_time, set_task_people, set_task_project, start_task_timer, pause_task_timer, set_task_block_note, set_task_dependencies, toggle_task_subtask, change_task_state, move_task_board): siguen las mismas reglas que la pantalla. Solo se asignan personas del tablero: consultá get_task_board_settings y, si falta alguien, proponé add_task_board_member. La jornada, los sprints y las divisiones se cambian con update_task_board_calendar.",
+    );
+    guidance.push_if(
+        &["get_task_workflow"],
+        "Un workflow es una lista de pasos y decisiones que sigue una tarea. Antes de avanzar uno leé get_task_workflow con el ticketId: dice el paso actual y las respuestas posibles. advance_task_workflow completa el paso, responde la decisión con branch o salta con stepId; el avance del workflow no cambia el estado de la tarea, así que si el usuario quiere las dos cosas usá también change_task_state.",
     );
     guidance.push_if(
         &["get_task_board_plan"],
         "Para fechas de inicio y fin, quién está cargado, holguras, ruta crítica o cuándo termina un sprint o un Q, usá get_task_board_plan: el plan lo calcula Notia con la jornada, las dependencias y una tarea por persona; no calcules fechas por tu cuenta.",
     );
-    guidance.push_if(&["get_task_board_summary"], "Para cuántos tickets hay por grupo, estado o prioridad usá get_task_board_summary; no cuentes leyendo los archivos del tablero.");
+    guidance.push_if(&["get_task_board_summary"], "Para cuántos tickets hay por estado o prioridad usá get_task_board_summary; no cuentes leyendo los archivos del tablero.");
     guidance.push("Para resúmenes por persona, revisá cada ticket de forma independiente y relevá todos los nombres asociados a trabajo en metadatos, título y cuerpo. Una tarea puede aparecer bajo más de una persona; si no se puede saber si alguien tiene trabajo asignado, indicalo como ambiguo.");
     guidance.push_if(&["set_task_people"], "Si en una conversación (un chat, un mensaje, una reunión) alguien dice que no es responsable de un ticket o que lo es otra persona, no sigas citando la asignación vieja: proponé corregir las personas del ticket con set_task_people.");
     guidance.push_if(&["read_task_tickets"], "Si piden el detalle de tickets encontrados, llamá read_task_tickets una sola vez con todos sus ticketIds antes de responder y usá una sección por ticket. Las subtareas enlazadas se incluyen en la lectura: explicá la relación padre-subtarea.");
-    guidance.push_if(&["get_task_manager_options"], "Obtené boardId y groupId con get_task_manager_options, que devuelve los grupos (columnas) de cada tablero en el orden en que se ven; estados válidos: Pendiente, En progreso, Bloqueada, Finalizada y Cancelada; prioridades: Baja, Media, Alta, Urgente y Atrasado (la más urgente: una tarea que ya se pasó de su fecha).");
+    guidance.push_if(&["get_task_manager_options"], "Obtené boardId con get_task_manager_options, que devuelve los tableros en el orden en que se ven. Las columnas de un tablero son los estados de las tareas y son las mismas en todos: mover una tarea de columna es cambiar su estado con change_task_state; no se pueden crear, renombrar ni borrar columnas. Estados válidos: Pendiente, En progreso, Bloqueada, Finalizada y Cancelada (el tablero los muestra como Bloqueado, Completado y Cancelado); prioridades: Baja, Media, Alta, Urgente y Atrasado (la más urgente: una tarea que ya se pasó de su fecha).");
     guidance.push_if(&["add_task_comment"], "Si el usuario pide comentar un ticket de Task Manager, usá add_task_comment; nunca reemplaces el documento para simular un comentario.");
     guidance.push_if(&["update_task_comment", "delete_task_comment"], "Para corregir o borrar un comentario de un ticket, leé el ticket con read_task_tickets y tomá el commentId del comentario exacto; después usá update_task_comment con el texto nuevo completo o delete_task_comment. Si más de un comentario puede ser el que pide el usuario, preguntá cuál. Nunca cambies un comentario reemplazando el contenido del ticket ni editando su archivo.");
-    guidance.push_if(&["create_task_group", "delete_task_group"], "Para crear un grupo, el nombre y el color hexadecimal deben estar definidos por el usuario. create_task_group lo agrega al final del tablero y el backend genera su id: nunca le pidas al usuario que lo cree desde el tablero. Solo se puede eliminar un grupo sin tickets asignados; nunca reasignes ni muevas tickets para lograrlo.");
-    guidance.push_if(&["update_task_group", "reorder_task_groups"], "Para renombrar un grupo o cambiar su color usá update_task_group, que conserva su id, su posición y sus tickets. Para cambiar el orden de las columnas usá reorder_task_groups con los groupId de todos los grupos del tablero, de izquierda a derecha.");
-    if guidance.has_any(&["create_task_ticket", "update_task_group"]) {
-        guidance.push("Los tableros, grupos y tickets se modifican solo con las herramientas de Task Manager: nunca edites con herramientas de documentos los índices del tablero (archivos *TaskIndex.md), que Notia reescribe en cada cambio, ni el frontmatter de un ticket.");
+    if guidance.has("create_task_ticket") {
+        guidance.push("Los tableros y tickets se modifican solo con las herramientas de Task Manager: nunca edites con herramientas de documentos los índices del tablero (archivos *TaskIndex.md), que Notia reescribe en cada cambio, ni el frontmatter de un ticket.");
     }
     if guidance.has("create_task_ticket") {
-        guidance.push("Política de no invención: si hay dudas sobre el ticket exacto, el alcance, el título, el contenido, el grupo, el estado o la prioridad, no elijas valores por tu cuenta. Buscá primero y, si la evidencia no determina un único valor, pedí una aclaración.");
+        guidance.push("Política de no invención: si hay dudas sobre el ticket exacto, el alcance, el título, el contenido, el tablero, el estado o la prioridad, no elijas valores por tu cuenta. Buscá primero y, si la evidencia no determina un único valor, pedí una aclaración.");
         guidance.push("Ejecutá una herramienta de mutación por cambio y nunca agrupes escrituras en una misma ronda. Antes de mutar un ticket existente identificalo con search_task_tickets; si hay más de una coincidencia razonable, preguntá cuál es.");
         guidance.push("Si el usuario rechaza una confirmación, no reintentes ni ejecutes acciones alternativas salvo que lo pida expresamente.");
     }
@@ -349,7 +351,7 @@ fn library(guidance: &mut Guidance, context: &BackendRequestContext, today: &str
     guidance.push("Reutilizá los resultados obtenidos: no repitas una búsqueda ni una lectura con los mismos argumentos. Cuando tengas evidencia suficiente, respondé.");
     guidance.push_if(&["replace_library_document"], "Podés crear, reemplazar o eliminar documentos, pero cada escritura requiere una confirmación individual. Identificá el documento de forma unívoca (documentId de una búsqueda) antes de modificarlo o eliminarlo.");
     guidance.push_if(&["move_library_entry"], "Para ordenar la biblioteca usá move_library_entry: mueve un archivo o una carpeta entera a otra carpeta o subcarpeta (la crea si no existe) sin reescribir su contenido. No muevas un archivo copiándolo con create_library_note y borrándolo después.");
-    guidance.push_if(&["search_task_tickets"], "Para tickets, grupos y tableros de Task Manager usá sus herramientas, no la búsqueda ni la lectura de documentos.");
+    guidance.push_if(&["search_task_tickets"], "Para tickets y tableros de Task Manager usá sus herramientas, no la búsqueda ni la lectura de documentos.");
     task_tools(guidance);
     routine_tools(guidance);
     let transversal = guidance.has("save_finance_expense") || guidance.has("get_finance_month");
@@ -484,19 +486,14 @@ mod tests {
                 "get_task_manager_options",
                 "get_task_board_summary",
                 "create_task_ticket",
-                "create_task_group",
-                "update_task_group",
-                "reorder_task_groups",
-                "delete_task_group",
                 "update_task_comment",
                 "delete_task_comment",
             ]),
             None,
             "2026-09-28",
         );
-        assert!(with_tasks.contains("reorder_task_groups con los groupId de todos los grupos"));
+        assert!(with_tasks.contains("mover una tarea de columna es cambiar su estado con change_task_state"));
         assert!(with_tasks.contains("tomá el commentId del comentario exacto"));
-        assert!(with_tasks.contains("el backend genera su id"));
         assert!(with_tasks.contains("*TaskIndex.md"));
         assert!(with_tasks.contains("get_task_board_summary"));
         assert!(!with_tasks.contains("Estás en Task Manager"));

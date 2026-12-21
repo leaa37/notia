@@ -25,6 +25,8 @@ png = "0.18"
 jiff = "0.2"
 # Webhook: the tokens of its actions are stored as SHA-256.
 sha2 = "0.10"
+# Properties of the Obsidian notes the Task Manager imports.
+serde_yaml_ng = "0.10"
 
 [dev-dependencies]
 lopdf = "0.45"

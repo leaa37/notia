@@ -266,7 +266,7 @@
     }
   },
   "archive_task": {
-    "description": "Finaliza una tarea (pasa a Completadas), sumando el tiempo que corría. Requiere confirmación visible.",
+    "description": "Finaliza una tarea (pasa a Completado), sumando el tiempo que corría; si no tenía horas dedicadas, toma las estimadas. Requiere confirmación visible.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -323,10 +323,6 @@
                 "Urgente",
                 "Atrasado"
               ]
-            },
-            "groupId": {
-              "type": "string",
-              "description": "groupId devuelto por get_task_manager_options."
             },
             "tags": {
               "type": "array",
@@ -537,45 +533,6 @@
       }
     }
   },
-  "create_task_group": {
-    "description": "Crea un grupo (columna) al final de un tablero con nombre y color hexadecimal definidos por el usuario. El backend genera su id: no hace falta crearlo desde el tablero. Requiere confirmación visible.",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "boardId": {
-          "type": "string",
-          "description": "boardId devuelto por get_task_manager_options."
-        },
-        "name": {
-          "type": "string"
-        },
-        "color": {
-          "type": "string",
-          "pattern": "^#[0-9A-Fa-f]{6}$"
-        },
-        "kind": {
-          "type": "string",
-          "enum": [
-            "notes",
-            "current-sprint",
-            "next-sprint",
-            "next-division",
-            "refine",
-            "review",
-            "blocked",
-            "overdue",
-            "custom"
-          ],
-          "description": "Tipo de columna para el plan: notes (Anotadores, fuera del plan), current-sprint, next-sprint (empieza en el próximo sprint), next-division (empieza en la próxima división, «Próximo Q»), refine, review, blocked (bloquea lo que entra), overdue o custom."
-        }
-      },
-      "required": [
-        "boardId",
-        "name",
-        "color"
-      ]
-    }
-  },
   "create_task_ticket": {
     "description": "Crea un ticket en un tablero. Requiere confirmación visible.",
     "parameters": {
@@ -584,10 +541,6 @@
         "boardId": {
           "type": "string",
           "description": "boardId devuelto por get_task_manager_options."
-        },
-        "groupId": {
-          "type": "string",
-          "description": "groupId devuelto por get_task_manager_options."
         },
         "title": {
           "type": "string"
@@ -640,26 +593,6 @@
           "type": "string"
         }
       }
-    }
-  },
-  "delete_task_group": {
-    "description": "Elimina un grupo (columna) sin tareas abiertas; las finalizadas o canceladas que estaban en él quedan sin columna. Requiere confirmación visible.",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "boardId": {
-          "type": "string",
-          "description": "boardId devuelto por get_task_manager_options."
-        },
-        "groupId": {
-          "type": "string",
-          "description": "groupId devuelto por get_task_manager_options."
-        }
-      },
-      "required": [
-        "boardId",
-        "groupId"
-      ]
     }
   },
   "duplicate_task": {
@@ -792,7 +725,7 @@
     }
   },
   "get_task_board_summary": {
-    "description": "Resume los tickets de un tablero por estado, prioridad y grupo.",
+    "description": "Resume los tickets de un tablero por estado y prioridad.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -807,7 +740,7 @@
     }
   },
   "get_task_manager_options": {
-    "description": "Devuelve tableros, grupos, estados y prioridades válidos con sus IDs.",
+    "description": "Devuelve los tableros con sus IDs, en el orden en que se ven, y los estados y prioridades válidos.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -848,8 +781,8 @@
       }
     }
   },
-  "move_task_group": {
-    "description": "Mueve una tarea al final de otra columna de su tablero, con las reglas del tablero: entrar a una columna «Bloqueado» la bloquea (y suma el tiempo que corría), salir de ella la deja pendiente, y sus subtareas van con ella. Requiere confirmación visible.",
+  "move_task_board": {
+    "description": "Mueve una tarea al final de otro tablero con sus subtareas, las personas y los proyectos que ese tablero no tenía. Las dependencias con tareas del tablero anterior se quitan. Para cambiarla de columna usá change_task_state. Requiere confirmación visible.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -857,14 +790,57 @@
           "type": "string",
           "description": "ticketId devuelto por search_task_tickets, read_all_task_tickets o get_task_board_plan."
         },
-        "groupId": {
+        "boardId": {
           "type": "string",
-          "description": "groupId destino, de get_task_manager_options o get_task_board_settings."
+          "description": "boardId destino, de get_task_manager_options."
         }
       },
       "required": [
         "ticketId",
-        "groupId"
+        "boardId"
+      ]
+    }
+  },
+  "set_task_workflow": {
+    "description": "Inicia un workflow de la biblioteca en una tarea desde su primer paso, o se lo quita. Si ya tenía uno, se pierde su avance. Requiere confirmación visible.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "ticketId": {
+          "type": "string",
+          "description": "ticketId devuelto por search_task_tickets, read_all_task_tickets o get_task_board_plan."
+        },
+        "workflowId": {
+          "type": "string",
+          "description": "workflowId de get_task_workflow; vacío lo quita."
+        }
+      },
+      "required": [
+        "ticketId",
+        "workflowId"
+      ]
+    }
+  },
+  "advance_task_workflow": {
+    "description": "Avanza una tarea en su workflow: sin branch ni stepId completa el paso actual; con branch responde la decisión actual; con stepId la lleva a ese paso. No cambia el estado de la tarea. Requiere confirmación visible.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "ticketId": {
+          "type": "string",
+          "description": "ticketId devuelto por search_task_tickets, read_all_task_tickets o get_task_board_plan."
+        },
+        "branch": {
+          "type": "string",
+          "description": "Respuesta de la decisión actual, tal como la devuelve get_task_workflow."
+        },
+        "stepId": {
+          "type": "string",
+          "description": "stepId de get_task_workflow al que saltar."
+        }
+      },
+      "required": [
+        "ticketId"
       ]
     }
   },
@@ -1152,7 +1128,7 @@
     }
   },
   "restore_task": {
-    "description": "Recupera una tarea finalizada o cancelada: vuelve a su columna como Pendiente. Requiere confirmación visible.",
+    "description": "Recupera una tarea finalizada o cancelada: vuelve como Pendiente. Requiere confirmación visible.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -1266,7 +1242,7 @@
     }
   },
   "search_task_tickets": {
-    "description": "Busca tickets autorizados por texto, estado, prioridad, tablero o grupo. Los atrasados (vencidos) se piden con priorities: [\"Atrasado\"]; Atrasado es una prioridad, no un estado. Devuelve ticketId y metadata, no el cuerpo completo.",
+    "description": "Busca tickets autorizados por texto, estado, prioridad o tablero. Los atrasados (vencidos) se piden con priorities: [\"Atrasado\"]; Atrasado es una prioridad, no un estado. Devuelve ticketId y metadata, no el cuerpo completo.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -1281,10 +1257,6 @@
         "boardId": {
           "type": "string",
           "description": "boardId devuelto por get_task_manager_options."
-        },
-        "groupId": {
-          "type": "string",
-          "description": "groupId devuelto por get_task_manager_options."
         },
         "states": {
           "type": "array",
@@ -1629,10 +1601,6 @@
                 "Atrasado"
               ]
             },
-            "groupId": {
-              "type": "string",
-              "description": "groupId devuelto por get_task_manager_options."
-            },
             "tags": {
               "type": "array",
               "items": {
@@ -1673,50 +1641,6 @@
       "required": [
         "ticketId",
         "fields"
-      ]
-    }
-  },
-  "update_task_group": {
-    "description": "Renombra un grupo (columna) de un tablero, cambia su color o su tipo; conserva su id, su posición y sus tickets. Enviá name, color, kind o varios: lo que se omite queda igual. Requiere confirmación visible.",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "boardId": {
-          "type": "string",
-          "description": "boardId devuelto por get_task_manager_options."
-        },
-        "groupId": {
-          "type": "string",
-          "description": "groupId devuelto por get_task_manager_options."
-        },
-        "name": {
-          "type": "string",
-          "description": "Nombre nuevo del grupo."
-        },
-        "color": {
-          "type": "string",
-          "pattern": "^#[0-9A-Fa-f]{6}$",
-          "description": "Color hexadecimal nuevo."
-        },
-        "kind": {
-          "type": "string",
-          "enum": [
-            "notes",
-            "current-sprint",
-            "next-sprint",
-            "next-division",
-            "refine",
-            "review",
-            "blocked",
-            "overdue",
-            "custom"
-          ],
-          "description": "Tipo de columna para el plan: notes (Anotadores, fuera del plan), current-sprint, next-sprint (empieza en el próximo sprint), next-division (empieza en la próxima división, «Próximo Q»), refine, review, blocked (bloquea lo que entra), overdue o custom."
-        }
-      },
-      "required": [
-        "boardId",
-        "groupId"
       ]
     }
   },
@@ -2020,30 +1944,6 @@
           "description": "Ids o nombres de todas las tareas de la rutina, en el orden nuevo."
         }
       }
-    }
-  },
-  "reorder_task_groups": {
-    "description": "Define el orden de los grupos (columnas) de un tablero, de izquierda a derecha. groupIds debe incluir exactamente todos los grupos del tablero, cada uno una vez; get_task_manager_options los devuelve en el orden actual. Conserva ids, nombres, colores y tickets. Requiere confirmación visible.",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "boardId": {
-          "type": "string",
-          "description": "boardId devuelto por get_task_manager_options."
-        },
-        "groupIds": {
-          "type": "array",
-          "minItems": 1,
-          "items": {
-            "type": "string"
-          },
-          "description": "groupId de todos los grupos del tablero, en el orden nuevo."
-        }
-      },
-      "required": [
-        "boardId",
-        "groupIds"
-      ]
     }
   },
   "set_routine_completions": {
@@ -4589,7 +4489,7 @@
     }
   },
   "start_task_timer": {
-    "description": "Inicia una tarea: pasa a En progreso y empieza a contar el tiempo dedicado. Requiere confirmación visible.",
+    "description": "Inicia una tarea: pasa a En progreso, primera de su lista, y empieza a contar el tiempo dedicado. Requiere confirmación visible.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -4820,7 +4720,7 @@
     }
   },
   "get_task_board_settings": {
-    "description": "Devuelve el calendario de un tablero (jornada, días, sprint actual y siguiente con fechas, divisiones), sus personas, sus proyectos y sus columnas con groupId, tipo y tareas abiertas.",
+    "description": "Devuelve el calendario de un tablero (jornada, días, sprint actual y siguiente con fechas, divisiones), sus personas, sus proyectos y cuántas tareas tiene en cada estado (columna).",
     "parameters": {
       "type": "object",
       "properties": {
@@ -4832,6 +4732,18 @@
       "required": [
         "boardId"
       ]
+    }
+  },
+  "get_task_workflow": {
+    "description": "Devuelve los workflows de la biblioteca con sus pasos y decisiones y, con ticketId, en qué paso está esa tarea, qué se puede responder y su historial.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "ticketId": {
+          "type": "string",
+          "description": "ticketId devuelto por search_task_tickets, read_all_task_tickets o get_task_board_plan."
+        }
+      }
     }
   },
   "get_task_board_plan": {

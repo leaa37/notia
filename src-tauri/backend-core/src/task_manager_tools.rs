@@ -16,12 +16,12 @@ use super::library_tools::BoundedPage;
 use super::protocol::{MutationPreviewAction, ToolDefinition};
 use super::BackendScope;
 
-pub use crate::task_board_plan::{TaskBoardConfigDto, TaskBoardMemberDto, TaskBoardPlanDto, TaskBoardProjectDto, TaskColumnKind};
+pub use crate::task_board_plan::{TaskBoardConfigDto, TaskBoardMemberDto, TaskBoardPlanDto, TaskBoardProjectDto};
+pub use crate::task_workflow::{TaskWorkflowDto, TaskWorkflowStateDto};
 
 pub const MAX_TASK_BOARDS: usize = 64;
 /// Why a task is blocked, as the card shows it.
 pub const MAX_TASK_BLOCK_NOTE_CHARS: usize = 500;
-pub const MAX_TASK_GROUPS: usize = 512;
 pub const MAX_TASK_TICKETS: usize = 2_000;
 /// Comments a library may hold in total, 100 per ticket on average.
 pub const MAX_TASK_LIBRARY_COMMENTS: usize = MAX_TASK_TICKETS * 100;
@@ -111,19 +111,59 @@ impl TaskManagerContextDto {
 pub enum TaskState {
     #[serde(rename = "Pendiente")]
     Pending,
-    #[serde(rename = "Cancelada")]
+    #[serde(rename = "Cancelada", alias = "Cancelado")]
     Cancelled,
     #[serde(rename = "En progreso")]
     InProgress,
-    #[serde(rename = "Finalizada")]
+    #[serde(rename = "Finalizada", alias = "Completado", alias = "Completada", alias = "Finalizado")]
     Completed,
-    #[serde(rename = "Bloqueada")]
+    #[serde(rename = "Bloqueada", alias = "Bloqueado")]
     Blocked,
 }
 
 impl TaskState {
-    fn is_archived(self) -> bool {
+    /// The columns of every board, left to right.
+    pub const COLUMNS: [Self; 5] = [Self::Pending, Self::InProgress, Self::Blocked, Self::Completed, Self::Cancelled];
+
+    /// Finished or cancelled.
+    pub fn is_archived(self) -> bool {
         matches!(self, Self::Cancelled | Self::Completed)
+    }
+
+    /// How the board names it. The Markdown keeps the serialized name, which
+    /// older versions of the app also read.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pending => "Pendiente",
+            Self::InProgress => "En progreso",
+            Self::Blocked => "Bloqueado",
+            Self::Completed => "Completado",
+            Self::Cancelled => "Cancelado",
+        }
+    }
+
+    /// Names the state in the interface, to give its column a color.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::InProgress => "in-progress",
+            Self::Blocked => "blocked",
+            Self::Completed => "completed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    /// State of a name as people write it (`Completado`, `finalizada`, `Bloqueado`…).
+    pub fn from_name(name: &str) -> Option<Self> {
+        let name = crate::task_board_plan::fold(name);
+        match name.as_str() {
+            "pendiente" | "por hacer" => Some(Self::Pending),
+            "en progreso" | "en curso" => Some(Self::InProgress),
+            "bloqueada" | "bloqueado" => Some(Self::Blocked),
+            "finalizada" | "finalizado" | "completada" | "completado" => Some(Self::Completed),
+            "cancelada" | "cancelado" => Some(Self::Cancelled),
+            _ => None,
+        }
     }
 }
 
@@ -152,9 +192,20 @@ pub struct TaskBoardDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<String>,
     pub revision: u64,
+    /// Place of the board in the Table and the tabs.
+    #[serde(default)]
+    pub order: u32,
 }
 
 impl TaskBoardDto {
+    /// The order people gave the boards, then by name.
+    pub fn shown_order(&self, other: &Self) -> std::cmp::Ordering {
+        self.order
+            .cmp(&other.order)
+            .then_with(|| self.name.to_lowercase().cmp(&other.name.to_lowercase()))
+            .then_with(|| self.board_id.cmp(&other.board_id))
+    }
+
     pub fn validate(&self) -> Result<(), BackendError> {
         validate_id("libraryId", &self.library_id)?;
         validate_id("boardId", &self.board_id)?;
@@ -169,43 +220,10 @@ impl TaskBoardDto {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TaskGroupDto {
-    pub library_id: String,
-    pub group_id: String,
-    pub board_id: String,
-    pub name: String,
-    pub color: String,
-    pub revision: u64,
-    #[serde(default)]
-    pub order: u32,
-    /// What the column means to the planner; `None` until someone sets it
-    /// (then it is recognized by its name).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<TaskColumnKind>,
-}
-
-impl TaskGroupDto {
-    /// Kind of the column: the saved one, or the one its name implies.
-    pub fn column_kind(&self) -> TaskColumnKind {
-        self.kind.unwrap_or_else(|| TaskColumnKind::infer(&self.name))
-    }
-
-    pub fn validate(&self) -> Result<(), BackendError> {
-        validate_id("libraryId", &self.library_id)?;
-        validate_id("groupId", &self.group_id)?;
-        validate_id("boardId", &self.board_id)?;
-        validate_name("groupName", &self.name, MAX_TASK_NAME_CHARS)?;
-        validate_color(&self.color)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct TaskTicketSummaryDto {
     pub library_id: String,
     pub ticket_id: String,
     pub board_id: String,
-    pub group_id: Option<String>,
     pub title: String,
     pub state: TaskState,
     pub priority: TaskPriority,
@@ -262,6 +280,9 @@ pub struct TaskTicketDto {
     /// Why the ticket is blocked (`bloqueo`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_note: Option<String>,
+    /// Workflow it follows and where it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<TaskWorkflowStateDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -314,8 +335,6 @@ pub struct TaskTicketListRequest {
     pub context: TaskManagerContextDto,
     #[serde(default)]
     pub board_id: Option<String>,
-    #[serde(default)]
-    pub group_id: Option<String>,
     #[serde(default)]
     pub states: Vec<TaskState>,
     #[serde(default)]
@@ -382,7 +401,6 @@ pub struct TaskManagerOptionsDto {
     pub library_id: String,
     pub board: Option<TaskBoardDto>,
     pub boards: BoundedPage<TaskBoardDto>,
-    pub groups: BoundedPage<TaskGroupDto>,
     pub states: Vec<TaskState>,
     pub priorities: Vec<TaskPriority>,
 }
@@ -395,7 +413,6 @@ pub struct TaskBoardSummaryDto {
     pub total_tickets: usize,
     pub by_state: BTreeMap<TaskState, usize>,
     pub by_priority: BTreeMap<TaskPriority, usize>,
-    pub by_group: BTreeMap<String, usize>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -409,8 +426,6 @@ pub struct TaskUpdateFieldsDto {
     pub state: Option<TaskState>,
     #[serde(default)]
     pub priority: Option<TaskPriority>,
-    #[serde(default)]
-    pub group_id: Option<String>,
     #[serde(default)]
     pub tags: Option<Vec<String>>,
     #[serde(default)]
@@ -447,6 +462,18 @@ pub struct TaskUpdateFieldsDto {
     /// An empty note takes it out.
     #[serde(default)]
     pub block_note: Option<String>,
+    /// `Some(None)` takes the workflow out of the ticket.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<Option<TaskWorkflowStateDto>>,
+}
+
+/// Tells a missing field (`None`) from a `null` one (`Some(None)`).
+fn present<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 impl TaskUpdateFieldsDto {
@@ -507,6 +534,9 @@ impl TaskUpdateFieldsDto {
         if let Some(note) = &self.block_note {
             validate_text("blockNote", note, MAX_TASK_BLOCK_NOTE_CHARS)?;
         }
+        if let Some(Some(workflow)) = &self.workflow {
+            workflow.validate()?;
+        }
         Ok(())
     }
 
@@ -515,7 +545,6 @@ impl TaskUpdateFieldsDto {
             && self.content.is_none()
             && self.state.is_none()
             && self.priority.is_none()
-            && self.group_id.is_none()
             && self.tags.is_none()
             && self.dependencies.is_none()
             && self.checklist.is_none()
@@ -533,7 +562,15 @@ impl TaskUpdateFieldsDto {
             && self.started_at_unix_ms.is_none()
             && self.closed_at_unix_ms.is_none()
             && self.block_note.is_none()
+            && self.workflow.is_none()
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskOrderDto {
+    pub ticket_id: String,
+    pub order: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -582,35 +619,32 @@ pub enum TaskMutationDto {
     DeleteBoard {
         board_id: String,
     },
-    CreateGroup {
-        board_id: String,
-        group_id: String,
-        name: String,
-        color: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        column_kind: Option<TaskColumnKind>,
+    /// Order of the library's boards, each one once.
+    ReorderBoards {
+        board_ids: Vec<String>,
     },
-    DeleteGroup {
-        board_id: String,
-        group_id: String,
+    /// New places for several tickets of one list, in one write.
+    ArrangeTickets {
+        orders: Vec<TaskOrderDto>,
     },
-    UpdateGroup {
-        board_id: String,
-        group_id: String,
-        name: String,
-        color: String,
-        /// `None` keeps the kind the group has.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        column_kind: Option<TaskColumnKind>,
+    /// Boards, workflow templates and tickets brought from elsewhere, all or
+    /// none. What the library already has is rejected, never replaced.
+    Import {
+        boards: Vec<TaskBoardDto>,
+        workflows: Vec<TaskWorkflowDto>,
+        tickets: Vec<TaskTicketDto>,
     },
-    ReorderGroups {
-        board_id: String,
-        group_ids: Vec<String>,
+    /// Creates the workflow template or replaces the one with its id.
+    SaveWorkflow {
+        workflow: TaskWorkflowDto,
+    },
+    /// The tickets that follow it keep their state, so it can come back.
+    DeleteWorkflow {
+        workflow_id: String,
     },
     CreateTicket {
         board_id: String,
         ticket_id: String,
-        group_id: Option<String>,
         title: String,
         content: String,
         state: TaskState,
@@ -647,10 +681,18 @@ pub enum TaskMutationDto {
         title: String,
         content: String,
         priority: TaskPriority,
+        /// Place among its siblings; `None`, after the arranged ones.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        order: Option<f64>,
     },
+    /// Takes a root ticket and its subtasks to another board. They take the
+    /// context of the new board and lose the dependencies that would cross
+    /// boards, on both sides.
     MoveTicket {
         ticket_id: String,
-        group_id: Option<String>,
+        board_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        order: Option<f64>,
     },
     ChangeState {
         ticket_id: String,
@@ -726,7 +768,7 @@ pub struct TaskEntityRevisionDto {
     pub revision: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskManagerConfigDto {
     #[serde(default)]
@@ -734,15 +776,9 @@ pub struct TaskManagerConfigDto {
     /// Calendar, people and projects of each board, by board id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub boards: BTreeMap<String, TaskBoardConfigDto>,
-}
-
-impl Default for TaskManagerConfigDto {
-    fn default() -> Self {
-        Self {
-            activity_hours_per_day: BTreeMap::new(),
-            boards: BTreeMap::new(),
-        }
-    }
+    /// Workflow templates of the library, for the tickets of any board.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workflows: Vec<TaskWorkflowDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -812,7 +848,6 @@ pub struct TaskManagerLibrarySnapshotDto {
     pub library_id: String,
     pub users: Vec<String>,
     pub boards: Vec<TaskBoardDto>,
-    pub groups: Vec<TaskGroupDto>,
     pub tickets: Vec<TaskTicketDto>,
     pub comments: Vec<TaskCommentDto>,
     pub generation: u64,
@@ -873,11 +908,6 @@ impl TaskManagerSnapshotReadDto {
                 entity_id: board.board_id.clone(),
                 revision: board.revision,
             })
-            .chain(snapshot.groups.iter().map(|group| TaskEntityRevisionDto {
-                entity_type: "group".to_string(),
-                entity_id: group.group_id.clone(),
-                revision: group.revision,
-            }))
             .chain(snapshot.tickets.iter().map(|ticket| TaskEntityRevisionDto {
                 entity_type: "ticket".to_string(),
                 entity_id: ticket.summary.ticket_id.clone(),
@@ -931,9 +961,7 @@ impl TaskManagerSnapshotReadDto {
             ));
         }
         if self.revisions.len()
-            > MAX_TASK_BOARDS
-                .saturating_add(MAX_TASK_GROUPS)
-                .saturating_add(MAX_TASK_TICKETS)
+            > MAX_TASK_BOARDS.saturating_add(MAX_TASK_TICKETS)
         {
             return Err(invalid(
                 "La respuesta de Task Manager supera el límite de revisiones.",
@@ -1012,10 +1040,6 @@ pub trait TaskManagerReadPort: Send + Sync {
         &self,
         request: &TaskManagerListRequest,
     ) -> Result<BoundedPage<TaskBoardDto>, BackendError>;
-    fn list_groups(
-        &self,
-        request: &TaskManagerListRequest,
-    ) -> Result<BoundedPage<TaskGroupDto>, BackendError>;
     fn list_tickets(
         &self,
         request: &TaskTicketListRequest,
@@ -1089,7 +1113,6 @@ pub struct TaskManagerStoreCommit {
 struct LibraryState {
     users: HashSet<String>,
     boards: BTreeMap<String, TaskBoardDto>,
-    groups: BTreeMap<String, TaskGroupDto>,
     tickets: BTreeMap<String, TaskTicketDto>,
     comments: BTreeMap<String, TaskCommentDto>,
     generation: u64,
@@ -1287,14 +1310,6 @@ impl TaskManagerReadPort for PersistentTaskManager {
         self.manager.list_boards(request)
     }
 
-    fn list_groups(
-        &self,
-        request: &TaskManagerListRequest,
-    ) -> Result<BoundedPage<TaskGroupDto>, BackendError> {
-        self.ensure_context(&request.context)?;
-        self.manager.list_groups(request)
-    }
-
     fn list_tickets(
         &self,
         request: &TaskTicketListRequest,
@@ -1429,9 +1444,6 @@ impl InMemoryTaskManager {
                 .map(|board| board.board_id.as_str())
                 .collect::<HashSet<_>>();
             snapshot
-                .groups
-                .retain(|group| visible_board_ids.contains(group.board_id.as_str()));
-            snapshot
                 .tickets
                 .retain(|ticket| visible_board_ids.contains(ticket.summary.board_id.as_str()));
             let visible_ticket_ids = snapshot
@@ -1540,7 +1552,6 @@ impl InMemoryTaskManager {
             .or_insert_with(|| LibraryState {
                 users: HashSet::new(),
                 boards: BTreeMap::new(),
-                groups: BTreeMap::new(),
                 tickets: BTreeMap::new(),
                 comments: BTreeMap::new(),
                 generation: 1,
@@ -1570,19 +1581,6 @@ impl InMemoryTaskManager {
             return Err(invalid("La biblioteca supera el límite de tableros."));
         }
         library.boards.insert(board.board_id.clone(), board);
-        Ok(())
-    }
-
-    pub fn seed_group(&self, group: TaskGroupDto) -> Result<(), BackendError> {
-        group.validate()?;
-        let mut state = write_state(&self.state)?;
-        let library = library_mut(&mut state, &group.library_id)?;
-        ensure_board_exists(library, &group.board_id)?;
-        if library.groups.len() >= MAX_TASK_GROUPS && !library.groups.contains_key(&group.group_id)
-        {
-            return Err(invalid("La biblioteca supera el límite de grupos."));
-        }
-        library.groups.insert(group.group_id.clone(), group);
         Ok(())
     }
 
@@ -1648,41 +1646,8 @@ impl TaskManagerReadPort for InMemoryTaskManager {
             .filter(|board| request.context.allows_board(&board.board_id))
             .cloned()
             .collect::<Vec<_>>();
-        boards.sort_by(|left, right| {
-            left.name
-                .cmp(&right.name)
-                .then_with(|| left.board_id.cmp(&right.board_id))
-        });
+        boards.sort_by(TaskBoardDto::shown_order);
         Ok(task_page(boards, request.offset, request.limit))
-    }
-
-    fn list_groups(
-        &self,
-        request: &TaskManagerListRequest,
-    ) -> Result<BoundedPage<TaskGroupDto>, BackendError> {
-        let state = read_state(&self.state)?;
-        let library = self.read_library(&state, &request.context)?;
-        if let Some(board_id) = &request.board_id {
-            ensure_board_access(&request.context, library, board_id)?;
-        }
-        let mut groups = library
-            .groups
-            .values()
-            .filter(|group| request.context.allows_board(&group.board_id))
-            .filter(|group| {
-                request
-                    .board_id
-                    .as_ref()
-                    .is_none_or(|id| id == &group.board_id)
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        groups.sort_by(|left, right| {
-            left.name
-                .cmp(&right.name)
-                .then_with(|| left.group_id.cmp(&right.group_id))
-        });
-        Ok(task_page(groups, request.offset, request.limit))
     }
 
     fn list_tickets(
@@ -1694,14 +1659,6 @@ impl TaskManagerReadPort for InMemoryTaskManager {
         if let Some(board_id) = &request.board_id {
             ensure_board_access(&request.context, library, board_id)?;
         }
-        if let Some(group_id) = &request.group_id {
-            ensure_group_access(
-                &request.context,
-                library,
-                group_id,
-                request.board_id.as_deref(),
-            )?;
-        }
         let prefix = crate::text_search::fold(request.title_prefix.trim());
         let mut tickets = library
             .tickets
@@ -1712,12 +1669,6 @@ impl TaskManagerReadPort for InMemoryTaskManager {
                     .board_id
                     .as_ref()
                     .is_none_or(|id| id == &ticket.summary.board_id)
-            })
-            .filter(|ticket| {
-                request
-                    .group_id
-                    .as_ref()
-                    .is_none_or(|id| Some(id) == ticket.summary.group_id.as_ref())
             })
             .filter(|ticket| {
                 request.states.is_empty() || request.states.contains(&ticket.summary.state)
@@ -1734,8 +1685,8 @@ impl TaskManagerReadPort for InMemoryTaskManager {
             .collect::<Vec<_>>();
         tickets.sort_by(|left, right| {
             left.summary
-                .summary_order_key()
-                .cmp(&right.summary.summary_order_key())
+                .title
+                .cmp(&right.summary.title)
                 .then_with(|| left.summary.ticket_id.cmp(&right.summary.ticket_id))
         });
         let tickets = matching_tickets(tickets, &request.query)
@@ -1856,39 +1807,19 @@ impl TaskManagerReadPort for InMemoryTaskManager {
         if let Some(board_id) = selected_board_id {
             ensure_board_access(context, library, board_id)?;
         }
-        let boards = library
+        let mut boards = library
             .boards
             .values()
             .filter(|board| context.allows_board(&board.board_id))
             .cloned()
             .collect::<Vec<_>>();
-        let mut groups = library
-            .groups
-            .values()
-            .filter(|group| context.allows_board(&group.board_id))
-            .filter(|group| selected_board_id.is_none_or(|id| id == group.board_id))
-            .cloned()
-            .collect::<Vec<_>>();
-        // Board display order, so a reorder can start from the current columns.
-        groups.sort_by(|left, right| {
-            left.board_id
-                .cmp(&right.board_id)
-                .then_with(|| left.order.cmp(&right.order))
-                .then_with(|| left.group_id.cmp(&right.group_id))
-        });
+        boards.sort_by(TaskBoardDto::shown_order);
         let board = selected_board_id.and_then(|id| library.boards.get(id).cloned());
         Ok(TaskManagerOptionsDto {
             library_id: context.library_id.clone(),
             board,
             boards: task_page(boards, 0, MAX_TASK_RESULTS),
-            groups: task_page(groups, 0, MAX_TASK_RESULTS),
-            states: vec![
-                TaskState::Pending,
-                TaskState::Cancelled,
-                TaskState::InProgress,
-                TaskState::Completed,
-                TaskState::Blocked,
-            ],
+            states: TaskState::COLUMNS.to_vec(),
             priorities: vec![
                 TaskPriority::Low,
                 TaskPriority::Medium,
@@ -1918,7 +1849,6 @@ impl TaskManagerReadPort for InMemoryTaskManager {
             total_tickets: 0,
             by_state: BTreeMap::new(),
             by_priority: BTreeMap::new(),
-            by_group: BTreeMap::new(),
         };
         for ticket in tickets {
             summary.total_tickets += 1;
@@ -1926,10 +1856,6 @@ impl TaskManagerReadPort for InMemoryTaskManager {
             *summary
                 .by_priority
                 .entry(ticket.summary.priority)
-                .or_default() += 1;
-            *summary
-                .by_group
-                .entry(ticket.summary.group_id.clone().unwrap_or_default())
                 .or_default() += 1;
         }
         Ok(summary)
@@ -2084,10 +2010,19 @@ fn validate_mutation(
     // People and projects are not the board itself: guests manage them.
     let board_change = matches!(
         mutation,
-        TaskMutationDto::CreateBoard { .. } | TaskMutationDto::UpdateBoard { .. } | TaskMutationDto::DeleteBoard { .. }
+        TaskMutationDto::CreateBoard { .. }
+            | TaskMutationDto::UpdateBoard { .. }
+            | TaskMutationDto::DeleteBoard { .. }
+            | TaskMutationDto::ReorderBoards { .. }
+            | TaskMutationDto::Import { .. }
     );
     if board_change && !context.allowed_board_ids.is_empty() {
         return Err(forbidden("Los tableros se crean, editan y eliminan desde Notia, no desde el tablero publicado."));
+    }
+    // Templates belong to the whole library, not to a published board.
+    let template_change = matches!(mutation, TaskMutationDto::SaveWorkflow { .. } | TaskMutationDto::DeleteWorkflow { .. });
+    if template_change && !context.allowed_board_ids.is_empty() {
+        return Err(forbidden("Los workflows se crean, editan y eliminan desde Notia, no desde el tablero publicado."));
     }
     match mutation {
         TaskMutationDto::CreateBoard {
@@ -2184,130 +2119,73 @@ fn validate_mutation(
             {
                 return Err(conflict("No se puede eliminar un tablero con tickets."));
             }
-            if library
-                .groups
-                .values()
-                .any(|group| group.board_id == *board_id)
-            {
-                return Err(conflict("No se puede eliminar un tablero con grupos."));
-            }
             revisions.push(entity_revision("board", &board.board_id, board.revision));
         }
-        TaskMutationDto::CreateGroup {
-            board_id,
-            group_id,
-            name,
-            color,
-            ..
-        } => {
-            let board = accessible_board(library, context, board_id)?;
-            validate_id("groupId", group_id)?;
-            validate_name("groupName", name, MAX_TASK_NAME_CHARS)?;
-            validate_color(color)?;
-            if library.groups.contains_key(group_id) {
-                return Err(conflict("El grupo ya existe."));
-            }
-            revisions.push(entity_revision("board", board_id, board.revision));
-        }
-        TaskMutationDto::DeleteGroup { board_id, group_id } => {
-            let board = accessible_board(library, context, board_id)?;
-            let group = library
-                .groups
-                .get(group_id)
-                .ok_or_else(|| not_found("El grupo no existe."))?;
-            if group.board_id != *board_id {
-                return Err(forbidden("El grupo no pertenece al tablero."));
-            }
-            // Only open tasks keep a column: finished and cancelled ones and
-            // the subtasks of tasks elsewhere leave it with the column.
-            let open_tasks = library
-                .tickets
-                .values()
-                .filter(|ticket| {
-                    ticket.summary.group_id.as_ref() == Some(group_id)
-                        && ticket.summary.parent_ticket_id.is_none()
-                        && !ticket.summary.state.is_archived()
-                })
-                .count();
-            if open_tasks > 0 {
-                return Err(conflict(match open_tasks {
-                    1 => "No se puede eliminar una columna con 1 tarea abierta: movela, finalizala o eliminala antes.".to_string(),
-                    count => format!("No se puede eliminar una columna con {count} tareas abiertas: movelas, finalizalas o eliminalas antes."),
-                }));
-            }
-            for ticket in library
-                .tickets
-                .values()
-                .filter(|ticket| ticket.summary.group_id.as_ref() == Some(group_id))
-            {
-                revisions.push(entity_revision("ticket", &ticket.summary.ticket_id, ticket.summary.revision));
-            }
-            revisions.push(entity_revision("board", board_id, board.revision));
-            revisions.push(entity_revision("group", group_id, group.revision));
-        }
-        TaskMutationDto::UpdateGroup {
-            board_id,
-            group_id,
-            name,
-            color,
-            ..
-        } => {
-            let board = accessible_board(library, context, board_id)?;
-            let group = library
-                .groups
-                .get(group_id)
-                .ok_or_else(|| not_found("El grupo no existe."))?;
-            if group.board_id != *board_id {
-                return Err(forbidden("El grupo no pertenece al tablero."));
-            }
-            validate_name("groupName", name, MAX_TASK_NAME_CHARS)?;
-            validate_color(color)?;
-            if library
-                .groups
-                .values()
-                .any(|candidate| candidate.board_id == *board_id && candidate.group_id != *group_id && candidate.name == *name)
-            {
-                return Err(conflict("Ya existe un grupo con ese nombre en el tablero."));
-            }
-            revisions.push(entity_revision("board", &board.board_id, board.revision));
-            revisions.push(entity_revision("group", group_id, group.revision));
-        }
-        TaskMutationDto::ReorderGroups { board_id, group_ids } => {
-            let board = accessible_board(library, context, board_id)?;
-            if group_ids.is_empty() || group_ids.len() > MAX_TASK_GROUPS {
-                return Err(invalid("El orden de grupos no es válido."));
-            }
+        TaskMutationDto::ReorderBoards { board_ids } => {
             let mut seen = HashSet::new();
-            for group_id in group_ids {
-                if !seen.insert(group_id) {
-                    return Err(invalid("El orden de grupos contiene duplicados."));
+            for board_id in board_ids {
+                if !seen.insert(board_id) {
+                    return Err(invalid("El orden de tableros contiene duplicados."));
                 }
-                let group = library
-                    .groups
-                    .get(group_id)
-                    .ok_or_else(|| not_found("El grupo no existe."))?;
-                if group.board_id != *board_id {
-                    return Err(forbidden("El grupo no pertenece al tablero."));
-                }
-                revisions.push(entity_revision("group", group_id, group.revision));
+                let board = accessible_board(library, context, board_id)?;
+                revisions.push(entity_revision("board", board_id, board.revision));
             }
-            // A partial order would leave two columns on the same position.
-            let board_groups = library
-                .groups
-                .values()
-                .filter(|group| group.board_id == *board_id)
-                .count();
-            if group_ids.len() != board_groups {
+            // A partial order would leave two boards on the same place.
+            if board_ids.len() != library.boards.len() {
                 return Err(invalid(format!(
-                    "El orden debe incluir los {board_groups} grupos del tablero, cada uno una vez."
+                    "El orden debe incluir los {} tableros de la biblioteca, cada uno una vez.",
+                    library.boards.len()
                 )));
             }
-            revisions.push(entity_revision("board", &board.board_id, board.revision));
+        }
+        TaskMutationDto::ArrangeTickets { orders } => {
+            for TaskOrderDto { ticket_id, .. } in orders {
+                let ticket = accessible_ticket(library, context, ticket_id)?;
+                revisions.push(entity_revision("ticket", ticket_id, ticket.summary.revision));
+            }
+        }
+        TaskMutationDto::Import { boards, workflows, tickets } => {
+            if boards.iter().any(|board| library.boards.contains_key(&board.board_id)) {
+                return Err(conflict("Un tablero para importar ya existe."));
+            }
+            if workflows.iter().any(|workflow| library.config.workflows.iter().any(|known| known.id == workflow.id)) {
+                return Err(conflict("Un workflow para importar ya existe."));
+            }
+            if tickets.iter().any(|ticket| library.tickets.contains_key(&ticket.summary.ticket_id)) {
+                return Err(conflict("Una tarea para importar ya existe."));
+            }
+            // The library with everything in it must be as valid as any other.
+            let mut next = library.clone();
+            import_into(&mut next, boards, workflows, tickets);
+            if tickets.iter().any(|ticket| !next.boards.contains_key(&ticket.summary.board_id)) {
+                return Err(not_found("El tablero de una tarea para importar no existe."));
+            }
+            validate_library_snapshot(&library_snapshot(&context.library_id, &next))?;
+        }
+        TaskMutationDto::SaveWorkflow { workflow } => {
+            workflow.validate()?;
+            let known = library.config.workflows.iter().any(|candidate| candidate.id == workflow.id);
+            if !known && library.config.workflows.len() >= crate::task_workflow::MAX_TASK_WORKFLOWS {
+                return Err(invalid("La biblioteca supera el límite de workflows."));
+            }
+            let name = crate::task_board_plan::fold(&workflow.name);
+            if library
+                .config
+                .workflows
+                .iter()
+                .any(|candidate| candidate.id != workflow.id && crate::task_board_plan::fold(&candidate.name) == name)
+            {
+                return Err(conflict(format!("Ya existe un workflow llamado «{}».", workflow.name)));
+            }
+        }
+        TaskMutationDto::DeleteWorkflow { workflow_id } => {
+            if !library.config.workflows.iter().any(|workflow| workflow.id == *workflow_id) {
+                return Err(not_found("El workflow no existe."));
+            }
         }
         TaskMutationDto::CreateTicket {
             board_id,
             ticket_id,
-            group_id,
             title,
             content,
             parent_ticket_id,
@@ -2319,16 +2197,13 @@ fn validate_mutation(
             validate_id("ticketId", ticket_id)?;
             if let Some(fields) = initial_fields {
                 fields.validate()?;
-                if fields.parent_ticket_id.is_some() || fields.group_id.is_some() {
-                    return Err(invalid(
-                        "El padre y el grupo de un ticket nuevo van en sus campos propios.",
-                    ));
+                if fields.parent_ticket_id.is_some() {
+                    return Err(invalid("El padre de un ticket nuevo va en su campo propio."));
                 }
             }
             validate_title("title", title, MAX_TASK_TITLE_CHARS)?;
             validate_text("content", content, MAX_TASK_TEXT_CHARS)?;
             validate_tags(tags)?;
-            validate_group_for_board(library, group_id.as_deref(), board_id)?;
             if library.tickets.contains_key(ticket_id) {
                 return Err(conflict("El ticket ya existe."));
             }
@@ -2416,25 +2291,21 @@ fn validate_mutation(
                 parent_ticket_id,
                 parent.summary.revision,
             ));
-            if let Some(group_id) = &parent.summary.group_id {
-                let group = library
-                    .groups
-                    .get(group_id)
-                    .ok_or_else(|| not_found("El grupo del padre no existe."))?;
-                revisions.push(entity_revision("group", group_id, group.revision));
-            }
         }
-        TaskMutationDto::MoveTicket {
-            ticket_id,
-            group_id,
-        } => {
+        TaskMutationDto::MoveTicket { ticket_id, board_id, .. } => {
             let ticket = accessible_ticket(library, context, ticket_id)?;
-            validate_group_for_board(library, group_id.as_deref(), &ticket.summary.board_id)?;
-            revisions.push(entity_revision(
-                "ticket",
-                ticket_id,
-                ticket.summary.revision,
-            ));
+            if ticket.summary.parent_ticket_id.is_some() {
+                return Err(invalid("Las subtareas cambian de tablero con su tarea."));
+            }
+            if ticket.summary.board_id == *board_id {
+                return Err(invalid("La tarea ya está en ese tablero."));
+            }
+            let board = accessible_board(library, context, board_id)?;
+            revisions.push(entity_revision("board", &board.board_id, board.revision));
+            for touched in tickets_of_a_move(library, ticket_id) {
+                let ticket = &library.tickets[&touched];
+                revisions.push(entity_revision("ticket", &touched, ticket.summary.revision));
+            }
         }
         TaskMutationDto::ChangeState { ticket_id, .. }
         | TaskMutationDto::ChangePriority { ticket_id, .. } => {
@@ -2451,11 +2322,6 @@ fn validate_mutation(
                 return Err(invalid("La actualización no contiene campos."));
             }
             let ticket = accessible_ticket(library, context, ticket_id)?;
-            validate_group_for_board(
-                library,
-                fields.group_id.as_deref(),
-                &ticket.summary.board_id,
-            )?;
             if let Some(Some(parent_id)) = &fields.parent_ticket_id {
                 let parent = accessible_ticket(library, context, parent_id)?;
                 if parent.summary.board_id != ticket.summary.board_id || parent_id == ticket_id {
@@ -2486,11 +2352,6 @@ fn validate_mutation(
                     ));
                 }
                 let ticket = accessible_ticket(library, context, ticket_id)?;
-                validate_group_for_board(
-                    library,
-                    fields.group_id.as_deref(),
-                    &ticket.summary.board_id,
-                )?;
                 if let Some(Some(parent_id)) = &fields.parent_ticket_id {
                     let parent = accessible_ticket(library, context, parent_id)?;
                     if parent.summary.board_id != ticket.summary.board_id || parent_id == ticket_id {
@@ -2553,7 +2414,6 @@ fn validate_mutation(
             if library.tickets.contains_key(&ticket.summary.ticket_id) {
                 return Err(conflict("La tarea ya está en el tablero."));
             }
-            validate_group_for_board(library, ticket.summary.group_id.as_deref(), &ticket.summary.board_id)?;
             if let Some(parent_id) = &ticket.summary.parent_ticket_id {
                 root_parent_for_board(library, parent_id, &ticket.summary.board_id)?;
             }
@@ -2602,6 +2462,7 @@ fn apply_mutation_to_library(
             if let Some(plan) = plan {
                 set_board_plan(library, board_id, plan);
             }
+            let order = library.boards.values().map(|board| board.order.saturating_add(1)).max().unwrap_or(0);
             library.boards.insert(
                 board_id.clone(),
                 TaskBoardDto {
@@ -2611,6 +2472,7 @@ fn apply_mutation_to_library(
                     color: color.clone(),
                     context: board_context.clone(),
                     revision: 1,
+                    order,
                 },
             );
             affected_ids.push(board_id.clone());
@@ -2653,7 +2515,43 @@ fn apply_mutation_to_library(
         TaskMutationDto::DeleteBoard { board_id } => {
             library.boards.remove(board_id);
             library.config.boards.remove(board_id);
+            library.config.activity_hours_per_day.remove(board_id);
             affected_ids.push(board_id.clone());
+        }
+        TaskMutationDto::ReorderBoards { board_ids } => {
+            for (order, board_id) in board_ids.iter().enumerate() {
+                if let Some(board) = library.boards.get_mut(board_id) {
+                    if board.order != order as u32 {
+                        board.order = order as u32;
+                        board.revision = board.revision.saturating_add(1);
+                        affected_ids.push(board_id.clone());
+                        entity_keys.push(EntityKey::new("board", board_id));
+                    }
+                }
+            }
+        }
+        TaskMutationDto::ArrangeTickets { orders } => {
+            for TaskOrderDto { ticket_id, order } in orders {
+                update_ticket(library, ticket_id, |ticket| ticket.order = *order, &mut affected_ids, &mut entity_keys)?;
+            }
+        }
+        TaskMutationDto::Import { boards, workflows, tickets } => {
+            import_into(library, boards, workflows, tickets);
+            affected_ids.extend(boards.iter().map(|board| board.board_id.clone()));
+            affected_ids.extend(tickets.iter().map(|ticket| ticket.summary.ticket_id.clone()));
+            entity_keys.extend(tickets.iter().map(|ticket| EntityKey::new("ticket", &ticket.summary.ticket_id)));
+        }
+        TaskMutationDto::SaveWorkflow { workflow } => {
+            let workflows = &mut library.config.workflows;
+            match workflows.iter_mut().find(|candidate| candidate.id == workflow.id) {
+                Some(saved) => *saved = workflow.clone(),
+                None => workflows.push(workflow.clone()),
+            }
+            affected_ids.push(workflow.id.clone());
+        }
+        TaskMutationDto::DeleteWorkflow { workflow_id } => {
+            library.config.workflows.retain(|workflow| workflow.id != *workflow_id);
+            affected_ids.push(workflow_id.clone());
         }
         TaskMutationDto::UpdateBoardPeople {
             board_id,
@@ -2692,90 +2590,9 @@ fn apply_mutation_to_library(
             affected_ids.push(board_id.clone());
             entity_keys.push(EntityKey::new("board", board_id));
         }
-        TaskMutationDto::CreateGroup {
-            board_id,
-            group_id,
-            name,
-            color,
-            column_kind,
-        } => {
-            library.groups.insert(
-                group_id.clone(),
-                TaskGroupDto {
-                    library_id: context.library_id.clone(),
-                    group_id: group_id.clone(),
-                    board_id: board_id.clone(),
-                    name: name.clone(),
-                    color: color.clone(),
-                    revision: 1,
-                    order: library.groups.values().filter(|group| group.board_id == *board_id).count() as u32,
-                    kind: *column_kind,
-                },
-            );
-            affected_ids.push(group_id.clone());
-            entity_keys.push(EntityKey::new("group", group_id));
-        }
-        TaskMutationDto::DeleteGroup { group_id, .. } => {
-            library.groups.remove(group_id);
-            // Finished and cancelled tasks stay without a column; a subtask
-            // goes to its task's column.
-            let parent_groups = library
-                .tickets
-                .values()
-                .map(|ticket| (ticket.summary.ticket_id.clone(), ticket.summary.group_id.clone()))
-                .collect::<HashMap<_, _>>();
-            for ticket in library
-                .tickets
-                .values_mut()
-                .filter(|ticket| ticket.summary.group_id.as_ref() == Some(group_id))
-            {
-                let parent_group = ticket
-                    .summary
-                    .parent_ticket_id
-                    .as_ref()
-                    .and_then(|parent| parent_groups.get(parent).cloned().flatten())
-                    .filter(|parent_group| parent_group != group_id);
-                ticket.summary.group_id = parent_group;
-                ticket.summary.revision = ticket.summary.revision.saturating_add(1);
-                affected_ids.push(ticket.summary.ticket_id.clone());
-                entity_keys.push(EntityKey::new("ticket", &ticket.summary.ticket_id));
-            }
-            affected_ids.push(group_id.clone());
-        }
-        TaskMutationDto::UpdateGroup {
-            group_id,
-            name,
-            color,
-            column_kind,
-            ..
-        } => {
-            let group = library
-                .groups
-                .get_mut(group_id)
-                .ok_or_else(|| not_found("El grupo no existe."))?;
-            group.name = name.clone();
-            group.color = color.clone();
-            if column_kind.is_some() {
-                group.kind = *column_kind;
-            }
-            group.revision = group.revision.saturating_add(1);
-            affected_ids.push(group_id.clone());
-            entity_keys.push(EntityKey::new("group", group_id));
-        }
-        TaskMutationDto::ReorderGroups { group_ids, .. } => {
-            for (order, group_id) in group_ids.iter().enumerate() {
-                if let Some(group) = library.groups.get_mut(group_id) {
-                    group.order = order as u32;
-                    group.revision = group.revision.saturating_add(1);
-                }
-                affected_ids.push(group_id.clone());
-                entity_keys.push(EntityKey::new("group", group_id));
-            }
-        }
         TaskMutationDto::CreateTicket {
             board_id,
             ticket_id,
-            group_id,
             title,
             content,
             state,
@@ -2789,7 +2606,6 @@ fn apply_mutation_to_library(
                     library_id: context.library_id.clone(),
                     ticket_id: ticket_id.clone(),
                     board_id: board_id.clone(),
-                    group_id: group_id.clone(),
                     title: title.clone(),
                     state: *state,
                     priority: *priority,
@@ -2817,6 +2633,7 @@ fn apply_mutation_to_library(
                 started_at_unix_ms: None,
                 closed_at_unix_ms: None,
                 block_note: None,
+                workflow: None,
             };
             if let Some(fields) = initial_fields {
                 apply_fields(&mut ticket, fields);
@@ -2910,6 +2727,7 @@ fn apply_mutation_to_library(
             title,
             content,
             priority,
+            order,
         } => {
             let parent = library
                 .tickets
@@ -2921,7 +2739,6 @@ fn apply_mutation_to_library(
                     library_id: context.library_id.clone(),
                     ticket_id: ticket_id.clone(),
                     board_id: parent.summary.board_id.clone(),
-                    group_id: parent.summary.group_id.clone(),
                     title: title.clone(),
                     state: TaskState::Pending,
                     priority: *priority,
@@ -2940,7 +2757,7 @@ fn apply_mutation_to_library(
                 dedicated_hours: 0.0,
                 estimated_hours: 0.0,
                 deviation_hours: 0.0,
-                order: default_task_order(),
+                order: order.unwrap_or_else(default_task_order),
                 context: None,
                 related_documents: Vec::new(),
                 related_tasks: Vec::new(),
@@ -2949,21 +2766,42 @@ fn apply_mutation_to_library(
                 started_at_unix_ms: None,
                 closed_at_unix_ms: None,
                 block_note: None,
+                workflow: None,
             };
             library.tickets.insert(ticket_id.clone(), ticket);
             affected_ids.push(ticket_id.clone());
             entity_keys.push(EntityKey::new("ticket", ticket_id));
         }
-        TaskMutationDto::MoveTicket {
-            ticket_id,
-            group_id,
-        } => update_ticket(
-            library,
-            ticket_id,
-            |ticket| ticket.summary.group_id = group_id.clone(),
-            &mut affected_ids,
-            &mut entity_keys,
-        )?,
+        TaskMutationDto::MoveTicket { ticket_id, board_id, order } => {
+            let board_context = library
+                .boards
+                .get(board_id)
+                .ok_or_else(|| not_found("El tablero no existe."))?
+                .context
+                .clone();
+            let touched = tickets_of_a_move(library, ticket_id);
+            let moves = |id: &str, ticket: &TaskTicketDto| id == ticket_id || ticket.summary.parent_ticket_id.as_ref() == Some(ticket_id);
+            let moved = touched.iter().filter(|id| moves(id, &library.tickets[*id])).cloned().collect::<HashSet<_>>();
+            for id in touched {
+                update_ticket(
+                    library,
+                    &id,
+                    |ticket| {
+                        let goes = moved.contains(&id);
+                        ticket.dependencies.retain(|dependency| moved.contains(dependency) == goes);
+                        if goes {
+                            ticket.summary.board_id = board_id.clone();
+                            ticket.context = board_context.clone();
+                        }
+                        if let Some(order) = order.filter(|_| id == *ticket_id) {
+                            ticket.order = order;
+                        }
+                    },
+                    &mut affected_ids,
+                    &mut entity_keys,
+                )?;
+            }
+        }
         TaskMutationDto::ChangeState { ticket_id, state } => update_ticket(
             library,
             ticket_id,
@@ -3014,8 +2852,9 @@ fn apply_mutation_to_library(
             copy.summary.title = title
                 .clone()
                 .unwrap_or_else(|| format!("Copia de {}", source.summary.title));
-            copy.summary.parent_ticket_id = source.summary.parent_ticket_id.clone();
             copy.summary.revision = 1;
+            // The store gives the copy its own file.
+            copy.summary.logical_path = String::new();
             copy.summary.detail_preview = markdown_preview(&copy.content);
             library.tickets.insert(new_ticket_id.clone(), copy);
             affected_ids.push(new_ticket_id.clone());
@@ -3131,9 +2970,6 @@ fn apply_fields(ticket: &mut TaskTicketDto, fields: &TaskUpdateFieldsDto) {
     if let Some(priority) = fields.priority {
         ticket.summary.priority = priority;
     }
-    if fields.group_id.is_some() {
-        ticket.summary.group_id = fields.group_id.clone();
-    }
     if let Some(tags) = &fields.tags {
         ticket.tags = tags.clone();
     }
@@ -3185,6 +3021,43 @@ fn apply_fields(ticket: &mut TaskTicketDto, fields: &TaskUpdateFieldsDto) {
     if let Some(note) = &fields.block_note {
         ticket.block_note = Some(note.trim().to_string()).filter(|note| !note.is_empty());
     }
+    if let Some(workflow) = &fields.workflow {
+        ticket.workflow = workflow.clone();
+    }
+}
+
+/// Adds imported boards after the ones there are, with their templates and
+/// tickets.
+fn import_into(library: &mut LibraryState, boards: &[TaskBoardDto], workflows: &[TaskWorkflowDto], tickets: &[TaskTicketDto]) {
+    let first = library.boards.values().map(|board| board.order.saturating_add(1)).max().unwrap_or(0);
+    for (index, board) in boards.iter().enumerate() {
+        let order = first.saturating_add(index as u32);
+        library.boards.insert(board.board_id.clone(), TaskBoardDto { order, ..board.clone() });
+    }
+    library.config.workflows.extend(workflows.iter().cloned());
+    for ticket in tickets {
+        library.tickets.insert(ticket.summary.ticket_id.clone(), ticket.clone());
+    }
+}
+
+/// A root ticket, its subtasks and the tickets that depend on any of them:
+/// all the ones a change of board touches.
+fn tickets_of_a_move(library: &LibraryState, ticket_id: &str) -> Vec<String> {
+    let moved = library
+        .tickets
+        .values()
+        .filter(|ticket| ticket.summary.ticket_id == ticket_id || ticket.summary.parent_ticket_id.as_deref() == Some(ticket_id))
+        .map(|ticket| ticket.summary.ticket_id.as_str())
+        .collect::<HashSet<_>>();
+    library
+        .tickets
+        .values()
+        .filter(|ticket| {
+            moved.contains(ticket.summary.ticket_id.as_str())
+                || ticket.dependencies.iter().any(|dependency| moved.contains(dependency.as_str()))
+        })
+        .map(|ticket| ticket.summary.ticket_id.clone())
+        .collect()
 }
 
 /// Saves the board's workday, sprints and divisions; its activity hours
@@ -3218,10 +3091,6 @@ fn current_entity_revision(
     let revision = match key.entity_type.as_str() {
         "board" => library
             .boards
-            .get(&key.entity_id)
-            .map(|value| value.revision),
-        "group" => library
-            .groups
             .get(&key.entity_id)
             .map(|value| value.revision),
         "ticket" => library
@@ -3301,47 +3170,9 @@ fn validate_mutation_shape(mutation: &TaskMutationDto) -> Result<(), BackendErro
         TaskMutationDto::DeleteBoard { board_id } => {
             validate_id("boardId", board_id)?;
         }
-        TaskMutationDto::CreateGroup {
-            board_id,
-            group_id,
-            name,
-            color,
-            ..
-        } => {
-            validate_id("boardId", board_id)?;
-            validate_id("groupId", group_id)?;
-            validate_name("groupName", name, MAX_TASK_NAME_CHARS)?;
-            validate_color(color)?;
-        }
-        TaskMutationDto::DeleteGroup { board_id, group_id } => {
-            validate_id("boardId", board_id)?;
-            validate_id("groupId", group_id)?;
-        }
-        TaskMutationDto::UpdateGroup {
-            board_id,
-            group_id,
-            name,
-            color,
-            ..
-        } => {
-            validate_id("boardId", board_id)?;
-            validate_id("groupId", group_id)?;
-            validate_name("groupName", name, MAX_TASK_NAME_CHARS)?;
-            validate_color(color)?;
-        }
-        TaskMutationDto::ReorderGroups { board_id, group_ids } => {
-            validate_id("boardId", board_id)?;
-            if group_ids.is_empty() || group_ids.len() > MAX_TASK_GROUPS {
-                return Err(invalid("El orden de grupos no es válido."));
-            }
-            for group_id in group_ids {
-                validate_id("groupId", group_id)?;
-            }
-        }
         TaskMutationDto::CreateTicket {
             board_id,
             ticket_id,
-            group_id,
             title,
             content,
             parent_ticket_id,
@@ -3350,9 +3181,6 @@ fn validate_mutation_shape(mutation: &TaskMutationDto) -> Result<(), BackendErro
         } => {
             validate_id("boardId", board_id)?;
             validate_id("ticketId", ticket_id)?;
-            if let Some(group_id) = group_id {
-                validate_id("groupId", group_id)?;
-            }
             if let Some(parent_id) = parent_ticket_id {
                 validate_id("parentTicketId", parent_id)?;
             }
@@ -3395,21 +3223,50 @@ fn validate_mutation_shape(mutation: &TaskMutationDto) -> Result<(), BackendErro
             ticket_id,
             title,
             content,
+            order,
             ..
         } => {
+            validate_order(*order)?;
             validate_id("parentTicketId", parent_ticket_id)?;
             validate_id("ticketId", ticket_id)?;
             validate_title("title", title, MAX_TASK_TITLE_CHARS)?;
             validate_text("content", content, MAX_TASK_TEXT_CHARS)?;
         }
-        TaskMutationDto::MoveTicket {
-            ticket_id,
-            group_id,
-        } => {
+        TaskMutationDto::MoveTicket { ticket_id, board_id, order } => {
             validate_id("ticketId", ticket_id)?;
-            if let Some(group_id) = group_id {
-                validate_id("groupId", group_id)?;
+            validate_id("boardId", board_id)?;
+            validate_order(*order)?;
+        }
+        TaskMutationDto::ReorderBoards { board_ids } => {
+            if board_ids.is_empty() || board_ids.len() > MAX_TASK_BOARDS {
+                return Err(invalid("El orden de tableros no es válido."));
             }
+            for board_id in board_ids {
+                validate_id("boardId", board_id)?;
+            }
+        }
+        TaskMutationDto::ArrangeTickets { orders } => {
+            if orders.is_empty() || orders.len() > MAX_TASK_TICKETS {
+                return Err(invalid("La reorganización supera el límite de tareas."));
+            }
+            let mut seen = HashSet::new();
+            for TaskOrderDto { ticket_id, order } in orders {
+                validate_id("ticketId", ticket_id)?;
+                validate_order(Some(*order))?;
+                if !seen.insert(ticket_id) {
+                    return Err(invalid("La reorganización contiene tareas duplicadas."));
+                }
+            }
+        }
+        TaskMutationDto::Import { boards, workflows, tickets } => {
+            if boards.len() > MAX_TASK_BOARDS || tickets.len() > MAX_TASK_TICKETS {
+                return Err(invalid("La importación supera el límite de tableros o tareas."));
+            }
+            crate::task_workflow::validate_workflows(workflows)?;
+        }
+        TaskMutationDto::SaveWorkflow { workflow } => workflow.validate()?,
+        TaskMutationDto::DeleteWorkflow { workflow_id } => {
+            validate_id("workflowId", workflow_id)?;
         }
         TaskMutationDto::ChangeState { ticket_id, .. }
         | TaskMutationDto::ChangePriority { ticket_id, .. }
@@ -3443,11 +3300,19 @@ fn validate_mutation_shape(mutation: &TaskMutationDto) -> Result<(), BackendErro
     Ok(())
 }
 
+fn validate_order(order: Option<f64>) -> Result<(), BackendError> {
+    match order {
+        Some(order) if !order.is_finite() || !(0.0..=MAX_TASK_ORDER).contains(&order) => {
+            Err(invalid("El orden del ticket no es válido."))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn validate_ticket_relationships(
     library: &LibraryState,
     summary: &TaskTicketSummaryDto,
 ) -> Result<(), BackendError> {
-    validate_group_for_board(library, summary.group_id.as_deref(), &summary.board_id)?;
     if let Some(parent_id) = &summary.parent_ticket_id {
         root_parent_for_board(library, parent_id, &summary.board_id)?;
     }
@@ -3531,46 +3396,6 @@ fn ensure_board_exists(library: &LibraryState, board_id: &str) -> Result<(), Bac
         Err(not_found("El tablero no existe."))
     }
 }
-fn ensure_group_access(
-    context: &TaskManagerContextDto,
-    library: &LibraryState,
-    group_id: &str,
-    board_id: Option<&str>,
-) -> Result<(), BackendError> {
-    let group = library
-        .groups
-        .get(group_id)
-        .ok_or_else(|| not_found("El grupo no existe."))?;
-    ensure_board_access(context, library, &group.board_id)?;
-    if board_id.is_some_and(|id| id != group.board_id) {
-        return Err(forbidden("El grupo no pertenece al tablero solicitado."));
-    }
-    Ok(())
-}
-fn ensure_group_for_board(
-    library: &LibraryState,
-    group_id: &str,
-    board_id: &str,
-) -> Result<(), BackendError> {
-    let group = library
-        .groups
-        .get(group_id)
-        .ok_or_else(|| not_found("El grupo no existe."))?;
-    if group.board_id != board_id {
-        return Err(invalid("El grupo no pertenece al tablero."));
-    }
-    Ok(())
-}
-fn validate_group_for_board(
-    library: &LibraryState,
-    group_id: Option<&str>,
-    board_id: &str,
-) -> Result<(), BackendError> {
-    if let Some(group_id) = group_id {
-        ensure_group_for_board(library, group_id, board_id)?;
-    }
-    Ok(())
-}
 fn ensure_ticket_exists(library: &LibraryState, ticket_id: &str) -> Result<(), BackendError> {
     if library.tickets.contains_key(ticket_id) {
         Ok(())
@@ -3617,6 +3442,9 @@ fn validate_ticket(ticket: &TaskTicketDto) -> Result<(), BackendError> {
     if let Some(note) = &ticket.block_note {
         validate_text("blockNote", note, MAX_TASK_BLOCK_NOTE_CHARS)?;
     }
+    if let Some(workflow) = &ticket.workflow {
+        workflow.validate()?;
+    }
     validate_references("relatedDocuments", &ticket.related_documents)?;
     validate_references("relatedTasks", &ticket.related_tasks)
 }
@@ -3634,9 +3462,6 @@ impl TaskTicketSummaryDto {
         validate_id("libraryId", &self.library_id)?;
         validate_id("ticketId", &self.ticket_id)?;
         validate_id("boardId", &self.board_id)?;
-        if let Some(group_id) = &self.group_id {
-            validate_id("groupId", group_id)?;
-        }
         if let Some(parent_id) = &self.parent_ticket_id {
             validate_id("parentTicketId", parent_id)?;
         }
@@ -3697,14 +3522,13 @@ fn mutation_summary(mutation: &TaskMutationDto) -> String {
         TaskMutationDto::CreateBoard { .. } => "Crear tablero".to_string(),
         TaskMutationDto::UpdateBoard { .. } => "Actualizar tablero".to_string(),
         TaskMutationDto::DeleteBoard { .. } => "Eliminar tablero".to_string(),
-        TaskMutationDto::CreateGroup { .. } => "Crear grupo".to_string(),
-        TaskMutationDto::DeleteGroup { .. } => "Eliminar grupo".to_string(),
-        TaskMutationDto::UpdateGroup { .. } => "Actualizar grupo".to_string(),
-        TaskMutationDto::ReorderGroups { .. } => "Reordenar grupos".to_string(),
+        TaskMutationDto::ReorderBoards { .. } => "Reordenar tableros".to_string(),
+        TaskMutationDto::ArrangeTickets { .. } => "Reordenar tareas".to_string(),
+        TaskMutationDto::Import { .. } => "Importar tareas".to_string(),
+        TaskMutationDto::SaveWorkflow { .. } => "Guardar workflow".to_string(),
+        TaskMutationDto::DeleteWorkflow { .. } => "Eliminar workflow".to_string(),
         TaskMutationDto::CreateTicket { .. } => "Crear ticket".to_string(),
-        TaskMutationDto::ReplaceTicketContent { .. } => {
-            "Reemplazar contenido del ticket".to_string()
-        }
+        TaskMutationDto::ReplaceTicketContent { .. } => "Reemplazar contenido del ticket".to_string(),
         TaskMutationDto::AddComment { .. } => "Agregar comentario".to_string(),
         TaskMutationDto::UpdateComment { .. } => "Editar comentario".to_string(),
         TaskMutationDto::DeleteComment { .. } => "Eliminar comentario".to_string(),
@@ -3738,6 +3562,8 @@ fn affected_ids(mutation: &TaskMutationDto) -> (Vec<String>, Vec<String>) {
         | TaskMutationDto::RestoreTicket { ticket_id }
         | TaskMutationDto::DeleteTicket { ticket_id } => vec![ticket_id.clone()],
         TaskMutationDto::BulkUpdate { ticket_ids, .. } => ticket_ids.clone(),
+        TaskMutationDto::ArrangeTickets { orders } => orders.iter().map(|item| item.ticket_id.clone()).collect(),
+        TaskMutationDto::Import { tickets, .. } => tickets.iter().map(|ticket| ticket.summary.ticket_id.clone()).collect(),
         TaskMutationDto::RestoreDeletedTicket { ticket, .. } => vec![ticket.summary.ticket_id.clone()],
         TaskMutationDto::DuplicateTicket {
             ticket_id,
@@ -3750,19 +3576,20 @@ fn affected_ids(mutation: &TaskMutationDto) -> (Vec<String>, Vec<String>) {
         TaskMutationDto::CreateBoard { board_id, .. }
         | TaskMutationDto::UpdateBoard { board_id, .. }
         | TaskMutationDto::DeleteBoard { board_id }
-        | TaskMutationDto::CreateGroup { board_id, .. }
-        | TaskMutationDto::DeleteGroup { board_id, .. }
-        | TaskMutationDto::UpdateGroup { board_id, .. }
-        | TaskMutationDto::ReorderGroups { board_id, .. }
+        | TaskMutationDto::MoveTicket { board_id, .. }
         | TaskMutationDto::UpdateBoardPeople { board_id, .. }
         | TaskMutationDto::CreateTicket { board_id, .. } => vec![board_id.clone()],
         TaskMutationDto::RestoreDeletedTicket { ticket, .. } => vec![ticket.summary.board_id.clone()],
+        TaskMutationDto::ReorderBoards { board_ids } => board_ids.clone(),
+        TaskMutationDto::Import { boards, .. } => boards.iter().map(|board| board.board_id.clone()).collect(),
         TaskMutationDto::AddSubtask { .. }
+        | TaskMutationDto::ArrangeTickets { .. }
+        | TaskMutationDto::SaveWorkflow { .. }
+        | TaskMutationDto::DeleteWorkflow { .. }
         | TaskMutationDto::ReplaceTicketContent { .. }
         | TaskMutationDto::AddComment { .. }
         | TaskMutationDto::UpdateComment { .. }
         | TaskMutationDto::DeleteComment { .. }
-        | TaskMutationDto::MoveTicket { .. }
         | TaskMutationDto::ChangeState { .. }
         | TaskMutationDto::ChangePriority { .. }
         | TaskMutationDto::UpdateTicket { .. }
@@ -3871,14 +3698,13 @@ fn default_task_order() -> f64 {
 fn library_snapshot(library_id: &str, library: &LibraryState) -> TaskManagerLibrarySnapshotDto {
     let mut users = library.users.iter().cloned().collect::<Vec<_>>();
     users.sort();
-    // Groups are keyed by id; consumers list them in the order people set.
-    let mut groups = library.groups.values().cloned().collect::<Vec<_>>();
-    groups.sort_by_key(|group| group.order);
+    // Boards are keyed by id; consumers list them in the order people set.
+    let mut boards = library.boards.values().cloned().collect::<Vec<_>>();
+    boards.sort_by(TaskBoardDto::shown_order);
     TaskManagerLibrarySnapshotDto {
         library_id: library_id.to_string(),
         users,
-        boards: library.boards.values().cloned().collect(),
-        groups,
+        boards,
         tickets: library.tickets.values().cloned().collect(),
         comments: library.comments.values().cloned().collect(),
         generation: library.generation,
@@ -3928,14 +3754,12 @@ fn library_state_from_snapshot(
             crate::task_board_plan::validate_projects(projects)?;
         }
     }
+    crate::task_workflow::validate_workflows(&snapshot.config.workflows)?;
     if snapshot.users.len() > MAX_TASK_USERS {
         return Err(invalid("La biblioteca supera el límite de usuarios."));
     }
     if snapshot.boards.len() > MAX_TASK_BOARDS {
         return Err(invalid("La biblioteca supera el límite de tableros."));
-    }
-    if snapshot.groups.len() > MAX_TASK_GROUPS {
-        return Err(invalid("La biblioteca supera el límite de grupos."));
     }
     if snapshot.tickets.len() > MAX_TASK_TICKETS {
         return Err(invalid("La biblioteca supera el límite de tickets."));
@@ -3966,23 +3790,6 @@ fn library_state_from_snapshot(
         }
     }
 
-    let mut groups = BTreeMap::new();
-    for group in &snapshot.groups {
-        group.validate()?;
-        if group.library_id != snapshot.library_id {
-            return Err(invalid("El grupo pertenece a otra biblioteca."));
-        }
-        if !boards.contains_key(&group.board_id) {
-            return Err(not_found("El tablero del grupo no existe."));
-        }
-        if groups
-            .insert(group.group_id.clone(), group.clone())
-            .is_some()
-        {
-            return Err(invalid("El snapshot contiene grupos duplicados."));
-        }
-    }
-
     let mut tickets = BTreeMap::new();
     for ticket in &snapshot.tickets {
         validate_ticket(ticket)?;
@@ -4000,7 +3807,6 @@ fn library_state_from_snapshot(
     let state = LibraryState {
         users,
         boards,
-        groups,
         tickets,
         comments: BTreeMap::new(),
         generation: snapshot.generation,
@@ -4228,15 +4034,19 @@ pub fn task_manager_read_tool_contracts() -> Vec<ToolDefinition> {
         ),
         (
             "get_task_board_summary",
-            "Resume tickets de un tablero por estado, prioridad y grupo.",
+            "Resume tickets de un tablero por estado y prioridad.",
         ),
         (
             "get_task_board_settings",
-            "Devuelve el calendario, las personas, los proyectos y las columnas de un tablero.",
+            "Devuelve el calendario, las personas, los proyectos y los estados de un tablero.",
         ),
         (
             "get_task_board_plan",
             "Devuelve el plan de Management de un tablero: fechas, holguras y ruta crítica.",
+        ),
+        (
+            "get_task_workflow",
+            "Devuelve los workflows de la biblioteca y en qué paso está una tarea.",
         ),
     ]
     .into_iter()
@@ -4286,20 +4096,9 @@ pub fn task_manager_mutation_tool_contracts() -> Vec<ToolDefinition> {
             "bulk_update_tasks",
             "Prepara una actualización masiva acotada.",
         ),
-        ("create_task_group", "Prepara la creación de un grupo."),
-        (
-            "update_task_group",
-            "Prepara el cambio de nombre, color o tipo de un grupo.",
-        ),
-        (
-            "reorder_task_groups",
-            "Prepara el nuevo orden de los grupos de un tablero.",
-        ),
-        (
-            "delete_task_group",
-            "Prepara la eliminación de un grupo sin tareas abiertas.",
-        ),
-        ("move_task_group", "Prepara el movimiento a una columna del mismo tablero con sus reglas."),
+        ("move_task_board", "Prepara el cambio de tablero de una tarea con sus subtareas."),
+        ("set_task_workflow", "Prepara el workflow que sigue una tarea, o quitárselo."),
+        ("advance_task_workflow", "Prepara el avance de una tarea en su workflow: completar, decidir o saltar."),
         ("change_task_state", "Prepara un cambio de estado con el cronómetro del tablero."),
         ("duplicate_task", "Prepara la duplicación de una tarea con sus subtareas."),
         ("archive_task", "Prepara la finalización de una tarea."),
@@ -4328,12 +4127,6 @@ pub fn task_manager_mutation_tool_contracts() -> Vec<ToolDefinition> {
         requires_confirmation: true,
     })
     .collect()
-}
-
-impl TaskTicketSummaryDto {
-    fn summary_order_key(&self) -> (&str, &str) {
-        (&self.title, self.group_id.as_deref().unwrap_or(""))
-    }
 }
 
 #[cfg(test)]
@@ -4427,18 +4220,7 @@ segundo");
                 color: "#123456".into(),
                 context: Some("#Personal".into()),
                 revision: 1,
-            })
-            .unwrap();
-        manager
-            .seed_group(TaskGroupDto {
-                library_id: "library-a".into(),
-                group_id: "group-a".into(),
-                board_id: "board-a".into(),
-                name: "Backlog".into(),
-                color: "#654321".into(),
-                revision: 1,
                 order: 0,
-                kind: None,
             })
             .unwrap();
         let context = TaskManagerContextDto::new("library-a", "user-a").unwrap();
@@ -4451,7 +4233,6 @@ segundo");
                 library_id: "library-a".into(),
                 ticket_id: id.into(),
                 board_id: "board-a".into(),
-                group_id: Some("group-a".into()),
                 title: title.into(),
                 state: TaskState::Pending,
                 priority: TaskPriority::Medium,
@@ -4479,7 +4260,39 @@ segundo");
             started_at_unix_ms: None,
             closed_at_unix_ms: None,
             block_note: None,
+            workflow: None,
         }
+    }
+
+    fn seed_board(manager: &InMemoryTaskManager, id: &str, name: &str, order: u32) {
+        manager
+            .seed_board(TaskBoardDto {
+                library_id: "library-a".into(),
+                board_id: id.into(),
+                name: name.into(),
+                color: "#654321".into(),
+                context: Some("#Laboral".into()),
+                revision: 1,
+                order,
+            })
+            .unwrap();
+    }
+
+    fn run(manager: &InMemoryTaskManager, context: &TaskManagerContextDto, operation: &str, mutation: TaskMutationDto) -> Result<(), BackendError> {
+        manager.preview_mutation(&TaskMutationRequestDto {
+            context: context.clone(),
+            operation_id: operation.into(),
+            idempotency_key: operation.into(),
+            mutation,
+        })?;
+        manager
+            .apply_mutation(&TaskMutationApplyRequestDto {
+                context: context.clone(),
+                operation_id: operation.into(),
+                idempotency_key: operation.into(),
+                confirmed: true,
+            })
+            .map(|_| ())
     }
 
     #[test]
@@ -4516,13 +4329,13 @@ segundo");
             response.routes[0].logical_path,
             "task-mannager/default/ticket-a.md"
         );
-        assert_eq!(response.revisions.len(), 3);
+        assert_eq!(response.revisions.len(), 2);
 
         let serialized = serde_json::to_value(&response).unwrap();
         assert_eq!(serialized["version"], TASK_MANAGER_SNAPSHOT_READ_VERSION);
         assert_eq!(serialized["context"]["libraryId"], "library-a");
         assert_eq!(serialized["routes"][0]["entityType"], "ticket");
-        assert_eq!(serialized["revisions"][2]["entityId"], "ticket-a");
+        assert_eq!(serialized["revisions"][1]["entityId"], "ticket-a");
     }
 
     #[test]
@@ -4559,7 +4372,7 @@ segundo");
             "mutation": {
                 "kind": "move-ticket",
                 "ticketId": "ticket-a",
-                "groupId": "group-a"
+                "boardId": "board-b"
             }
         }))
         .unwrap();
@@ -4568,12 +4381,13 @@ segundo");
             &request.mutation,
             TaskMutationDto::MoveTicket {
                 ticket_id,
-                group_id: Some(group_id),
-            } if ticket_id.as_str() == "ticket-a" && group_id.as_str() == "group-a"
+                board_id,
+                order: None,
+            } if ticket_id.as_str() == "ticket-a" && board_id.as_str() == "board-b"
         ));
         let encoded = serde_json::to_value(request).unwrap();
         assert_eq!(encoded["mutation"]["ticketId"], "ticket-a");
-        assert_eq!(encoded["mutation"]["groupId"], "group-a");
+        assert_eq!(encoded["mutation"]["boardId"], "board-b");
         assert!(encoded["mutation"].get("ticket_id").is_none());
     }
 
@@ -4680,6 +4494,37 @@ segundo");
     }
 
     #[test]
+    fn an_import_adds_everything_or_nothing() {
+        let (manager, context) = setup();
+        let board = TaskBoardDto {
+            library_id: "library-a".into(),
+            board_id: "board-new".into(),
+            name: "Acme".into(),
+            color: "#654321".into(),
+            context: None,
+            revision: 1,
+            order: 0,
+        };
+        let import = |board: &TaskBoardDto, board_id: &str| {
+            let mut task = ticket("imported", "Importada", None);
+            task.summary.board_id = board_id.into();
+            TaskMutationDto::Import { boards: vec![board.clone()], workflows: Vec::new(), tickets: vec![task] }
+        };
+        assert_eq!(run(&manager, &context, "no-board", import(&board, "missing")).unwrap_err().code, BackendErrorCode::NotFound);
+        assert!(!manager.read_snapshot(&context).unwrap().boards.iter().any(|board| board.board_id == "board-new"));
+        run(&manager, &context, "import", import(&board, "board-new")).unwrap();
+        let snapshot = manager.read_snapshot(&context).unwrap();
+        let imported = snapshot.boards.iter().find(|board| board.board_id == "board-new").unwrap();
+        assert!(snapshot.boards.iter().all(|other| other.board_id == "board-new" || other.order < imported.order));
+        assert!(snapshot.tickets.iter().any(|ticket| ticket.summary.ticket_id == "imported"));
+        assert_eq!(run(&manager, &context, "again", import(&board, "board-new")).unwrap_err().code, BackendErrorCode::Conflict);
+        let mut scoped = context.clone();
+        scoped.allowed_board_ids = vec!["board-a".into()];
+        let other = TaskBoardDto { board_id: "board-guest".into(), ..board.clone() };
+        assert_eq!(run(&manager, &scoped, "guest", import(&other, "board-guest")).unwrap_err().code, BackendErrorCode::Forbidden);
+    }
+
+    #[test]
     fn parent_must_be_a_root_ticket_in_the_same_board() {
         let (manager, context) = setup();
         manager
@@ -4698,6 +4543,7 @@ segundo");
                 title: "Grandchild".into(),
                 content: "body".into(),
                 priority: TaskPriority::Low,
+                order: None,
             },
         };
         assert_eq!(
@@ -4707,9 +4553,9 @@ segundo");
         let wrong_board = TaskTicketDto {
             summary: TaskTicketSummaryDto {
                 board_id: "other-board".into(),
-                ..ticket("other", "Other", None).summary
+                ..ticket("other", "Other", Some("parent")).summary
             },
-            ..ticket("other", "Other", None)
+            ..ticket("other", "Other", Some("parent"))
         };
         assert_eq!(
             manager.seed_ticket(wrong_board).unwrap_err().code,
@@ -4764,99 +4610,123 @@ segundo");
                 plan: None,
             },
             TaskMutationDto::DeleteBoard { board_id: "board-a".into() },
+            TaskMutationDto::ReorderBoards { board_ids: vec!["board-a".into()] },
+            TaskMutationDto::DeleteWorkflow { workflow_id: "ticket".into() },
         ] {
             assert_eq!(manager.preview_mutation(&request(mutation)).unwrap_err().code, BackendErrorCode::Forbidden);
         }
     }
 
     #[test]
-    fn snapshot_lists_groups_in_their_saved_order() {
+    fn a_board_reorder_names_every_board_and_the_snapshot_and_options_follow_it() {
         let (manager, context) = setup();
-        manager
-            .seed_group(TaskGroupDto {
-                library_id: "library-a".into(),
-                group_id: "group-b".into(),
-                board_id: "board-a".into(),
-                name: "Sprint".into(),
-                color: "#654321".into(),
-                revision: 1,
-                order: 1,
-                kind: None,
-            })
-            .unwrap();
-        manager
-            .preview_mutation(&TaskMutationRequestDto {
-                context: context.clone(),
-                operation_id: "op-reorder".into(),
-                idempotency_key: "idem-reorder".into(),
-                mutation: TaskMutationDto::ReorderGroups {
-                    board_id: "board-a".into(),
-                    group_ids: vec!["group-b".into(), "group-a".into()],
-                },
-            })
-            .unwrap();
-        manager
-            .apply_mutation(&TaskMutationApplyRequestDto {
-                context: context.clone(),
-                operation_id: "op-reorder".into(),
-                idempotency_key: "idem-reorder".into(),
-                confirmed: true,
-            })
-            .unwrap();
+        seed_board(&manager, "board-z", "Personal", 1);
+        seed_board(&manager, "board-m", "Backlog", 2);
+        let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let partial = run(&manager, &context, "op-partial", TaskMutationDto::ReorderBoards { board_ids: ids(&["board-m", "board-a"]) }).unwrap_err();
+        assert_eq!(partial.code, BackendErrorCode::InvalidInput);
+        assert!(partial.message.contains("los 3 tableros"), "{}", partial.message);
 
-        let snapshot = manager.read_snapshot(&context).unwrap();
-        let group_ids = snapshot
-            .groups
-            .iter()
-            .map(|group| group.group_id.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(group_ids, vec!["group-b", "group-a"]);
+        run(&manager, &context, "op-full", TaskMutationDto::ReorderBoards { board_ids: ids(&["board-m", "board-a", "board-z"]) }).unwrap();
+        let shown = |boards: &[TaskBoardDto]| boards.iter().map(|board| board.board_id.clone()).collect::<Vec<_>>();
+        assert_eq!(shown(&manager.read_snapshot(&context).unwrap().boards), ["board-m", "board-a", "board-z"]);
+        assert_eq!(shown(&manager.get_options(&context, None).unwrap().boards.items), ["board-m", "board-a", "board-z"]);
+        // A new board goes last.
+        let create = TaskMutationDto::CreateBoard {
+            board_id: "board-b".into(),
+            name: "Alfa".into(),
+            color: "#123456".into(),
+            context: None,
+            activity_hours_per_day: None,
+            plan: None,
+        };
+        run(&manager, &context, "op-create", create).unwrap();
+        assert_eq!(shown(&manager.read_snapshot(&context).unwrap().boards).last().map(String::as_str), Some("board-b"));
     }
 
     #[test]
-    fn a_group_reorder_names_every_group_of_the_board_and_options_follow_it() {
+    fn a_ticket_moves_to_another_board_with_its_subtasks_and_without_crossed_dependencies() {
         let (manager, context) = setup();
-        for (id, name, order) in [("group-z", "Sprint", 1), ("group-m", "Bloqueado", 2)] {
-            manager
-                .seed_group(TaskGroupDto {
-                    library_id: "library-a".into(),
-                    group_id: id.into(),
-                    board_id: "board-a".into(),
-                    name: name.into(),
-                    color: "#654321".into(),
-                    revision: 1,
-                    order,
-                    kind: None,
-                })
-                .unwrap();
-        }
-        let reorder = |operation: &str, group_ids: &[&str]| {
-            manager.preview_mutation(&TaskMutationRequestDto {
-                context: context.clone(),
-                operation_id: operation.into(),
-                idempotency_key: operation.into(),
-                mutation: TaskMutationDto::ReorderGroups {
-                    board_id: "board-a".into(),
-                    group_ids: group_ids.iter().map(|id| id.to_string()).collect(),
-                },
-            })
-        };
-        let partial = reorder("op-partial", &["group-m", "group-a"]).unwrap_err();
-        assert_eq!(partial.code, BackendErrorCode::InvalidInput);
-        assert!(partial.message.contains("los 3 grupos"), "{}", partial.message);
+        seed_board(&manager, "board-b", "Personal", 1);
+        let mut root = ticket("root", "Tarea", None);
+        root.context = Some("#Personal".into());
+        root.dependencies = vec!["child".into(), "other".into()];
+        manager.seed_ticket(root).unwrap();
+        manager.seed_ticket(ticket("child", "Subtarea", Some("root"))).unwrap();
+        let mut other = ticket("other", "Otra", None);
+        other.dependencies = vec!["root".into(), "last".into()];
+        manager.seed_ticket(other).unwrap();
+        manager.seed_ticket(ticket("last", "Última", None)).unwrap();
 
-        reorder("op-full", &["group-m", "group-a", "group-z"]).unwrap();
-        manager
-            .apply_mutation(&TaskMutationApplyRequestDto {
-                context: context.clone(),
-                operation_id: "op-full".into(),
-                idempotency_key: "op-full".into(),
-                confirmed: true,
-            })
-            .unwrap();
-        let options = manager.get_options(&context, Some("board-a")).unwrap();
-        let ids = options.groups.items.iter().map(|group| group.group_id.as_str()).collect::<Vec<_>>();
-        assert_eq!(ids, vec!["group-m", "group-a", "group-z"]);
+        let move_to = |ticket_id: &str, board_id: &str| TaskMutationDto::MoveTicket { ticket_id: ticket_id.into(), board_id: board_id.into(), order: Some(5.0) };
+        assert!(run(&manager, &context, "op-child", move_to("child", "board-b")).is_err());
+        assert!(run(&manager, &context, "op-same", move_to("root", "board-a")).is_err());
+        run(&manager, &context, "op-move", move_to("root", "board-b")).unwrap();
+
+        let tickets = manager.read_snapshot(&context).unwrap().tickets;
+        let find = |id: &str| tickets.iter().find(|ticket| ticket.summary.ticket_id == id).unwrap();
+        let root = find("root");
+        assert_eq!((root.summary.board_id.as_str(), root.context.as_deref(), root.order), ("board-b", Some("#Laboral"), 5.0));
+        assert_eq!(root.dependencies, ["child"]);
+        assert_eq!(find("child").summary.board_id, "board-b");
+        assert_eq!(find("other").dependencies, ["last"]);
+        assert_eq!(find("last").summary.revision, 1);
+        // A published scope cannot take a ticket out of its boards.
+        let mut published = context.clone();
+        published.allowed_board_ids = vec!["board-a".into()];
+        assert_eq!(run(&manager, &published, "op-guest", move_to("last", "board-b")).unwrap_err().code, BackendErrorCode::Forbidden);
+    }
+
+    #[test]
+    fn workflow_templates_are_saved_replaced_and_deleted() {
+        let (manager, context) = setup();
+        let template = |name: &str, id: &str| -> TaskWorkflowDto {
+            serde_json::from_value(serde_json::json!({
+                "id": id,
+                "name": name,
+                "start": "dev",
+                "nodes": [{ "id": "dev", "type": "step", "label": "Desarrollar", "next": null }]
+            }))
+            .unwrap()
+        };
+        let save = |name: &str, id: &str| TaskMutationDto::SaveWorkflow { workflow: template(name, id) };
+        run(&manager, &context, "op-save", save("Ticket", "ticket")).unwrap();
+        run(&manager, &context, "op-rename", save("Ticket nuevo", "ticket")).unwrap();
+        assert!(run(&manager, &context, "op-twin", save("ticket NUEVO", "otro")).is_err());
+        let names = |manager: &InMemoryTaskManager| {
+            manager.read_snapshot(&context).unwrap().config.workflows.into_iter().map(|workflow| workflow.name).collect::<Vec<_>>()
+        };
+        assert_eq!(names(&manager), ["Ticket nuevo"]);
+        run(&manager, &context, "op-delete", TaskMutationDto::DeleteWorkflow { workflow_id: "ticket".into() }).unwrap();
+        assert!(names(&manager).is_empty());
+        assert!(run(&manager, &context, "op-again", TaskMutationDto::DeleteWorkflow { workflow_id: "ticket".into() }).is_err());
+    }
+
+    #[test]
+    fn states_are_read_by_every_name_people_use_and_written_with_one() {
+        for (name, state) in [
+            ("Completado", TaskState::Completed),
+            ("finalizada", TaskState::Completed),
+            ("Cancelado", TaskState::Cancelled),
+            ("BLOQUEADO", TaskState::Blocked),
+            ("En progreso", TaskState::InProgress),
+            ("Pendiente", TaskState::Pending),
+        ] {
+            assert_eq!(TaskState::from_name(name), Some(state), "{name}");
+        }
+        assert_eq!(TaskState::from_name("Sprint actual"), None);
+        assert_eq!(serde_json::from_value::<TaskState>("Completado".into()).unwrap(), TaskState::Completed);
+        assert_eq!(serde_json::to_value(TaskState::Completed).unwrap(), "Finalizada");
+        assert_eq!(TaskState::COLUMNS.map(TaskState::label), ["Pendiente", "En progreso", "Bloqueado", "Completado", "Cancelado"]);
+    }
+
+    #[test]
+    fn an_update_tells_no_workflow_change_from_taking_it_out() {
+        let none: TaskUpdateFieldsDto = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(none.workflow, None);
+        let out: TaskUpdateFieldsDto = serde_json::from_value(serde_json::json!({ "workflow": null })).unwrap();
+        assert_eq!(out.workflow, Some(None));
+        assert!(!out.is_empty());
     }
 
     #[test]
@@ -4987,7 +4857,6 @@ segundo");
                 .list_tickets(&TaskTicketListRequest {
                     context: context.clone(),
                     board_id: None,
-                    group_id: None,
                     states: vec![],
                     priorities: vec![],
                     query: query.into(),
@@ -5029,7 +4898,6 @@ segundo");
             .list_tickets(&TaskTicketListRequest {
                 context: context.clone(),
                 board_id: None,
-                group_id: None,
                 states: vec![],
                 priorities: vec![],
                 query: String::new(),
@@ -5062,7 +4930,8 @@ segundo");
             .unwrap();
         context.allowed_board_ids = vec!["board-a".into()];
         let options = manager.get_options(&context, Some("board-a")).unwrap();
-        assert_eq!(options.groups.items.len(), 1);
+        assert_eq!(options.boards.items.len(), 1);
+        assert_eq!(options.states.len(), 5);
         let summary = manager.board_summary(&context, "board-a").unwrap();
         assert_eq!(summary.total_tickets, 1);
         assert_eq!(
@@ -5093,7 +4962,6 @@ segundo");
             mutation: TaskMutationDto::CreateTicket {
                 board_id: "board-a".into(),
                 ticket_id: "ticket-new".into(),
-                group_id: None,
                 title: "New".into(),
                 content: "Body".into(),
                 state: TaskState::Pending,
@@ -5210,6 +5078,7 @@ segundo");
                 color: "#abcdef".into(),
                 context: None,
                 revision: 7,
+                order: 0,
             })
             .unwrap();
 
@@ -5571,7 +5440,6 @@ segundo");
             TaskMutationDto::CreateTicket {
                 board_id: "board-a".into(),
                 ticket_id: "ticket-extra".into(),
-                group_id: None,
                 title: "Extra".into(),
                 content: String::new(),
                 state: TaskState::Pending,
