@@ -11,6 +11,10 @@ name = "notia_app"
 # ColdPass Bluetooth link (btleplug). Local-only: the window enables it; a
 # headless server does not need it (and on Linux it would require libdbus).
 bluetooth = ["dep:btleplug"]
+# The computer's microphone on Linux (cpal, which needs ALSA to build and to
+# start). The window enables it; a headless server has no use for it. Windows
+# and Android always have it: there cpal needs no system package.
+microphone = ["dep:cpal"]
 
 [dependencies]
 notia-backend-core = { path = "../backend-core" }
@@ -77,7 +81,7 @@ notify = "6.1.1"
 rcgen = "0.13"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-cpal = "0.16"
+cpal = { version = "0.16", optional = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 libc = "0.2"

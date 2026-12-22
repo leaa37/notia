@@ -120,6 +120,7 @@ impl CaptureMeter {
         }
     }
 
+    #[cfg_attr(all(target_os = "linux", not(feature = "microphone")), allow(dead_code))]
     pub fn record_microphone(&self, samples: &[f32]) {
         Self::record(&self.microphone_peak, samples);
     }
@@ -154,11 +155,11 @@ fn perceived_level(rms: f32) -> f32 {
 
 #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 mod native {
-    use super::{CaptureSources, SharedCaptureMeter, SharedPcmBuffer, SpeechAudioInputStatusDto};
+    use super::microphone::Microphone;
+    use super::{CaptureSources, SharedCaptureMeter, SharedPcmBuffer};
     use crate::services::audio_devices::CaptureDevices;
+    #[cfg(target_os = "windows")]
     use notia_backend_core::audio_resample::StreamResampler;
-    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-    use cpal::{SampleFormat, Stream, StreamConfig, SupportedStreamConfig};
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
@@ -170,7 +171,7 @@ mod native {
 
     /// Mixes the open sources into the recognizer queue. Without a target
     /// (an audio check) it only measures.
-    struct MeetingMixer {
+    pub(super) struct MeetingMixer {
         microphone: VecDeque<f32>,
         system: VecDeque<f32>,
         target: Option<SharedPcmBuffer>,
@@ -193,7 +194,8 @@ mod native {
             }
         }
 
-        fn push_microphone(&mut self, samples: Vec<f32>) {
+        #[cfg_attr(all(target_os = "linux", not(feature = "microphone")), allow(dead_code))]
+        pub(super) fn push_microphone(&mut self, samples: Vec<f32>) {
             if let Some(meter) = &self.meter {
                 meter.record_microphone(&samples);
             }
@@ -248,7 +250,7 @@ mod native {
     }
 
     pub struct PlatformAudioCapture {
-        stream: Option<Stream>,
+        microphone: Option<Microphone>,
         paused: Arc<AtomicBool>,
         #[cfg(target_os = "windows")]
         _loopback: Option<WindowsLoopbackCapture>,
@@ -268,23 +270,8 @@ mod native {
         ) -> Result<Self, String> {
             let paused = Arc::new(AtomicBool::new(false));
             let mixer = Arc::new(Mutex::new(MeetingMixer::new(target, sources, meter)));
-            #[cfg(not(target_os = "windows"))]
-            let _ = devices;
-            let stream = if sources.microphone {
-                let host = cpal::default_host();
-                let chosen = devices.microphone.as_deref().and_then(|name| {
-                    host.input_devices()
-                        .ok()?
-                        .find(|device| device.name().is_ok_and(|device_name| device_name == name))
-                });
-                let device = chosen
-                    .or_else(|| host.default_input_device())
-                    .ok_or_else(|| "El sistema no informa un microfono predeterminado.".to_string())?;
-                let supported_config = device.default_input_config().map_err(|error| {
-                    format!("No se pudo consultar el formato del microfono: {error}")
-                })?;
-                let stream_config: StreamConfig = supported_config.clone().into();
-                Some(build_stream(&device, &supported_config, &stream_config, &paused, &mixer)?)
+            let microphone = if sources.microphone {
+                Some(Microphone::open(devices.microphone.as_deref(), &paused, &mixer)?)
             } else {
                 None
             };
@@ -326,13 +313,13 @@ mod native {
             } else {
                 None
             };
-            if let Some(stream) = &stream {
-                stream
+            if let Some(microphone) = &microphone {
+                microphone
                     .play()
                     .map_err(|error| format!("No se pudo iniciar el microfono: {error}"))?;
             }
             Ok(Self {
-                stream,
+                microphone,
                 paused,
                 #[cfg(any(target_os = "windows", target_os = "linux"))]
                 _loopback: loopback,
@@ -341,8 +328,8 @@ mod native {
 
         pub fn pause(&self) -> Result<(), String> {
             self.paused.store(true, Ordering::Release);
-            match &self.stream {
-                Some(stream) => stream
+            match &self.microphone {
+                Some(microphone) => microphone
                     .pause()
                     .map_err(|error| format!("No se pudo pausar el microfono: {error}")),
                 None => Ok(()),
@@ -350,62 +337,14 @@ mod native {
         }
 
         pub fn resume(&self) -> Result<(), String> {
-            if let Some(stream) = &self.stream {
-                stream
+            if let Some(microphone) = &self.microphone {
+                microphone
                     .play()
                     .map_err(|error| format!("No se pudo reanudar el microfono: {error}"))?;
             }
             self.paused.store(false, Ordering::Release);
             Ok(())
         }
-    }
-
-    fn build_stream(
-        device: &cpal::Device,
-        supported_config: &SupportedStreamConfig,
-        config: &StreamConfig,
-        paused: &Arc<AtomicBool>,
-        buffer: &Arc<Mutex<MeetingMixer>>,
-    ) -> Result<Stream, String> {
-        let channels = config.channels;
-        let sample_rate = config.sample_rate.0;
-        let error_callback =
-            |error| log::error!("[notia:speech_audio] input stream error: {error}");
-        macro_rules! build_input_stream {
-            ($sample_type:ty, $convert:expr) => {{
-                let paused = Arc::clone(paused);
-                let mixer = Arc::clone(buffer);
-                let mut resampler = StreamResampler::new(channels, sample_rate);
-                device.build_input_stream(
-                    config,
-                    move |data: &[$sample_type], _| {
-                        if paused.load(Ordering::Acquire) {
-                            return;
-                        }
-                        let normalized: Vec<f32> = data.iter().copied().map($convert).collect();
-                        let samples = resampler.process(&normalized);
-                        if let Ok(mut target) = mixer.lock() {
-                            target.push_microphone(samples);
-                        }
-                    },
-                    error_callback,
-                    None,
-                )
-            }};
-        }
-
-        let result = match supported_config.sample_format() {
-            SampleFormat::F32 => build_input_stream!(f32, |value: f32| value),
-            SampleFormat::I16 => {
-                build_input_stream!(i16, |value: i16| value as f32 / i16::MAX as f32)
-            }
-            SampleFormat::U16 => {
-                build_input_stream!(u16, |value: u16| (value as f32 / u16::MAX as f32) * 2.0
-                    - 1.0)
-            }
-            format => return Err(format!("Formato de microfono no soportado: {format:?}.")),
-        };
-        result.map_err(|error| format!("No se pudo abrir el microfono: {error}"))
     }
 
     #[cfg(target_os = "windows")]
@@ -747,6 +686,99 @@ mod native {
             None
         }
     }
+}
+
+/// The microphone of this computer. On Linux it goes through ALSA, a system
+/// library the headless server neither needs nor has: only the window
+/// enables the `microphone` feature.
+#[cfg(any(target_os = "windows", target_os = "android", all(target_os = "linux", feature = "microphone")))]
+mod microphone {
+    use super::native::MeetingMixer;
+    use super::SpeechAudioInputStatusDto;
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    use cpal::{PauseStreamError, PlayStreamError, SampleFormat, Stream, StreamConfig, SupportedStreamConfig};
+    use notia_backend_core::audio_resample::StreamResampler;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    pub struct Microphone(Stream);
+
+    impl Microphone {
+        /// Opens the microphone called `name`, or the default one, and feeds
+        /// `mixer` with it.
+        pub fn open(name: Option<&str>, paused: &Arc<AtomicBool>, mixer: &Arc<Mutex<MeetingMixer>>) -> Result<Self, String> {
+            let host = cpal::default_host();
+            let chosen = name.and_then(|name| {
+                host.input_devices()
+                    .ok()?
+                    .find(|device| device.name().is_ok_and(|device_name| device_name == name))
+            });
+            let device = chosen
+                .or_else(|| host.default_input_device())
+                .ok_or_else(|| "El sistema no informa un microfono predeterminado.".to_string())?;
+            let supported_config = device
+                .default_input_config()
+                .map_err(|error| format!("No se pudo consultar el formato del microfono: {error}"))?;
+            let stream_config: StreamConfig = supported_config.clone().into();
+            build_stream(&device, &supported_config, &stream_config, paused, mixer).map(Self)
+        }
+
+        pub fn play(&self) -> Result<(), PlayStreamError> {
+            self.0.play()
+        }
+
+        pub fn pause(&self) -> Result<(), PauseStreamError> {
+            self.0.pause()
+        }
+    }
+
+    fn build_stream(
+        device: &cpal::Device,
+        supported_config: &SupportedStreamConfig,
+        config: &StreamConfig,
+        paused: &Arc<AtomicBool>,
+        buffer: &Arc<Mutex<MeetingMixer>>,
+    ) -> Result<Stream, String> {
+        let channels = config.channels;
+        let sample_rate = config.sample_rate.0;
+        let error_callback =
+            |error| log::error!("[notia:speech_audio] input stream error: {error}");
+        macro_rules! build_input_stream {
+            ($sample_type:ty, $convert:expr) => {{
+                let paused = Arc::clone(paused);
+                let mixer = Arc::clone(buffer);
+                let mut resampler = StreamResampler::new(channels, sample_rate);
+                device.build_input_stream(
+                    config,
+                    move |data: &[$sample_type], _| {
+                        if paused.load(Ordering::Acquire) {
+                            return;
+                        }
+                        let normalized: Vec<f32> = data.iter().copied().map($convert).collect();
+                        let samples = resampler.process(&normalized);
+                        if let Ok(mut target) = mixer.lock() {
+                            target.push_microphone(samples);
+                        }
+                    },
+                    error_callback,
+                    None,
+                )
+            }};
+        }
+
+        let result = match supported_config.sample_format() {
+            SampleFormat::F32 => build_input_stream!(f32, |value: f32| value),
+            SampleFormat::I16 => {
+                build_input_stream!(i16, |value: i16| value as f32 / i16::MAX as f32)
+            }
+            SampleFormat::U16 => {
+                build_input_stream!(u16, |value: u16| (value as f32 / u16::MAX as f32) * 2.0
+                    - 1.0)
+            }
+            format => return Err(format!("Formato de microfono no soportado: {format:?}.")),
+        };
+        result.map_err(|error| format!("No se pudo abrir el microfono: {error}"))
+    }
 
     pub fn probe() -> SpeechAudioInputStatusDto {
         let host = cpal::default_host();
@@ -779,8 +811,50 @@ mod native {
     }
 }
 
+/// The headless server for Linux: there is no microphone to open.
+#[cfg(all(target_os = "linux", not(feature = "microphone")))]
+mod microphone {
+    use super::native::MeetingMixer;
+    use super::SpeechAudioInputStatusDto;
+    use std::convert::Infallible;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex};
+
+    const WITHOUT_MICROPHONE: &str = "Este servidor de Notia no captura el microfono de la computadora.";
+
+    /// Never built: `open` always answers an error.
+    pub enum Microphone {}
+
+    impl Microphone {
+        pub fn open(_name: Option<&str>, _paused: &Arc<AtomicBool>, _mixer: &Arc<Mutex<MeetingMixer>>) -> Result<Self, String> {
+            Err(WITHOUT_MICROPHONE.to_string())
+        }
+
+        pub fn play(&self) -> Result<(), Infallible> {
+            match *self {}
+        }
+
+        pub fn pause(&self) -> Result<(), Infallible> {
+            match *self {}
+        }
+    }
+
+    pub fn probe() -> SpeechAudioInputStatusDto {
+        SpeechAudioInputStatusDto {
+            supported: false,
+            available: false,
+            device_label: None,
+            sample_rate: None,
+            channels: None,
+            error_message: Some(WITHOUT_MICROPHONE.to_string()),
+        }
+    }
+}
+
 #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
-pub use native::{probe as probe_audio_input, PlatformAudioCapture};
+pub use microphone::probe as probe_audio_input;
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
+pub use native::PlatformAudioCapture;
 
 #[cfg(not(any(target_os = "windows", target_os = "android", target_os = "linux")))]
 pub fn probe_audio_input() -> SpeechAudioInputStatusDto {
@@ -823,6 +897,24 @@ mod tests {
         assert!(both.microphone);
         assert_eq!(both.system, super::SYSTEM_AUDIO_SUPPORTED);
         assert_eq!(CaptureSources::resolve(false, true).is_ok(), super::SYSTEM_AUDIO_SUPPORTED);
+    }
+
+    /// The build of a Linux server: it has no ALSA, so asking for the
+    /// microphone is an error to show, not a capture that stays silent.
+    #[cfg(all(target_os = "linux", not(feature = "microphone")))]
+    #[test]
+    fn a_server_without_microphone_says_so_instead_of_recording() {
+        let status = super::probe_audio_input();
+        assert!(!status.supported && !status.available);
+        let error = super::PlatformAudioCapture::start(
+            None,
+            CaptureSources { microphone: true, system: false },
+            None,
+            &Default::default(),
+        )
+        .err()
+        .expect("there is no microphone to open");
+        assert_eq!(Some(error), status.error_message);
     }
 
     #[test]

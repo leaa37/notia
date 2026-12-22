@@ -16,7 +16,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 default = ["app"]
 # The window (Tauri). Without it the executable only runs `--headless`,
 # which is how Linux servers build it: `--no-default-features`.
-app = ["dep:tauri", "dep:tauri-plugin-dialog", "dep:tauri-build", "notia-app/bluetooth"]
+app = ["dep:tauri", "dep:tauri-plugin-dialog", "dep:tauri-build", "notia-app/bluetooth", "notia-app/microphone"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [], optional = true }

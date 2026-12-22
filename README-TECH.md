@@ -329,6 +329,7 @@ Llegan por `subscribeBackend`: en la ventana por el `emit` de Tauri y en el nave
 | Backups | Sí | No | Sí | No (código de Windows) | Por el servidor Windows |
 | Publicación y espacios públicos | Sí | No | Sí | Sí | Por el servidor Windows o Linux |
 | Bluetooth ColdPass | Sí (feature `bluetooth`) | No | No expuesto | No compilado | No |
+| Micrófono de la computadora | Sí (en Linux, feature `microphone`) | Sí | No expuesto | No compilado | — |
 | Bandeja y controles de ventana | Sí | No | No | No | No |
 
 ### Compilación y ejecución
@@ -347,7 +348,7 @@ notia --headless --static-dir dist --bind 0.0.0.0:52480
 cargo build --release --no-default-features
 ```
 
-En Linux el binario solo servidor no necesita D-Bus ni WebKit. Si no hay un compilador C del sistema, sirve Zig como compilador y linker; la receta está en «cierre de pendientes».
+En Linux el binario solo servidor no necesita D-Bus, WebKit ni ALSA. Si no hay un compilador C del sistema, sirve Zig como compilador y linker; la receta está en «cierre de pendientes».
 
 `--resource-dir` indica dónde están los modelos de voz y los runtimes; por defecto, la carpeta del ejecutable. Sin `--static-dir`, se usa `dist/` junto al ejecutable si existe.
 
@@ -421,6 +422,29 @@ Estado al cierre de los pendientes de la separación:
 - **Backups:** siguen siendo solo de Windows. La publicación y los espacios públicos corren en Windows y Linux desde 2026-12-02.
 - **Dictado remoto:** en Linux funciona desde 2026-11-04 (ver «voz y Meeting en Linux»).
 - **Excepciones visuales de TypeScript:** las que quedan (editor Milkdown, lienzo InkMath, Mermaid, pdf.js, lista virtual y expansión del árbol) están listadas en «cierre de la fase 1».
+
+## Estado sincronizado de esta iteración: el servidor de Linux compila sin ALSA (2026-12-22)
+
+**Problema.** Desde la mezcla con el repositorio original, `cargo build --release --locked --no-default-features` fallaba en una imagen Debian sin `libasound2-dev`: `failed to run custom build command for alsa-sys v0.3.1`. El micrófono de Meeting en Linux había sumado `cpal` a todo `notia-app` en Linux, y `cpal` usa ALSA para compilar y también para arrancar (`libasound.so.2`). No se vio en la mezcla porque las comprobaciones corrieron en un equipo que ya tenía el paquete.
+
+**Cambio.**
+
+- `src-tauri/app/Cargo.toml`: `cpal` es opcional en Linux, detrás de la feature `microphone`. En Windows y Android sigue siempre, porque ahí no pide paquetes del sistema.
+- `src-tauri/Cargo.toml`: la feature `app` (la ventana) enciende `notia-app/microphone`, así que la ventana de Linux conserva el micrófono.
+- `services/speech_audio.rs`: el uso de `cpal` queda en el módulo `microphone` (`Microphone::open`, `play`, `pause` y `probe`). Sin la feature hay otro con el mismo contrato: `open` responde un error visible, `probe` informa `supported: false`, y `Microphone` es un enum sin variantes, que no se puede construir. `native` conserva la mezcla, WASAPI y `parec`.
+
+**Qué no cambia.** El dictado del navegador (`remote_dictation`) recibe el audio del dispositivo de quien dicta y no pasa por `cpal`. El servidor ya no exponía Meeting ni la voz local. `Cargo.lock` es el mismo, así que `--locked` sigue valiendo.
+
+**Requisitos.** El servidor pide solo un compilador de C. La ventana de Linux sí necesita ALSA; faltaba en las listas de paquetes de `README.md` y se agregó.
+
+**Validaciones.**
+
+- Antes del cambio, en una copia limpia y con `pkg-config` sin ver ALSA, el build release falló con el mismo error; con ALSA, compiló.
+- Después, con ALSA igual de oculta: `cargo build --locked --no-default-features` compila y `ldd` ya no muestra `libasound`. Ese ejecutable definió la contraseña, arrancó con `--data-root` y sirvió la interfaz (HTTP 200).
+- `cargo test -p notia-app` sin `microphone`: 631 aprobadas, 15 ignoradas y ninguna fallida. Prueba nueva: `a_server_without_microphone_says_so_instead_of_recording`.
+- Linux con `--features microphone`: compila y pasan las 43 pruebas de voz.
+- `cargo check` de la app completa para `x86_64-pc-windows-gnu` y `aarch64-linux-android`, en una copia con recursos de relleno: sin errores.
+- **Pendiente:** construir la imagen Docker en Debian 12, repetir el build release con el cambio (se compiló en modo desarrollo), y la ventana de Linux con un micrófono real.
 
 ## Estado sincronizado de esta iteración: Task Manager sin asignación de personas (2026-12-21)
 
@@ -4733,7 +4757,7 @@ Notia es una aplicación de gestión de conocimiento **local-first** construida 
 - **Node.js** 20+ y **npm** 10+.
 - **Rust toolchain** (`rustup`, `cargo`, `rustc`).
 - **Git**.
-- En **Linux**: paquetes del sistema listados en `README.md` (webkit2gtk, openssl, gtk3, appindicator, librsvg, dbus, bluez).
+- En **Linux**: paquetes del sistema listados en `README.md` (webkit2gtk, openssl, gtk3, appindicator, librsvg, dbus, bluez, alsa). El binario solo servidor no los necesita.
 - En **Android**: Android SDK + NDK (auto-detectado por los scripts en `$HOME/Android/Sdk/ndk/*`).
 
 #### Pasos

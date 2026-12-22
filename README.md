@@ -1218,7 +1218,7 @@ Desde otro equipo o un teléfono, abrí esa dirección en el navegador. El certi
 
 Si el navegador pierde la conexión, se reconecta solo y recibe los cambios que ocurrieron mientras tanto. Si pasó demasiado tiempo o el servidor se reinició, aparece un aviso arriba con el botón **Recargar** para volver a leer todo.
 
-En Linux, el servidor se compila desde `src-tauri` con `cargo build --release --no-default-features`. Allí no hay Bluetooth; el dictado funciona si están los modelos y runtimes de voz junto al ejecutable (o en `--resource-dir`).
+En Linux, el servidor se compila desde `src-tauri` con `cargo build --release --no-default-features`. Solo pide un compilador de C (`build-essential` en Debian y Ubuntu), sin paquetes de audio ni de ventanas. Allí no hay Bluetooth ni micrófono de la computadora; el dictado funciona si están los modelos y runtimes de voz junto al ejecutable (o en `--resource-dir`).
 
 **Todo en una carpeta (`--data-root`).** Con `notia --headless --data-root <carpeta>`, todo lo que el servidor guarda queda dentro de esa carpeta:
 - `<carpeta>/app`: los datos de Notia (bibliotecas registradas, contraseña del servidor, certificado, sesiones, Telegram, WhatsApp, modelos descargados).
@@ -1385,6 +1385,7 @@ sudo apt install libwebkit2gtk-4.1-dev \
     librsvg2-dev \
     libdbus-1-dev \
     libbluetooth-dev \
+    libasound2-dev \
     gstreamer1.0-plugins-base \
     gstreamer1.0-plugins-good \
     gstreamer1.0-libav
@@ -1402,13 +1403,14 @@ sudo dnf install webkit2gtk4.1-devel \
     librsvg2-devel \
     dbus-devel \
     bluez-devel \
+    alsa-lib-devel \
     gstreamer1-plugins-base \
     gstreamer1-plugins-good \
     gstreamer1-libav
 
 # Arch / CachyOS
 sudo pacman -S --needed webkit2gtk-4.1 libayatana-appindicator cmake git-lfs \
-    vulkan-headers spirv-headers shaderc libpulse \
+    vulkan-headers spirv-headers shaderc libpulse alsa-lib \
     gst-plugins-base gst-plugins-good gst-libav
 ```
 
