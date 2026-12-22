@@ -227,7 +227,7 @@ export function TaskTableView({
     const move = (direction: 'up' | 'down') => () => void actions.send({ kind: 'move-board', name: board.name, direction })
     return [
       { id: 'open', label: 'Abrir tablero', icon: 'board', run: () => onOpenBoard(board.name) },
-      { id: 'people', label: 'Personas y proyectos', icon: 'people', run: () => boardActions.onOpenPeoplePanel('people', board.name) },
+      { id: 'projects', label: 'Proyectos', icon: 'folder', run: () => boardActions.onOpenProjectsPanel(board.name) },
       ...(canManageBoards ? [
         { id: 'edit', label: 'Editar tablero', icon: 'pencil', run: () => onEditBoard(board) },
         { id: 'up', label: 'Subir', icon: 'arrowUp', disabled: position <= 0, run: move('up') },

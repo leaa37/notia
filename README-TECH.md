@@ -422,6 +422,31 @@ Estado al cierre de los pendientes de la separación:
 - **Dictado remoto:** en Linux funciona desde 2026-11-04 (ver «voz y Meeting en Linux»).
 - **Excepciones visuales de TypeScript:** las que quedan (editor Milkdown, lienzo InkMath, Mermaid, pdf.js, lista virtual y expansión del árbol) están listadas en «cierre de la fase 1».
 
+## Estado sincronizado de esta iteración: Task Manager sin asignación de personas (2026-12-21)
+
+**Pedido.** Quitar las asignaciones de personas del tablero: lo usa una sola persona y todas las tareas son suyas. Vale igual en escritorio, teléfono y tablero publicado, que montan el mismo `TaskManagerApp`. Esta sección reemplaza lo que dicen las anteriores sobre personas, miembros, «Por persona», «Más cargado», `UpdateBoardPeople` y `set_task_people`.
+
+**Lo que se quitó.**
+
+- Contrato (`task_manager_ui.rs`): `members` y `nextMemberColor` del tablero, `assignees` y `people` de la tarea, `assignees` de Completadas y Canceladas, y las intenciones `set-task-people`, `add-board-member` y `remove-board-member`. `create-task` ya no recibe `assignees`. La vista no depende de quién mira (`BoardViewer` no existe más).
+- Mutación: `UpdateBoardPeople` pasa a `UpdateBoardProjects { boardId, projects, removedProjects }`. El invitado del tablero publicado la puede usar, como antes.
+- Asistente: `set_task_people`, `add_task_board_member` y `remove_task_board_member`, y el parámetro `assignees` al crear y editar tickets (218 herramientas en `tool_schemas.json`). La guía le dice que las tareas no se asignan a nadie.
+- Interfaz: avatares, filtro **Persona**, filtro rápido **Mías**, «Asignar personas», la columna **Personas** de la tabla CPM y la pestaña de personas. `BoardPeopleDrawer` pasa a `projects/BoardProjectsDrawer`, solo con proyectos.
+
+**Management.** `planner_input` le da a toda tarea la misma persona (`OWNER`), así que el plan las pone una atrás de otra; antes, las que no tenían asignado iban en paralelo. `task_planner.rs` solo perdió `members` y `viewer` de su entrada; el cálculo es el mismo y sigue aceptando varias personas. Los indicadores son **Rango**, **Carga** (horas del rango sobre la capacidad, ámbar si pasa del 80 %) y **Fin**; no hay carga coral porque con una tarea a la vez no puede pasar del 100 %. El Gantt tiene una fila por tarea y se quitó `groupBy` de `ManagementRequest`.
+
+**Consecuencia.** Con una sola persona y sin fechas fijas de inicio no quedan huecos en el plan: la holgura es 0 y todas las tareas son críticas, salvo las que quedan al filtrar. El cálculo es correcto, pero la ruta crítica distingue poco. Marcar como críticas solo las que lo son por sus dependencias sería otro criterio y no se cambió.
+
+**Datos existentes.** No hay migración y no se borra nada: `asignados` de cada tarea y `members` de `.notia-task-manager.json` se leen y se vuelven a escribir como estaban. El importador de Obsidian no cambió.
+
+**Validaciones.**
+
+- `cargo test`: `notia-backend-core` 1016 aprobadas y 7 ignoradas; `notia-app` 630 aprobadas y 15 ignoradas; ninguna fallida. `the_running_time_block_note_and_board_calendar_survive_a_reload` comprueba que `asignados` y las personas del tablero sobreviven a una reescritura.
+- `cargo check` del servidor sin ventana, y de la app completa para `x86_64-pc-windows-gnu` y `aarch64-linux-android` en una copia con recursos de relleno: compilan. No genera instaladores ni compila Kotlin.
+- `tsc -b` sin errores; Vitest 924 aprobadas; ESLint con los mismos 4 errores previos; `vite build` compila.
+- Servidor sin ventana y Chromium, a 1440 px y a 400 px táctil: Tabla, menú de la tarea, Tablero, Proyectos, Nueva tarea, Management y detalle del teléfono, sin menciones a personas y sin errores en consola. Editar desde el teléfono una tarea con `asignados` la guardó sin tocar esa propiedad ni las personas del tablero.
+- **Pendiente:** Windows y Android reales, el tablero publicado con una sesión de invitado (monta los mismos componentes) y el asistente con un modelo real.
+
 ## Estado sincronizado de esta iteración: mezcla con el repositorio original (2026-12-21)
 
 Se incorporaron seis commits del repositorio original (`dd6186a`, `237adfe`, `8332422`, `296f291`, `98ec1ce` y `605cd5b`; base común `4e79b65`). Criterio: donde las dos versiones hacen lo mismo de otra forma, rige la de este repositorio.
@@ -5699,7 +5724,7 @@ Gestor de credenciales cifradas. El cifrado ocurre 100% en el frontend (Web Cryp
 ### 2.7 Task Manager
 
 #### Descripción
-Gestión de tareas por tableros: una Tabla con todos los tableros, el Tablero por estados y Management de cada uno, workflows por tarea, Completadas, Canceladas y Pomodoro. Cada tarea es un archivo Markdown con frontmatter YAML bajo `task-manager/` (o `task-mannager/`). Los metadatos de los tableros (nombre, color, orden, calendario, personas y proyectos) y las plantillas de workflow se guardan en `.notia-task-manager.json`; `localStorage` solo conserva preferencias de presentación. El detalle vigente está en «Task Manager: la Tabla, los estados y los workflows del plugin de Obsidian», al final del documento.
+Gestión de tareas por tableros: una Tabla con todos los tableros, el Tablero por estados y Management de cada uno, workflows por tarea, Completadas, Canceladas y Pomodoro. Cada tarea es un archivo Markdown con frontmatter YAML bajo `task-manager/` (o `task-mannager/`). Los metadatos de los tableros (nombre, color, orden, calendario y proyectos) y las plantillas de workflow se guardan en `.notia-task-manager.json`; `localStorage` solo conserva preferencias de presentación. El detalle vigente está en «Task Manager: la Tabla, los estados y los workflows del plugin de Obsidian», al final del documento.
 
 Cada `Board` contiene `contexto`. El diálogo de creación/edición lo exige y `reconcileBoardMarkdownContext()` recorre todos los `.md` bajo la carpeta del tablero, preserva cuerpo y propiedades existentes, y actualiza únicamente `contexto`. La vista Markdown bloquea la edición manual de esa propiedad dentro de un tablero. Las tareas nuevas escriben el contexto del tablero y las bibliotecas existentes reciben `#Personal` como fallback durante la normalización. La edición aplica el nuevo `Board` después de finalizar la sincronización y rehidratación del snapshot, evitando que una recarga inmediata restaure el contexto anterior; la metadata persistida y el estado visible quedan alineados.
 
@@ -16845,7 +16870,7 @@ La tarjeta «En qué se fue» del Resumen sirve para ver más o menos en qué se
 
 **Pedido.** Adaptar el Task Manager al plugin «Tareas Manager» de Obsidian (`tareas-manager`): su tabla, sus equipos y sus workflows. Decisiones de la persona usuaria:
 
-- La tabla del plugin reemplaza a la Lista. Siguen el Tablero, Management, Pomodoro, personas, proyectos, comentarios y la publicación.
+- La tabla del plugin reemplaza a la Lista. Siguen el Tablero, Management, Pomodoro, proyectos, comentarios y la publicación. (Las personas siguieron hasta «Task Manager sin asignación de personas».)
 - Notia conserva su carpeta y su formato, y un importador trae las tareas del plugin.
 - La columna del Tablero es el estado: todos los tableros tienen solo Pendiente, En progreso, Bloqueado, Completado y Cancelado.
 - Cada equipo del plugin es un tablero. La Tabla los muestra a todos; el Tablero, de a uno.

@@ -351,14 +351,6 @@
             "project": {
               "type": "string",
               "description": "Proyecto del ticket (por ejemplo Remesas). Vacío lo quita."
-            },
-            "assignees": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "maxItems": 20,
-              "description": "Personas asignadas; reemplaza la lista completa."
             }
           }
         }
@@ -598,7 +590,7 @@
     }
   },
   "duplicate_task": {
-    "description": "Duplica una tarea justo debajo de ella: «título (copia)» o el título que indiques, sin horas, con las mismas personas, proyecto y dependencias, y sus subtareas sin marcar. Requiere confirmación visible.",
+    "description": "Duplica una tarea justo debajo de ella: «título (copia)» o el título que indiques, sin horas, con el mismo proyecto y dependencias, y sus subtareas sin marcar. Requiere confirmación visible.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -785,7 +777,7 @@
     }
   },
   "move_task_board": {
-    "description": "Mueve una tarea al final de otro tablero con sus subtareas, las personas y los proyectos que ese tablero no tenía. Las dependencias con tareas del tablero anterior se quitan. Para cambiarla de columna usá change_task_state. Requiere confirmación visible.",
+    "description": "Mueve una tarea al final de otro tablero con sus subtareas y los proyectos que ese tablero no tenía. Las dependencias con tareas del tablero anterior se quitan. Para cambiarla de columna usá change_task_state. Requiere confirmación visible.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -1641,14 +1633,6 @@
             "project": {
               "type": "string",
               "description": "Proyecto del ticket (por ejemplo Remesas). Vacío lo quita."
-            },
-            "assignees": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "maxItems": 20,
-              "description": "Personas asignadas; reemplaza la lista completa."
             }
           }
         }
@@ -4479,38 +4463,6 @@
       ]
     }
   },
-  "set_task_people": {
-    "description": "Asigna personas a una tarea. Solo se pueden asignar personas del tablero (get_task_board_settings → people); para alguien nuevo, agregalo antes con add_task_board_member. Requiere confirmación visible.",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "ticketId": {
-          "type": "string",
-          "description": "ticketId devuelto por search_task_tickets, read_all_task_tickets o get_task_board_plan."
-        },
-        "people": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "Nombres tal como figuran en el tablero."
-        },
-        "mode": {
-          "type": "string",
-          "enum": [
-            "replace",
-            "add",
-            "remove"
-          ],
-          "description": "replace (por defecto) deja exactamente esas personas; add las suma; remove las quita."
-        }
-      },
-      "required": [
-        "ticketId",
-        "people"
-      ]
-    }
-  },
   "set_task_project": {
     "description": "Pone una tarea en un proyecto del tablero. Un nombre que el tablero no tiene se agrega como proyecto nuevo con un color libre; un texto vacío quita el proyecto. Requiere confirmación visible.",
     "parameters": {
@@ -4624,45 +4576,6 @@
       ]
     }
   },
-  "add_task_board_member": {
-    "description": "Agrega una persona al tablero para poder asignarle tareas; recibe un color de la paleta. Requiere confirmación visible.",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "boardId": {
-          "type": "string",
-          "description": "boardId devuelto por get_task_manager_options."
-        },
-        "name": {
-          "type": "string",
-          "description": "Nombre y apellido de la persona."
-        }
-      },
-      "required": [
-        "boardId",
-        "name"
-      ]
-    }
-  },
-  "remove_task_board_member": {
-    "description": "Quita una persona del tablero y de todas sus tareas. El propietario no se puede quitar. Requiere confirmación visible.",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "boardId": {
-          "type": "string",
-          "description": "boardId devuelto por get_task_manager_options."
-        },
-        "name": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "boardId",
-        "name"
-      ]
-    }
-  },
   "add_task_board_project": {
     "description": "Agrega un proyecto al tablero. Requiere confirmación visible.",
     "parameters": {
@@ -4763,7 +4676,7 @@
     }
   },
   "get_task_board_settings": {
-    "description": "Devuelve el calendario de un tablero (jornada, días, sprint actual y siguiente con fechas, divisiones), sus personas, sus proyectos y cuántas tareas tiene en cada estado (columna).",
+    "description": "Devuelve el calendario de un tablero (jornada, días, sprint actual y siguiente con fechas, divisiones), sus proyectos y cuántas tareas tiene en cada estado (columna).",
     "parameters": {
       "type": "object",
       "properties": {
@@ -4790,7 +4703,7 @@
     }
   },
   "get_task_board_plan": {
-    "description": "Devuelve el plan de Management de un tablero, calculado por Notia: rango, carga del equipo, quién está más cargado, cuándo termina lo planificado, la ruta crítica y cada tarea planificada con letra, ticketId, personas, horas restantes, dependencias, inicio, fin, inicio tardío, holgura, si es crítica y a quién espera. No calcules fechas por tu cuenta.",
+    "description": "Devuelve el plan de Management de un tablero, calculado por Notia: rango, carga, cuándo termina lo planificado, la ruta crítica y cada tarea planificada con letra, ticketId, horas restantes, dependencias, inicio, fin, inicio tardío, holgura, si es crítica y si espera su turno. No calcules fechas por tu cuenta.",
     "parameters": {
       "type": "object",
       "properties": {

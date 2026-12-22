@@ -1,10 +1,8 @@
 import type { TASK_PRIORITIES, TASK_STATES } from '../constants/taskManagerConstants'
 import type {
   TaskBoardCounts,
-  TaskBoardMember,
   TaskBoardPlan,
   TaskBoardProject,
-  TaskPersonChip,
 } from './taskBoardTypes'
 import type { TaskWorkflowChipData } from './taskWorkflowTypes'
 
@@ -15,11 +13,9 @@ export interface Board {
   contexto?: string
   /** Workday, sprints and divisions (defaults when never saved). */
   plan: TaskBoardPlan
-  members: TaskBoardMember[]
   projects: TaskBoardProject[]
   counts: TaskBoardCounts
-  /** Color the next person or project of the board gets. */
-  nextMemberColor: string
+  /** Color the next project of the board gets. */
   nextProjectColor: string
 }
 
@@ -78,12 +74,8 @@ export interface TaskItem {
   relatedTasks?: string[]
   /** Project the ticket belongs to (Remesas, Corresponsalías…). */
   project?: string
-  /** People the ticket is assigned to. */
-  assignees?: string[]
   /** Board color of the project; null without a project. */
   projectColor?: string | null
-  /** Assigned people with their board colors and initials. */
-  people?: TaskPersonChip[]
   /** When the running time started (ms since the epoch); null when stopped. */
   startedAtUnixMs?: number | null
   /** Why the task is blocked; empty without a note. */

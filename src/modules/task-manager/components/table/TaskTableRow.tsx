@@ -3,11 +3,10 @@ import type { TaskStateColumn } from '../../types/taskBoardTypes'
 import type { Board, TaskItem } from '../../types/taskManagerTypes'
 import { useFlash, useNow } from '../card/cardHooks'
 import { Icon } from '../card/icons'
-import { assignedNames, isBlocked, isClosed, isRunning, plainTextPreview, subtaskProgress } from '../card/taskDisplay'
+import { isBlocked, isClosed, isRunning, plainTextPreview, subtaskProgress } from '../card/taskDisplay'
 import { useTaskActions } from '../card/taskInteractions'
 import {
   HoursField,
-  PeopleField,
   PriorityChip,
   ProjectField,
   RunControls,
@@ -69,7 +68,6 @@ export const TaskTableRow = memo(function TaskTableRow({
   const blockNote = isBlocked(task) ? task.blockNote ?? '' : ''
   const description = blockNote ? '' : plainTextPreview(task.preview)
   const showProject = Boolean(task.project) || pop === 'project'
-  const showPeople = assignedNames(task).length > 0 || pop === 'people'
   const showWorkflow = Boolean(task.workflow) && task.workflow?.status !== 'none'
   // Finished tasks are listed by date; a finished subtask keeps its place.
   const movable = !closed || isSubtask
@@ -103,11 +101,10 @@ export const TaskTableRow = memo(function TaskTableRow({
           <TaskTitle task={task} title={pendingTitle ?? task.title} renaming={renaming} coarse={coarse} variant="list" />
           {isSubtask ? null : <SubtaskToggle task={task} done={done} total={total} expanded={expanded} variant="list" />}
         </span>
-        {showProject || showPeople || showWorkflow || blockNote || description ? (
+        {showProject || showWorkflow || blockNote || description ? (
           <span className="tm-lmeta">
             <WorkflowChip task={task} />
             {showProject ? <ProjectField task={task} board={board} open={pop === 'project'} variant="list" /> : null}
-            {showPeople ? <PeopleField task={task} board={board} open={pop === 'people'} variant="list" /> : null}
             {blockNote ? (
               <span className="tm-lblock">
                 <Icon name="alert" size={12} strokeWidth={2.2} />

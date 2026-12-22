@@ -12,7 +12,7 @@ use crate::host::{AppHandle, Emitter, Manager, State};
 use crate::library_registry::LibraryBindingRegistry;
 use crate::library_users::authorize_task_manager_user;
 use crate::task_manager_store::MarkdownTaskManagerStore;
-use notia_backend_core::task_board_actions::{BoardUndoKind, BoardViewer, UNDO_WINDOW_MS};
+use notia_backend_core::task_board_actions::{BoardUndoKind, UNDO_WINDOW_MS};
 use notia_backend_core::task_board_plan::{TaskBoardPlanDto, TaskBoardPlanPreviewDto};
 use notia_backend_core::task_workflow::{self, TaskWorkflowDto, TaskWorkflowPreviewDto, TaskWorkflowViewDto};
 
@@ -137,11 +137,9 @@ pub(crate) fn execute_backend_read_tool(
         "get_task_board_settings" => {
             let board = arguments.get("boardId").and_then(Value::as_str).unwrap_or_default();
             let snapshot = manager.read_snapshot(&context)?;
-            let viewer = board_viewer(app, registry, &context);
             notia_backend_core::task_board_tool_input::board_settings_for_agent(
                 &snapshot,
                 board,
-                viewer.owner_name.as_deref(),
                 local_now().date(),
             )
         }
@@ -153,8 +151,7 @@ pub(crate) fn execute_backend_read_tool(
                 .iter()
                 .find(|board| board.board_id == reference || board.name.eq_ignore_ascii_case(reference))
                 .ok_or_else(|| BackendError::invalid_input("El tablero no existe o no está a tu alcance; consultalo con get_task_manager_options."))?;
-            let viewer = board_viewer(app, registry, &context);
-            let input = notia_backend_core::task_board_actions::planner_input(&snapshot, &board.name, local_now(), unix_now_ms(), &viewer)?;
+            let input = notia_backend_core::task_board_actions::planner_input(&snapshot, &board.name, local_now(), unix_now_ms())?;
             let request = notia_backend_core::task_management_view::ManagementRequest {
                 division_offset: arguments.get("divisionOffset").and_then(Value::as_i64).unwrap_or(0).clamp(-24, 24) as i32,
                 ..Default::default()
@@ -235,8 +232,7 @@ pub(crate) fn board_tool_summary(
     let manager = manager(app, state, registry, library_id, library_user_id)?;
     let context = scoped_context(library_id, library_user_id, allowed_board_ids)?;
     let snapshot = manager.read_snapshot(&context)?;
-    let viewer = board_viewer(app, registry, &context);
-    Ok(notia_backend_core::task_board_tool_input::board_tool_plan(name, arguments, &snapshot, viewer.owner_name.as_deref())?.summary)
+    Ok(notia_backend_core::task_board_tool_input::board_tool_plan(name, arguments, &snapshot)?.summary)
 }
 
 /// Runs a board tool after the person confirmed it, through the same
@@ -254,8 +250,7 @@ pub(crate) fn execute_board_action_tool(
     let manager = manager(app, state, registry, library_id, library_user_id)?;
     let context = scoped_context(library_id, library_user_id, allowed_board_ids)?;
     let snapshot = manager.read_snapshot(&context)?;
-    let viewer = board_viewer(app, registry, &context);
-    let plan = notia_backend_core::task_board_tool_input::board_tool_plan(name, arguments, &snapshot, viewer.owner_name.as_deref())?;
+    let plan = notia_backend_core::task_board_tool_input::board_tool_plan(name, arguments, &snapshot)?;
     let mut changed = false;
     let mut focus = None;
     for intent in &plan.intents {
@@ -442,16 +437,6 @@ pub(crate) fn client_now(value: Option<&str>) -> jiff::civil::DateTime {
         .unwrap_or_else(local_now)
 }
 
-/// Who looks at the board: their name and the Owner's, and today.
-fn board_viewer(app: &AppHandle, registry: &LibraryBindingRegistry, context: &TaskManagerContextDto) -> BoardViewer {
-    let names = crate::library_users::library_user_names(app, registry, &context.library_id);
-    BoardViewer {
-        name: names.get(&context.library_user_id).cloned(),
-        owner_name: names.get(LOCAL_OWNER).cloned().or_else(|| Some("Vos".to_string())),
-        today: Some(local_now().date()),
-    }
-}
-
 /// Board view of the library. Published sessions never read the Pomodoro
 /// history, which mixes every board.
 fn board_view_in(
@@ -468,8 +453,7 @@ fn board_view_in(
     } else {
         Vec::new()
     };
-    let viewer = board_viewer(app, registry, context);
-    Ok(notia_backend_core::task_manager_ui::project_board_view_for(&snapshot, pomodoro_entries, &viewer))
+    Ok(notia_backend_core::task_manager_ui::project_board_view(&snapshot, pomodoro_entries))
 }
 
 pub(crate) fn task_manager_board_view(
@@ -602,13 +586,11 @@ fn board_execute_in(
         return Ok(TaskBoardExecuteDto { changed, undo: None, focus_task_id: None });
     }
     let read = read_envelope(&manager, context)?;
-    let viewer = board_viewer(app, registry, context);
     let outcome = notia_backend_core::task_manager_ui::resolve_board_intent_outcome(
         &read,
         intent,
         &mut || uuid::Uuid::new_v4().to_string(),
         unix_now_ms(),
-        &viewer,
     )?;
     let changed = apply_mutations(&manager, context, outcome.mutations)?;
     let undo = outcome.undo.filter(|_| changed).and_then(|plan| {
@@ -658,13 +640,11 @@ fn management_view_in(
 ) -> Result<notia_backend_core::task_management_view::ManagementViewDto, BackendError> {
     let manager = manager(app, state, registry, &context.library_id, &context.library_user_id)?;
     let snapshot = manager.read_snapshot(context)?;
-    let viewer = board_viewer(app, registry, context);
     let input = notia_backend_core::task_board_actions::planner_input(
         &snapshot,
         &payload.board,
         client_now(payload.local_now.as_deref()),
         unix_now_ms(),
-        &viewer,
     )?;
     Ok(notia_backend_core::task_management_view::management_view(&input, &payload.request))
 }
@@ -991,7 +971,6 @@ pub(crate) fn create_owner_tasks(
             dynamic_end_date: true,
             estimated_hours: 0.0,
             project: String::new(),
-            assignees: Vec::new(),
             workflow_id: String::new(),
         };
         if board_execute_in(app, &state, &registry, &context, &intent)?.changed {

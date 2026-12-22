@@ -159,12 +159,6 @@ export function plainTextPreview(markdown: string): string {
     .trim()
 }
 
-/** People assigned to a task, by name. */
-export function assignedNames(task: TaskItem): string[] {
-  if (task.people?.length) return task.people.map((person) => person.name)
-  return task.assignees ?? []
-}
-
 /** The tasks a view can show, by path, and the subtasks of each one. */
 export interface TaskIndex {
   taskByPath: ReadonlyMap<string, TaskItem>

@@ -16,8 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{BackendError, BackendErrorCode};
 use crate::pomodoro_log::{PomodoroEntryDto, PomodoroEntryInput};
 use crate::task_board_actions::{
-    board_members, board_plan, board_projects, bottom_order, initials, listed_order, next_member_color,
-    next_project_color, order_at, resolve_board_actions, siblings, BoardIntentOutcome, BoardViewer,
+    board_plan, board_projects, bottom_order, listed_order, next_project_color, order_at, resolve_board_actions, siblings, BoardIntentOutcome,
 };
 use crate::task_board_plan::{
     date_range, day_month, fold, hours_label, TaskBoardPlanDto, BOARD_PALETTE, BOARD_PALETTE_NAMES,
@@ -51,24 +50,9 @@ pub struct TaskBoardSettingsDto {
     pub activity_hours_per_day: f64,
     pub contexto: String,
     pub plan: TaskBoardPlanDto,
-    pub members: Vec<TaskBoardMemberViewDto>,
     pub projects: Vec<TaskBoardProjectViewDto>,
     pub counts: TaskBoardCountsDto,
-    pub next_member_color: String,
     pub next_project_color: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TaskBoardMemberViewDto {
-    pub name: String,
-    pub color: String,
-    pub initials: String,
-    pub is_owner: bool,
-    pub is_me: bool,
-    pub task_count: usize,
-    /// «Vos · Propietario», «Propietario», «Vos · Miembro» or «Miembro».
-    pub role: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -111,16 +95,6 @@ pub struct TaskBoardListDto {
     pub closed_paths: Vec<String>,
 }
 
-/// A person on a task, with the board's color for them.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TaskPersonChipDto {
-    pub name: String,
-    pub initials: String,
-    pub color: String,
-    pub is_me: bool,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskPaletteColorDto {
@@ -139,7 +113,6 @@ pub struct TaskArchiveRowDto {
     pub board_color: Option<String>,
     pub priority: TaskPriority,
     pub project: Option<String>,
-    pub assignees: Vec<String>,
     pub hours_label: Option<String>,
     pub period: Option<String>,
 }
@@ -182,9 +155,7 @@ pub struct TaskItemViewDto {
     pub related_tasks: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
-    pub assignees: Vec<String>,
     pub project_color: Option<String>,
-    pub people: Vec<TaskPersonChipDto>,
     /// Set while the task is running.
     pub started_at_unix_ms: Option<i64>,
     pub block_note: String,
@@ -259,44 +230,6 @@ pub fn project_board_view(
     snapshot: &TaskManagerLibrarySnapshotDto,
     pomodoro_entries: Vec<PomodoroEntryDto>,
 ) -> TaskBoardViewDto {
-    project_board_view_for(snapshot, pomodoro_entries, &BoardViewer::default())
-}
-
-/// Newest closed first; without a date, by title.
-fn closed_order(left: &&TaskTicketDto, right: &&TaskTicketDto) -> std::cmp::Ordering {
-    right
-        .closed_at_unix_ms
-        .unwrap_or(0)
-        .cmp(&left.closed_at_unix_ms.unwrap_or(0))
-        .then_with(|| right.end_date.cmp(&left.end_date))
-        .then_with(|| left.summary.title.cmp(&right.summary.title))
-}
-
-/// The states every board has as columns.
-pub fn state_columns() -> Vec<TaskStateColumnDto> {
-    TaskState::COLUMNS
-        .iter()
-        .map(|state| TaskStateColumnDto {
-            state: *state,
-            key: state.key().to_string(),
-            label: state.label().to_string(),
-            archived: state.is_archived(),
-        })
-        .collect()
-}
-
-/// View for a person: their name marks «vos».
-pub fn project_board_view_for(
-    snapshot: &TaskManagerLibrarySnapshotDto,
-    pomodoro_entries: Vec<PomodoroEntryDto>,
-    viewer: &BoardViewer,
-) -> TaskBoardViewDto {
-    let is_me = |name: &str| viewer.name.as_deref().is_some_and(|me| fold(me) == fold(name));
-    let members_by_board = snapshot
-        .boards
-        .iter()
-        .map(|board| (board.board_id.clone(), board_members(snapshot, &board.board_id, viewer.owner_name.as_deref())))
-        .collect::<HashMap<_, _>>();
     let projects_by_board = snapshot
         .boards
         .iter()
@@ -344,7 +277,6 @@ pub fn project_board_view_for(
                 }
                 counts
             });
-            let members = &members_by_board[&board.board_id];
             let projects = &projects_by_board[&board.board_id];
             TaskBoardSettingsDto {
                 name: board.name.clone(),
@@ -355,30 +287,6 @@ pub fn project_board_view_for(
                     .clone()
                     .unwrap_or_else(|| DEFAULT_CONTEXT_TAG.to_string()),
                 plan: board_plan(snapshot, &board.board_id),
-                members: members
-                    .iter()
-                    .map(|member| {
-                        let me = is_me(&member.name);
-                        TaskBoardMemberViewDto {
-                            name: member.name.clone(),
-                            color: member.color.clone(),
-                            initials: initials(&member.name),
-                            is_owner: member.is_owner,
-                            is_me: me,
-                            task_count: board_tickets
-                                .iter()
-                                .filter(|ticket| ticket.assignees.iter().any(|name| fold(name) == fold(&member.name)))
-                                .count(),
-                            role: match (me, member.is_owner) {
-                                (true, true) => "Vos · Propietario",
-                                (false, true) => "Propietario",
-                                (true, false) => "Vos · Miembro",
-                                (false, false) => "Miembro",
-                            }
-                            .to_string(),
-                        }
-                    })
-                    .collect(),
                 projects: projects
                     .iter()
                     .map(|project| TaskBoardProjectViewDto {
@@ -391,7 +299,6 @@ pub fn project_board_view_for(
                     })
                     .collect(),
                 counts,
-                next_member_color: next_member_color(members),
                 next_project_color: next_project_color(projects),
             }
         })
@@ -437,13 +344,6 @@ pub fn project_board_view_for(
                 .entry(panel)
                 .or_default()
                 .push(summary.logical_path.clone());
-            let members = members_by_board.get(&summary.board_id);
-            let member_color = |name: &str| {
-                members
-                    .and_then(|members| members.iter().find(|member| fold(&member.name) == fold(name)))
-                    .map(|member| member.color.clone())
-                    .unwrap_or_else(|| BOARD_PALETTE[7].to_string())
-            };
             let project_color = ticket.project.as_deref().map(|project| {
                 projects_by_board
                     .get(&summary.board_id)
@@ -454,16 +354,6 @@ pub fn project_board_view_for(
             let children = children_by_parent.get(summary.ticket_id.as_str()).map(Vec::as_slice).unwrap_or_default();
             TaskItemViewDto {
                 project_color,
-                people: ticket
-                    .assignees
-                    .iter()
-                    .map(|name| TaskPersonChipDto {
-                        name: name.clone(),
-                        initials: initials(name),
-                        color: member_color(name),
-                        is_me: is_me(name),
-                    })
-                    .collect(),
                 started_at_unix_ms: ticket.started_at_unix_ms.filter(|_| summary.state == TaskState::InProgress),
                 block_note: ticket.block_note.clone().unwrap_or_default(),
                 dependencies: ticket
@@ -500,7 +390,6 @@ pub fn project_board_view_for(
                 related_documents: ticket.related_documents.clone(),
                 related_tasks: ticket.related_tasks.clone(),
                 project: ticket.project.clone(),
-                assignees: ticket.assignees.clone(),
             }
         })
         .collect::<Vec<_>>();
@@ -527,6 +416,29 @@ pub fn project_board_view_for(
             .collect(),
         workflows: snapshot.config.workflows.clone(),
     }
+}
+
+/// Newest closed first; without a date, by title.
+fn closed_order(left: &&TaskTicketDto, right: &&TaskTicketDto) -> std::cmp::Ordering {
+    right
+        .closed_at_unix_ms
+        .unwrap_or(0)
+        .cmp(&left.closed_at_unix_ms.unwrap_or(0))
+        .then_with(|| right.end_date.cmp(&left.end_date))
+        .then_with(|| left.summary.title.cmp(&right.summary.title))
+}
+
+/// The states every board has as columns.
+pub fn state_columns() -> Vec<TaskStateColumnDto> {
+    TaskState::COLUMNS
+        .iter()
+        .map(|state| TaskStateColumnDto {
+            state: *state,
+            key: state.key().to_string(),
+            label: state.label().to_string(),
+            archived: state.is_archived(),
+        })
+        .collect()
 }
 
 /// `YYYY-MM-DD` at the start of a frontmatter date.
@@ -575,7 +487,6 @@ fn archive_rows(snapshot: &TaskManagerLibrarySnapshotDto, board_names: &HashMap<
             board_color: board_colors.get(ticket.summary.board_id.as_str()).map(|color| color.to_string()),
             priority: ticket.summary.priority,
             project: ticket.project.clone(),
-            assignees: ticket.assignees.clone(),
             hours_label,
             period,
         };
@@ -625,8 +536,6 @@ pub enum TaskBoardIntent {
         /// Project of the ticket; empty, none.
         #[serde(default)]
         project: String,
-        #[serde(default)]
-        assignees: Vec<String>,
         /// Workflow template it starts; empty, none.
         #[serde(default)]
         workflow_id: String,
@@ -750,11 +659,6 @@ pub enum TaskBoardIntent {
         task_path: String,
         project: String,
     },
-    /// People of the board only.
-    SetTaskPeople {
-        task_path: String,
-        people: Vec<String>,
-    },
     SetTaskTime {
         task_path: String,
         #[serde(default)]
@@ -789,14 +693,6 @@ pub enum TaskBoardIntent {
     /// Undoes a finish, cancel or delete; the adapter keeps the tokens.
     Undo {
         token: String,
-    },
-    AddBoardMember {
-        board: String,
-        name: String,
-    },
-    RemoveBoardMember {
-        board: String,
-        name: String,
     },
     AddBoardProject {
         board: String,
@@ -997,20 +893,19 @@ pub fn resolve_board_intent(
     new_id: &mut dyn FnMut() -> String,
     now_unix_ms: i64,
 ) -> Result<Vec<TaskMutationDto>, BackendError> {
-    Ok(resolve_board_intent_outcome(read, intent, new_id, now_unix_ms, &BoardViewer::default())?.mutations)
+    Ok(resolve_board_intent_outcome(read, intent, new_id, now_unix_ms)?.mutations)
 }
 
 /// Like [`resolve_board_intent`], with how to undo it and the task the
-/// board highlights. `viewer` names the board's owner for its people.
+/// board highlights.
 pub fn resolve_board_intent_outcome(
     read: &TaskManagerSnapshotReadDto,
     intent: &TaskBoardIntent,
     new_id: &mut dyn FnMut() -> String,
     now_unix_ms: i64,
-    viewer: &BoardViewer,
 ) -> Result<BoardIntentOutcome, BackendError> {
     let resolver = BoardResolver { read };
-    if let Some(outcome) = resolve_board_actions(&resolver, intent, new_id, now_unix_ms, viewer) {
+    if let Some(outcome) = resolve_board_actions(&resolver, intent, new_id, now_unix_ms) {
         return outcome;
     }
     let mutations = resolve_basic_intent(BoardResolver { read }, intent, new_id, now_unix_ms)?;
@@ -1039,7 +934,6 @@ fn resolve_basic_intent(
             dynamic_end_date,
             estimated_hours,
             project,
-            assignees,
             workflow_id,
         } => {
             let library = resolver.library();
@@ -1051,7 +945,6 @@ fn resolve_basic_intent(
             let priority = priority.unwrap_or(TaskPriority::Medium);
             let mut fields = schedule_fields(end_date, *dynamic_end_date, *estimated_hours)?;
             fields.project = Some(project.clone());
-            fields.assignees = Some(assignees.clone());
             fields.context = Some(
                 board
                     .context
@@ -1627,7 +1520,6 @@ mod tests {
             dynamic_end_date: false,
             estimated_hours: 3.0,
             project: " Remesas ".into(),
-            assignees: vec!["Ana".into(), " ana ".into(), "Luis".into()],
             workflow_id: String::new(),
         }
     }
@@ -1647,7 +1539,6 @@ mod tests {
         assert_eq!(fields.context.as_deref(), Some("#Laboral"));
         assert_eq!(fields.dynamic_end_date, Some(false));
         assert_eq!(fields.project.as_deref(), Some(" Remesas "));
-        assert_eq!(fields.assignees.as_ref().map(Vec::len), Some(3));
         assert_eq!(fields.order, Some(20.0), "after its sibling");
     }
 

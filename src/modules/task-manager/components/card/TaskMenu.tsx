@@ -3,7 +3,7 @@ import type { TaskStateColumn } from '../../types/taskBoardTypes'
 import type { Board, TaskItem } from '../../types/taskManagerTypes'
 import { FixedMenu } from './FixedMenu'
 import { Icon, type IconName } from './icons'
-import { assignedNames, formatHourNumber, isBlocked, isClosed, isRunning, priorityLabel, priorityTone, stateColumnOf } from './taskDisplay'
+import { formatHourNumber, isBlocked, isClosed, isRunning, priorityLabel, priorityTone, stateColumnOf } from './taskDisplay'
 import { useTaskActions } from './taskInteractions'
 import type { MenuState } from './taskViewTypes'
 
@@ -36,7 +36,7 @@ function useMenuEntries(task: TaskItem, columns: TaskStateColumn[], boards: Boar
     actions.closeMenu(true)
     action()
   }
-  const openPop = (kind: 'people' | 'project' | 'time') => () => {
+  const openPop = (kind: 'project' | 'time') => () => {
     actions.closeMenu(false)
     actions.openPop(task, kind)
   }
@@ -109,8 +109,6 @@ function useMenuEntries(task: TaskItem, columns: TaskStateColumn[], boards: Boar
       actions.startRename(task)
     },
   })
-  const people = assignedNames(task)
-  item({ id: 'people', label: 'Asignar personas', icon: 'people', hint: people.length ? String(people.length) : '', run: openPop('people') })
   item({ id: 'project', label: 'Cambiar proyecto', icon: 'folder', hint: task.project ?? '', run: openPop('project') })
   item({
     id: 'time',

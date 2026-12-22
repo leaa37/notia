@@ -5,7 +5,7 @@ import { ShellIcon, type ShellIconName } from './shellIcons'
 import { useDismiss } from './useDismiss'
 
 export interface FilterField {
-  key: 'state' | 'priority' | 'project' | 'person' | 'board'
+  key: 'state' | 'priority' | 'project' | 'board'
   label: string
   /** «Todos» or «Todas». */
   allLabel: string

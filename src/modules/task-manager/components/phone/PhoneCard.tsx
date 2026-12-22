@@ -3,7 +3,7 @@ import type { TaskItem } from '../../types/taskManagerTypes'
 import { useFlash, useNow } from '../card/cardHooks'
 import { formatElapsed, isBlocked, isClosed, isPending, isRunning, liveDedicatedHours, plainTextPreview, priorityLabel, priorityTone, summarizeTime } from '../card/taskDisplay'
 import { KebabIcon, PauseIcon, PhoneIcon, PlayIcon } from './phoneIcons'
-import { PersonStack, TimeRing } from './phoneParts'
+import { TimeRing } from './phoneParts'
 
 export interface PhoneCardProps {
   task: TaskItem
@@ -21,11 +21,6 @@ export interface PhoneCardProps {
   onPause: (task: TaskItem) => void
   onFinish: (task: TaskItem) => void
   onReopen: (task: TaskItem) => void
-}
-
-function peopleLabel(names: string[]): string {
-  if (names.length === 1) return names[0].split(' ')[0]
-  return names.length > 3 ? `+${names.length - 3}` : ''
 }
 
 /** A task of the phone's Tablero (canvas «Mobile · Tablero»). */
@@ -51,7 +46,6 @@ export const PhoneCard = memo(function PhoneCard({
   const { ref, flashing } = useFlash<HTMLElement>(flashSignal)
   const time = summarizeTime(liveDedicatedHours(task, now), task.estimatedHours)
   const description = showDescription ? plainTextPreview(task.preview) : ''
-  const people = task.people ?? []
   const tone = priorityTone(task.priority)
   const classes = ['tmp-card', flashing ? 'is-flash' : '', leaving ? 'is-leaving' : ''].filter(Boolean).join(' ')
 
@@ -106,12 +100,6 @@ export const PhoneCard = memo(function PhoneCard({
         </button>
       ) : null}
       <div className="tmp-card-foot">
-        {people.length ? (
-          <span className="tmp-card-people">
-            <PersonStack people={people} size={24} />
-            {peopleLabel(people.map((person) => person.name))}
-          </span>
-        ) : null}
         {total > 0 ? (
           <span className={`tmp-card-subs${done === total ? ' is-done' : ''}`}>
             <PhoneIcon name="tasks" size={13} />

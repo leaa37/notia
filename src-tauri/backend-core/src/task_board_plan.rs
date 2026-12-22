@@ -1,5 +1,5 @@
 //! Calendar of a Task Manager board: its workday, sprints and year
-//! divisions, and the people and projects it assigns. Everything here is
+//! divisions, and its projects. Everything here is
 //! pure: callers pass the local date and time.
 //!
 //! The workday sets the hours per day of the planner; the sprints and the
@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::BackendError;
 
-/// Colors a board offers for itself, its people and its projects, in the
-/// order they are handed out.
+/// Colors a board offers for itself and its projects, in the order
+/// they are handed out.
 pub const BOARD_PALETTE: [&str; 8] = [
     "#4FD1C5", "#6C8EFF", "#A78BFA", "#D9B44A", "#FFB86B", "#F28CB1", "#6FCF97", "#64748B",
 ];
@@ -132,7 +132,8 @@ impl TaskBoardPlanDto {
     }
 }
 
-/// A person of the board. Only they can be assigned to its tasks.
+/// A person a board had when its tasks were assigned. Nothing uses them
+/// now: they are kept so saving a board does not erase them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskBoardMemberDto {

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::task_board_plan::{
     date_range, date_time_label, day_month, days_between, division_at, division_label, division_title,
-    division_with_offset, divisions_of_year, fiscal_year_label, fold, hours_label, month_long, next_sprint,
+    division_with_offset, divisions_of_year, fiscal_year_label, hours_label, month_long, next_sprint,
     sprint_at, sprints_between, weekday_day_month, weekday_short, CalendarSpan,
 };
 use crate::task_manager_tools::TaskState;
@@ -22,17 +22,14 @@ const MIN_DAY_PX: f64 = 14.0;
 const MAX_DAY_PX: f64 = 64.0;
 const DAILY_FROM_DAY_PX: f64 = 34.0;
 const TASK_ROW_HEIGHT: f64 = 50.0;
-const PERSON_ROW_HEIGHT: f64 = 52.0;
 const BAR_TOP: f64 = 10.0;
 const TASK_BAR_HEIGHT: f64 = 30.0;
-const PERSON_BAR_HEIGHT: f64 = 32.0;
 const MIN_BAR_PX: f64 = 14.0;
 const MIN_WAIT_PX: f64 = 4.0;
 const MIN_SLACK_PX: f64 = 3.0;
 const SPRINT_INSET_PX: f64 = 2.0;
 const MIN_SPRINT_PX: f64 = 10.0;
 const LONG_SPRINT_LABEL_PX: f64 = 120.0;
-const MAX_AVATARS: usize = 3;
 const NET_PAD: f64 = 28.0;
 const NODE_WIDTH: f64 = 184.0;
 const NODE_HEIGHT: f64 = 100.0;
@@ -59,14 +56,6 @@ pub enum ManagementRangeMode {
     Division,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ManagementGroupBy {
-    #[default]
-    Task,
-    Person,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ManagementRequest {
@@ -75,8 +64,6 @@ pub struct ManagementRequest {
     pub division_offset: i32,
     #[serde(default)]
     pub range_mode: ManagementRangeMode,
-    #[serde(default)]
-    pub group_by: ManagementGroupBy,
 }
 
 // ---------------------------------------------------------------------------
@@ -93,7 +80,6 @@ pub struct ManagementViewDto {
     pub hours_per_day: String,
     pub division_offset: i32,
     pub range_mode: ManagementRangeMode,
-    pub group_by: ManagementGroupBy,
     pub kpis: Vec<ManagementKpiDto>,
     pub divisions: DivisionPickerDto,
     pub range: ManagementRangeDto,
@@ -111,7 +97,7 @@ pub struct ManagementViewDto {
 pub enum CriticalLinkKind {
     /// The next step depends on this one.
     Dependency,
-    /// The same person goes on with the next step.
+    /// The next step waits for this one to be over.
     Resource,
 }
 
@@ -123,7 +109,7 @@ pub struct CriticalStepDto {
     pub title: String,
     /// «lun 19 oct · 09:00 → mar 20 oct · 15:00 · 9 h».
     pub when: String,
-    /// «C depende de B» or «Misma persona: Gabriel sigue con C»; none on the last step.
+    /// «C depende de B» or «Después seguís con C»; none on the last step.
     pub link: Option<String>,
     pub link_kind: Option<CriticalLinkKind>,
 }
@@ -132,8 +118,7 @@ pub struct CriticalStepDto {
 #[serde(rename_all = "kebab-case")]
 pub enum ManagementKpiKind {
     Range,
-    TeamLoad,
-    MostLoaded,
+    Load,
     Finish,
 }
 
@@ -213,25 +198,14 @@ pub struct RangeModeOptionDto {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct GroupByOptionDto {
-    pub group_by: ManagementGroupBy,
-    pub label: String,
-    pub selected: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct GanttDto {
     /// Width of the timeline in px.
     pub width: f64,
     pub px_per_day: f64,
     /// Ticks per day (otherwise per week).
     pub daily: bool,
-    /// «Tarea» or «Persona».
-    pub head_label: String,
-    /// «5 tareas» or «3 filas · 5 tareas».
+    /// «5 tareas».
     pub count_label: String,
-    pub group_options: Vec<GroupByOptionDto>,
     pub months: Vec<GanttMonthDto>,
     pub sprints: Vec<GanttSprintDto>,
     pub ticks: Vec<GanttTickDto>,
@@ -294,45 +268,17 @@ pub struct GanttSpanDto {
     pub width: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum GanttRowKind {
-    Task,
-    Person,
-}
-
-/// A person as an avatar: initials over the board color (`None` when the
-/// person has none, or for «Sin asignar»).
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PersonChipDto {
-    pub name: String,
-    pub initials: String,
-    pub color: Option<String>,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GanttRowDto {
-    pub key: String,
-    pub kind: GanttRowKind,
+    pub task_path: String,
     pub height: f64,
-    /// Task rows: letter of the task.
-    pub letter: Option<String>,
+    pub letter: String,
     pub critical: bool,
-    /// Task title, or person name with « (vos)».
     pub title: String,
-    /// «lun 19 oct · 09:00 → mar 20 oct · 15:00» or «2 tareas · 8 h en Q4».
+    /// «lun 19 oct · 09:00 → mar 20 oct · 15:00».
     pub sub: String,
-    /// Task rows: up to three people.
-    pub avatars: Vec<PersonChipDto>,
-    /// Person rows: the person.
-    pub person: Option<PersonChipDto>,
-    /// Person rows: the «Sin asignar» row.
-    pub unassigned: bool,
-    /// Tasks of the row, for the shared highlight.
-    pub task_paths: Vec<String>,
-    pub bars: Vec<GanttBarDto>,
+    pub bar: GanttBarDto,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -344,7 +290,7 @@ pub struct GanttBarDto {
     pub width: f64,
     pub top: f64,
     pub height: f64,
-    /// «A · 7 h», or «A · título» by person.
+    /// «A · 7 h».
     pub label: String,
     /// «A · título · lun 19 oct · 09:00 → lun 19 oct · 16:00 · crítica».
     pub tooltip: String,
@@ -355,7 +301,7 @@ pub struct GanttBarDto {
     /// The task ends after the range.
     pub clipped_right: bool,
     pub delay_ms: u32,
-    /// Waiting for a person, before the bar.
+    /// Waiting for its turn, before the bar.
     pub wait: Option<GanttSegmentDto>,
     /// Slack, after the bar up to the late finish.
     pub slack: Option<GanttSegmentDto>,
@@ -411,8 +357,6 @@ pub struct CpmNodeDto {
     pub task_path: String,
     pub letter: String,
     pub title: String,
-    /// «título · GA, DM».
-    pub tooltip: String,
     pub x: f64,
     pub y: f64,
     pub level: usize,
@@ -482,9 +426,6 @@ pub struct CpmRowDto {
     pub state_label: String,
     /// «sin estimar (9 h por defecto)».
     pub unestimated_note: Option<String>,
-    pub people: Vec<PersonChipDto>,
-    /// «Sin asignar» without people.
-    pub unassigned_label: Option<String>,
     /// «4 h».
     pub remaining: String,
     /// Letters of its planned dependencies.
@@ -529,15 +470,6 @@ fn hours(value: f64) -> String {
     format!("{} h", hours_label(value))
 }
 
-/// First letters of the first two words: «Gabriel Díaz» → «GD».
-fn initials(name: &str) -> String {
-    name.split_whitespace().take(2).filter_map(|word| word.chars().next()).collect::<String>().to_uppercase()
-}
-
-fn first_name(name: &str) -> &str {
-    name.split_whitespace().next().unwrap_or(name)
-}
-
 /// Number for an SVG path: up to two decimals.
 fn svg_number(value: f64) -> String {
     let rounded = (value * 100.0).round() / 100.0;
@@ -561,29 +493,6 @@ fn curve(x1: f64, y1: f64, x2: f64, y2: f64) -> String {
         svg_number(x2),
         svg_number(y2)
     )
-}
-
-/// Colors of the board people, by folded name.
-struct People {
-    colors: HashMap<String, String>,
-    viewer: Option<String>,
-}
-
-impl People {
-    fn new(input: &PlannerInput) -> Self {
-        Self {
-            colors: input.members.iter().map(|member| (fold(&member.name), member.color.clone())).collect(),
-            viewer: input.viewer.as_deref().map(fold).filter(|viewer| !viewer.is_empty()),
-        }
-    }
-
-    fn chip(&self, name: &str) -> PersonChipDto {
-        PersonChipDto { name: name.to_string(), initials: initials(name), color: self.colors.get(&fold(name)).cloned() }
-    }
-
-    fn is_viewer(&self, name: &str) -> bool {
-        self.viewer.as_deref() == Some(fold(name).as_str())
-    }
 }
 
 /// The visible days of the Gantt and their scale.
@@ -635,13 +544,10 @@ struct Context<'a> {
     input: &'a PlannerInput,
     plan: &'a Plan,
     analysis: &'a Analysis,
-    people: People,
     /// Visible tasks in letter order.
     shown: Vec<usize>,
     division: CalendarSpan,
     division_label: String,
-    division_start_hours: f64,
-    division_end_hours: f64,
 }
 
 impl Context<'_> {
@@ -712,12 +618,9 @@ pub fn management_view(input: &PlannerInput, request: &ManagementRequest) -> Man
         input,
         plan: &plan,
         analysis: &analysis,
-        people: People::new(input),
         shown,
         division_label: division_label(settings, &division),
         division,
-        division_start_hours,
-        division_end_hours,
     };
 
     let divisions = division_picker(&context, request.division_offset, &current_division);
@@ -732,7 +635,6 @@ pub fn management_view(input: &PlannerInput, request: &ManagementRequest) -> Man
         hours_per_day: hours_label(plan.hours_per_day),
         division_offset: request.division_offset,
         range_mode: request.range_mode,
-        group_by: request.group_by,
         kpis,
         divisions,
         range,
@@ -760,15 +662,7 @@ fn critical_chain(context: &Context) -> Vec<CriticalStepDto> {
                 if next_task.predecessors.contains(&index) {
                     (format!("{} depende de {}", next_task.letter, task.letter), CriticalLinkKind::Dependency)
                 } else {
-                    let shared = task
-                        .task
-                        .people
-                        .iter()
-                        .filter(|person| next_task.task.people.iter().any(|other| other.eq_ignore_ascii_case(person)))
-                        .map(|person| first_name(person).to_string())
-                        .collect::<Vec<_>>();
-                    let who = if shared.is_empty() { "La misma persona".to_string() } else { format!("Misma persona: {}", shared.join(", ")) };
-                    (format!("{who} sigue con {}", next_task.letter), CriticalLinkKind::Resource)
+                    (format!("Después seguís con {}", next_task.letter), CriticalLinkKind::Resource)
                 }
             });
             CriticalStepDto {
@@ -889,7 +783,7 @@ fn kpis(context: &Context, range: &ManagementRangeDto, timeline: &Timeline) -> V
     let origin = calendar.origin();
     let hours_per_day = plan.hours_per_day;
 
-    // Capacity of one person from now (or the range start) to its end.
+    // Capacity from now (or the range start) to its end.
     let from = timeline.start.max(origin.date());
     let mut work_days = 0usize;
     let mut day = from;
@@ -905,7 +799,7 @@ fn kpis(context: &Context, range: &ManagementRangeDto, timeline: &Timeline) -> V
     } else {
         0.0
     };
-    let person_capacity = (work_days as f64 * hours_per_day - used_today.max(0.0)).max(0.0);
+    let capacity = (work_days as f64 * hours_per_day - used_today.max(0.0)).max(0.0);
     let range_start = calendar.hours_at_date(timeline.start);
     let range_end = calendar.hours_at_date(next_day(timeline.end));
     let load_of = |index: usize| {
@@ -913,53 +807,8 @@ fn kpis(context: &Context, range: &ManagementRangeDto, timeline: &Timeline) -> V
         (task.finish.min(range_end) - task.start.max(range_start)).max(0.0)
     };
 
-    let mut names: Vec<String> = context.input.members.iter().map(|member| member.name.clone()).collect();
-    for &index in &context.shown {
-        for person in &context.task(index).task.people {
-            if !names.iter().any(|name| fold(name) == fold(person)) {
-                names.push(person.clone());
-            }
-        }
-    }
-    let mut loads = names
-        .iter()
-        .map(|name| {
-            let folded = fold(name);
-            let load = context
-                .shown
-                .iter()
-                .filter(|index| context.task(**index).task.people.iter().any(|person| fold(person) == folded))
-                .map(|index| load_of(*index))
-                .sum::<f64>();
-            (name.clone(), load)
-        })
-        .collect::<Vec<_>>();
-    loads.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    let team_load = loads.iter().map(|(_, load)| load).sum::<f64>();
-    let unassigned_load = context
-        .shown
-        .iter()
-        .filter(|index| context.task(**index).task.people.is_empty())
-        .map(|index| load_of(*index))
-        .sum::<f64>();
-    let member_count = context.input.members.len();
-    let team_capacity = person_capacity * member_count.max(1) as f64;
-    let total_load = team_load + unassigned_load;
-    let team_percent = if team_capacity > 0.0 { (total_load / team_capacity * 100.0).round() as i64 } else { 0 };
-    let mut team_sub = format!(
-        "{team_percent}% de {} × {} h/día",
-        plural(member_count, "persona", "personas"),
-        hours_label(hours_per_day)
-    );
-    if unassigned_load > EPS {
-        team_sub.push_str(&format!(" · {} sin asignar", hours(unassigned_load)));
-    }
-
-    let top = loads.first().filter(|(_, load)| *load > EPS);
-    let top_percent = match top {
-        Some((_, load)) if person_capacity > 0.0 => (load / person_capacity * 100.0).round() as i64,
-        _ => 0,
-    };
+    let load = context.shown.iter().map(|index| load_of(*index)).sum::<f64>();
+    let percent = if capacity > 0.0 { (load / capacity * 100.0).round() as i64 } else { 0 };
     let finish = (!context.shown.is_empty()).then(|| plan.date_time(context.analysis.end, true));
 
     vec![
@@ -979,29 +828,14 @@ fn kpis(context: &Context, range: &ManagementRangeDto, timeline: &Timeline) -> V
             tone: ManagementTone::Primary,
         },
         ManagementKpiDto {
-            kind: ManagementKpiKind::TeamLoad,
-            label: "Carga del equipo".to_string(),
-            value: format!("{} / {}", hours(total_load), hours(team_capacity)),
-            sub: team_sub,
-            tone: if team_percent > 100 { ManagementTone::Coral } else { ManagementTone::Teal },
-        },
-        ManagementKpiDto {
-            kind: ManagementKpiKind::MostLoaded,
-            label: "Más cargado".to_string(),
-            value: top
-                .map(|(name, load)| format!("{} · {}", first_name(name), hours(*load)))
-                .unwrap_or_else(|| NOT_APPLICABLE.to_string()),
-            sub: if top.is_some() {
-                format!("{top_percent}% de su capacidad en el rango")
-            } else {
-                "Nadie tiene tareas asignadas".to_string()
-            },
-            tone: if top_percent > 100 {
-                ManagementTone::Coral
-            } else if top_percent > 80 {
+            kind: ManagementKpiKind::Load,
+            label: "Carga".to_string(),
+            value: format!("{} / {}", hours(load), hours(capacity)),
+            sub: format!("{percent}% de tu capacidad · {} h/día", hours_label(hours_per_day)),
+            tone: if percent > 80 {
                 ManagementTone::Amber
             } else {
-                ManagementTone::Primary
+                ManagementTone::Teal
             },
         },
         ManagementKpiDto {
@@ -1134,20 +968,7 @@ fn gantt(
     });
 
     let order = by_start(context.plan, context.shown.iter().copied());
-    let rows = match request.group_by {
-        ManagementGroupBy::Task => order
-            .iter()
-            .enumerate()
-            .map(|(position, index)| task_row(context, timeline, *index, position))
-            .collect::<Vec<_>>(),
-        ManagementGroupBy::Person => person_rows(context, timeline, &order),
-    };
-    let count_label = match request.group_by {
-        ManagementGroupBy::Task => plural(context.shown.len(), "tarea", "tareas"),
-        ManagementGroupBy::Person => {
-            format!("{} · {}", plural(rows.len(), "fila", "filas"), plural(context.shown.len(), "tarea", "tareas"))
-        }
-    };
+    let rows = order.iter().enumerate().map(|(position, index)| task_row(context, timeline, *index, position)).collect::<Vec<_>>();
 
     let mut parts = Vec::new();
     if before > 0 {
@@ -1174,20 +995,7 @@ fn gantt(
         width: timeline.width,
         px_per_day: px,
         daily,
-        head_label: match request.group_by {
-            ManagementGroupBy::Task => "Tarea",
-            ManagementGroupBy::Person => "Persona",
-        }
-        .to_string(),
-        count_label,
-        group_options: [(ManagementGroupBy::Task, "Por tarea"), (ManagementGroupBy::Person, "Por persona")]
-            .into_iter()
-            .map(|(group_by, label)| GroupByOptionDto {
-                group_by,
-                label: label.to_string(),
-                selected: group_by == request.group_by,
-            })
-            .collect(),
+        count_label: plural(context.shown.len(), "tarea", "tareas"),
         months,
         sprints,
         ticks,
@@ -1200,9 +1008,8 @@ fn gantt(
     }
 }
 
-fn bar(context: &Context, timeline: &Timeline, index: usize, order: usize, compact: bool) -> GanttBarDto {
+fn bar(context: &Context, timeline: &Timeline, index: usize, order: usize) -> GanttBarDto {
     let task = context.task(index);
-    let height = if compact { PERSON_BAR_HEIGHT } else { TASK_BAR_HEIGHT };
     let critical = context.analysis.is_critical(index);
     let slack = context.slack(index);
     let x0 = timeline.x_of(context.plan, task.start, false);
@@ -1213,19 +1020,19 @@ fn bar(context: &Context, timeline: &Timeline, index: usize, order: usize, compa
     let inset = |clipped: bool| if clipped { 0.0 } else { 1.0 };
     let width = MIN_BAR_PX.max((right - left).round() - inset(clipped_left) - inset(clipped_right));
     let wait_x = timeline.clip(timeline.x_of(context.plan, task.ready, false));
-    let wait = (!compact && task.waits() && left - wait_x > MIN_WAIT_PX).then(|| GanttSegmentDto {
+    let wait = (task.waits() && left - wait_x > MIN_WAIT_PX).then(|| GanttSegmentDto {
         x: wait_x.round(),
         width: (left - wait_x).round().max(0.0),
         top: BAR_TOP,
-        height,
-        tooltip: format!("Espera a {} ({})", task.waits_for.join(", "), hours(task.wait())),
+        height: TASK_BAR_HEIGHT,
+        tooltip: format!("Espera su turno ({})", hours(task.wait())),
     });
     let slack_end = timeline.clip(timeline.x_of(context.plan, context.late_finish(index), true));
-    let slack_segment = (!compact && slack > 0.05 && slack_end > right + MIN_SLACK_PX).then(|| GanttSegmentDto {
+    let slack_segment = (slack > 0.05 && slack_end > right + MIN_SLACK_PX).then(|| GanttSegmentDto {
         x: right.round() - 1.0,
         width: (slack_end - right).round().max(0.0),
         top: BAR_TOP + 4.0,
-        height: height - 8.0,
+        height: TASK_BAR_HEIGHT - 8.0,
         tooltip: format!("Holgura: {}", hours(slack)),
     });
     let title = &task.task.title;
@@ -1235,12 +1042,8 @@ fn bar(context: &Context, timeline: &Timeline, index: usize, order: usize, compa
         x: left.round() + inset(clipped_left),
         width,
         top: BAR_TOP,
-        height,
-        label: if compact {
-            format!("{} · {title}", task.letter)
-        } else {
-            format!("{} · {}", task.letter, hours(task.duration))
-        },
+        height: TASK_BAR_HEIGHT,
+        label: format!("{} · {}", task.letter, hours(task.duration)),
         tooltip: format!(
             "{} · {title} · {} → {}{}",
             task.letter,
@@ -1261,97 +1064,14 @@ fn bar(context: &Context, timeline: &Timeline, index: usize, order: usize, compa
 fn task_row(context: &Context, timeline: &Timeline, index: usize, position: usize) -> GanttRowDto {
     let task = context.task(index);
     GanttRowDto {
-        key: task.task.task_path.clone(),
-        kind: GanttRowKind::Task,
+        task_path: task.task.task_path.clone(),
         height: TASK_ROW_HEIGHT,
-        letter: Some(task.letter.clone()),
+        letter: task.letter.clone(),
         critical: context.analysis.is_critical(index),
         title: task.task.title.clone(),
         sub: format!("{} → {}", context.start_label(index), context.end_label(index)),
-        avatars: task.task.people.iter().take(MAX_AVATARS).map(|person| context.people.chip(person)).collect(),
-        person: None,
-        unassigned: false,
-        task_paths: vec![task.task.task_path.clone()],
-        bars: vec![bar(context, timeline, index, position, false)],
+        bar: bar(context, timeline, index, position),
     }
-}
-
-fn person_rows(context: &Context, timeline: &Timeline, order: &[usize]) -> Vec<GanttRowDto> {
-    let mut names: Vec<String> = context.input.members.iter().map(|member| member.name.clone()).collect();
-    for &index in order {
-        for person in &context.task(index).task.people {
-            if !names.iter().any(|name| fold(name) == fold(person)) {
-                names.push(person.clone());
-            }
-        }
-    }
-    let mut groups = names
-        .into_iter()
-        .map(|name| {
-            let folded = fold(&name);
-            let list = order
-                .iter()
-                .copied()
-                .filter(|index| context.task(*index).task.people.iter().any(|person| fold(person) == folded))
-                .collect::<Vec<_>>();
-            (Some(name), list)
-        })
-        .filter(|(_, list)| !list.is_empty())
-        .collect::<Vec<_>>();
-    let unassigned =
-        order.iter().copied().filter(|index| context.task(*index).task.people.is_empty()).collect::<Vec<_>>();
-    if !unassigned.is_empty() {
-        groups.push((None, unassigned));
-    }
-    groups
-        .into_iter()
-        .enumerate()
-        .map(|(row, (name, list))| {
-            let in_division = list
-                .iter()
-                .map(|index| {
-                    let task = context.task(*index);
-                    (task.finish.min(context.division_end_hours) - task.start.max(context.division_start_hours)).max(0.0)
-                })
-                .sum::<f64>();
-            let sub = format!(
-                "{} · {} en {}",
-                plural(list.len(), "tarea", "tareas"),
-                hours(in_division),
-                context.division_label
-            );
-            let (key, title, person) = match &name {
-                Some(name) => (
-                    format!("person:{name}"),
-                    if context.people.is_viewer(name) { format!("{name} (vos)") } else { name.clone() },
-                    context.people.chip(name),
-                ),
-                None => (
-                    "person:".to_string(),
-                    "Sin asignar".to_string(),
-                    PersonChipDto { name: "Sin asignar".to_string(), initials: "?".to_string(), color: None },
-                ),
-            };
-            GanttRowDto {
-                key,
-                kind: GanttRowKind::Person,
-                height: PERSON_ROW_HEIGHT,
-                letter: None,
-                critical: false,
-                title,
-                sub,
-                avatars: Vec::new(),
-                person: Some(person),
-                unassigned: name.is_none(),
-                task_paths: list.iter().map(|index| context.task(*index).task.task_path.clone()).collect(),
-                bars: list
-                    .iter()
-                    .enumerate()
-                    .map(|(position, index)| bar(context, timeline, *index, row * 3 + position, true))
-                    .collect(),
-            }
-        })
-        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -1460,16 +1180,10 @@ fn network(context: &Context) -> CpmNetworkDto {
         .map(|&index| {
             let task = &plan.tasks[index];
             let (x, y, row) = place[index];
-            let people = task.task.people.iter().map(|person| initials(person)).collect::<Vec<_>>();
             CpmNodeDto {
                 task_path: task.task.task_path.clone(),
                 letter: task.letter.clone(),
                 title: task.task.title.clone(),
-                tooltip: if people.is_empty() {
-                    task.task.title.clone()
-                } else {
-                    format!("{} · {}", task.task.title, people.join(", "))
-                },
                 x,
                 y,
                 level: levels[index],
@@ -1536,9 +1250,7 @@ fn table(context: &Context) -> CpmTableDto {
                 .filter(|other| **other != index && dependents.contains(other) && !task.predecessors.contains(other))
                 .map(|other| plan.tasks[*other].letter.clone())
                 .collect();
-            let wait_label = (task.waits() && !task.waits_for.is_empty()).then(|| {
-                format!("Espera a {}", task.waits_for.iter().map(|name| first_name(name)).collect::<Vec<_>>().join(", "))
-            });
+            let wait_label = (task.waits() && !task.waits_for.is_empty()).then(|| "Espera su turno".to_string());
             CpmRowDto {
                 task_path: task.task.task_path.clone(),
                 letter: task.letter.clone(),
@@ -1546,8 +1258,6 @@ fn table(context: &Context) -> CpmTableDto {
                 state: task.task.state,
                 state_label: task.task.state.label().to_string(),
                 unestimated_note: task.unestimated.then(|| format!("sin estimar ({hours_per_day} h por defecto)")),
-                people: task.task.people.iter().take(MAX_AVATARS).map(|person| context.people.chip(person)).collect(),
-                unassigned_label: task.task.people.is_empty().then(|| "Sin asignar".to_string()),
                 remaining: hours(task.duration),
                 predecessors: task.predecessors.iter().map(|pred| plan.tasks[*pred].letter.clone()).collect(),
                 dependency_paths,
@@ -1569,7 +1279,7 @@ fn table(context: &Context) -> CpmTableDto {
         .collect();
     CpmTableDto {
         description: format!(
-            "Fechas calculadas con las horas restantes, la jornada de {hours_per_day} h y una tarea por persona a la vez. Editá las predecesoras para recalcular."
+            "Fechas calculadas con las horas restantes, la jornada de {hours_per_day} h y una tarea a la vez. Editá las predecesoras para recalcular."
         ),
         cycle_note: "Crearía un ciclo".to_string(),
         candidates: context
@@ -1610,10 +1320,9 @@ mod tests {
         let request: ManagementRequest = serde_json::from_str(r#"{"rangeMode":"sprints"}"#).unwrap();
         assert_eq!(request.division_offset, 0);
         assert_eq!(request.range_mode, ManagementRangeMode::Sprints);
-        assert_eq!(request.group_by, ManagementGroupBy::Task);
         let request: ManagementRequest =
-            serde_json::from_str(r#"{"divisionOffset":-1,"rangeMode":"division","groupBy":"person"}"#).unwrap();
-        assert_eq!((request.division_offset, request.range_mode, request.group_by), (-1, ManagementRangeMode::Division, ManagementGroupBy::Person));
+            serde_json::from_str(r#"{"divisionOffset":-1,"rangeMode":"division"}"#).unwrap();
+        assert_eq!((request.division_offset, request.range_mode), (-1, ManagementRangeMode::Division));
     }
 
     #[test]
@@ -1654,12 +1363,12 @@ mod tests {
         assert_eq!(view.gantt.now_x, Some(7.0 * 64.0));
         assert_eq!(view.gantt.weekends.len(), 4);
         // A runs 09:00–13:00 of the eighth day.
-        let a = &view.gantt.rows[0].bars[0];
+        let a = &view.gantt.rows[0].bar;
         assert_eq!((a.x, a.width), (7.0 * 64.0 + 1.0, (4.0 / 9.0 * 64.0_f64).round() - 2.0));
         assert_eq!(a.label, "A · 4 h");
         assert_eq!(view.gantt.rows[1].sub, "lun 19 oct · 13:00 → lun 19 oct · 17:00");
-        assert!(view.gantt.rows[1].bars[0].wait.is_some());
-        assert_eq!(view.gantt.rows[1].bars[0].wait.as_ref().unwrap().tooltip, "Espera a P1 (4 h)");
+        assert!(view.gantt.rows[1].bar.wait.is_some());
+        assert_eq!(view.gantt.rows[1].bar.wait.as_ref().unwrap().tooltip, "Espera su turno (4 h)");
     }
 
     #[test]
@@ -1744,64 +1453,30 @@ mod tests {
         let outside = next.gantt.outside.as_ref().expect("outside");
         assert_eq!(outside.text, "1 tarea terminó antes.");
         assert!(outside.later_label.is_none());
-        assert_eq!(next.gantt.rows[0].letter.as_deref(), Some("B"));
+        assert_eq!(next.gantt.rows[0].letter, "B");
         // 1 January 2027 falls in the last sprint of 2026.
         assert_eq!(next.range.title, "Sprint 26");
         assert_eq!(kpi(&next, ManagementKpiKind::Range).sub, "1 ene – 3 ene · 1 día hábil por delante");
     }
 
     #[test]
-    fn kpis_flag_the_overloaded_team_and_the_busiest_person() {
-        let mut tasks = vec![
-            with(task("A"), 40.0, &["P1"], TaskPriority::Medium),
-            with(task("B"), 4.0, &["P2"], TaskPriority::Medium),
-        ];
-        tasks.extend((0..6).map(|index| with(task(&format!("U{index}")), 9.0, &[], TaskPriority::Low)));
-        let view = view(&input(tasks));
-        assert_eq!(view.range.title, "Sprint 21");
-        let range = kpi(&view, ManagementKpiKind::Range);
-        assert_eq!(range.value, "Sprint 21");
-        assert_eq!(range.sub, "12 oct – 25 oct · 5 días hábiles por delante");
-        let team = kpi(&view, ManagementKpiKind::TeamLoad);
-        assert_eq!(team.value, "98 h / 90 h");
-        assert_eq!(team.sub, "109% de 2 personas × 9 h/día · 54 h sin asignar");
-        assert_eq!(team.tone, ManagementTone::Coral);
-        let busiest = kpi(&view, ManagementKpiKind::MostLoaded);
-        assert_eq!(busiest.value, "P1 · 40 h");
-        assert_eq!(busiest.sub, "89% de su capacidad en el rango");
-        assert_eq!(busiest.tone, ManagementTone::Amber);
-        let finish = kpi(&view, ManagementKpiKind::Finish);
-        assert_eq!(finish.value, "vie 23 oct");
-        assert_eq!(finish.sub, "13:00 · ruta crítica A");
-        let light = view_light();
-        assert_eq!(kpi(&light, ManagementKpiKind::TeamLoad).tone, ManagementTone::Teal);
-        assert_eq!(kpi(&light, ManagementKpiKind::MostLoaded).tone, ManagementTone::Primary);
-    }
-
-    fn view_light() -> ManagementViewDto {
-        view(&input(vec![with(task("A"), 4.0, &["P1"], TaskPriority::Medium)]))
-    }
-
-    #[test]
-    fn rows_group_by_person_with_the_unassigned_last() {
-        let mut board = input(vec![
-            with(task("A"), 4.0, &["P1"], TaskPriority::Medium),
-            with(task("B"), 4.0, &["P1", "P2"], TaskPriority::Medium),
-            with(task("C"), 2.0, &[], TaskPriority::Medium),
-        ]);
-        board.viewer = Some("p1".to_string());
-        let view = management_view(&board, &ManagementRequest { group_by: ManagementGroupBy::Person, ..ManagementRequest::default() });
-        let rows = &view.gantt.rows;
-        assert_eq!(rows.iter().map(|row| row.title.as_str()).collect::<Vec<_>>(), ["P1 (vos)", "P2", "Sin asignar"]);
-        assert_eq!(rows[0].sub, "2 tareas · 8 h en Q4");
-        assert_eq!(rows[0].bars[1].label, "B · Tarea B");
-        assert_eq!(rows[0].bars[0].height, 32.0);
-        assert!(rows[0].bars[0].slack.is_none());
-        assert!(rows[2].unassigned);
-        assert_eq!(rows[2].person.as_ref().unwrap().initials, "?");
-        assert_eq!(rows[0].person.as_ref().unwrap().color.as_deref(), Some("#4FD1C5"));
-        assert_eq!(view.gantt.head_label, "Persona");
-        assert_eq!(view.gantt.count_label, "3 filas · 3 tareas");
+    fn kpis_flag_a_range_that_is_almost_full() {
+        let load = |estimated: f64| {
+            let view = view(&input(vec![with(task("A"), 40.0, &["P1"], TaskPriority::Medium), with(task("B"), estimated, &["P1"], TaskPriority::Low)]));
+            (view.kpis.len(), kpi(&view, ManagementKpiKind::Load).clone(), view)
+        };
+        // 60 h take two sprints: 15 workdays from the 19th.
+        let (count, wide, _) = load(20.0);
+        assert_eq!(count, 3);
+        assert_eq!((wide.label.as_str(), wide.value.as_str()), ("Carga", "60 h / 135 h"));
+        assert_eq!((wide.sub.as_str(), wide.tone), ("44% de tu capacidad · 9 h/día", ManagementTone::Teal));
+        let (_, fits, view) = load(1.0);
+        assert_eq!((fits.value.as_str(), fits.sub.as_str()), ("41 h / 45 h", "91% de tu capacidad · 9 h/día"));
+        assert_eq!(fits.tone, ManagementTone::Amber);
+        assert_eq!(kpi(&view, ManagementKpiKind::Range).sub, "12 oct – 25 oct · 5 días hábiles por delante");
+        assert_eq!(kpi(&view, ManagementKpiKind::Finish).sub, "14:00 · ruta crítica A → B");
+        let light = self::view(&input(vec![with(task("A"), 4.0, &["P1"], TaskPriority::Medium)]));
+        assert_eq!(kpi(&light, ManagementKpiKind::Load).tone, ManagementTone::Teal);
     }
 
     #[test]
@@ -1836,7 +1511,6 @@ mod tests {
         let d = &table.rows[3];
         assert_eq!(d.unestimated_note.as_deref(), Some("sin estimar (9 h por defecto)"));
         assert_eq!(d.remaining, "9 h");
-        assert_eq!(d.unassigned_label.as_deref(), Some("Sin asignar"));
         assert!(table.description.contains("la jornada de 9 h"));
         assert_eq!(view.network.nodes.iter().find(|node| node.letter == "D").unwrap().duration, "9");
     }
@@ -1849,11 +1523,11 @@ mod tests {
             with(task("C"), 2.0, &["P2"], TaskPriority::Medium),
         ]));
         assert_eq!(view.critical_path, "A → B");
-        // The phone's chain: the same person ties A to B.
+        // The phone's chain: B waits for A to be over.
         let chain = &view.critical_chain;
         assert_eq!(chain.iter().map(|step| step.letter.as_str()).collect::<Vec<_>>(), ["A", "B"]);
         assert_eq!(chain[0].link_kind, Some(CriticalLinkKind::Resource));
-        assert_eq!(chain[0].link.as_deref(), Some("Misma persona: P1 sigue con B"));
+        assert_eq!(chain[0].link.as_deref(), Some("Después seguís con B"));
         assert!(chain[0].when.ends_with("· 4 h"), "{}", chain[0].when);
         assert_eq!((chain[1].link.as_deref(), chain[1].link_kind), (None, None));
         let short = view.range.modes.iter().map(|mode| mode.short_label.as_str()).collect::<Vec<_>>();
@@ -1876,10 +1550,10 @@ mod tests {
         assert_eq!(network.finish.as_ref().unwrap().x, 140.0 + 236.0 + 184.0 + 56.0);
         assert_eq!(view.table.rows[2].slack_label, "6 h");
         assert_eq!(view.table.rows[2].route_label, "Con holgura");
-        assert_eq!(view.table.rows[1].wait_label.as_deref(), Some("Espera a P1"));
+        assert_eq!(view.table.rows[1].wait_label.as_deref(), Some("Espera su turno"));
         let finish = kpi(&view, ManagementKpiKind::Finish);
         assert_eq!((finish.value.as_str(), finish.sub.as_str()), ("lun 19 oct", "17:00 · ruta crítica A → B"));
-        let c_bar = &view.gantt.rows.iter().find(|row| row.letter.as_deref() == Some("C")).unwrap().bars[0];
+        let c_bar = &view.gantt.rows.iter().find(|row| row.letter == "C").unwrap().bar;
         assert_eq!(c_bar.slack.as_ref().unwrap().tooltip, "Holgura: 6 h");
     }
 
@@ -1888,12 +1562,9 @@ mod tests {
         let board = big_board();
         let started = Instant::now();
         let view = management_view(&board, &ManagementRequest::default());
-        let by_person =
-            management_view(&board, &ManagementRequest { group_by: ManagementGroupBy::Person, ..ManagementRequest::default() });
         let elapsed = started.elapsed();
-        println!("two management views of 200 tasks: {elapsed:?}");
+        println!("a management view of 200 tasks: {elapsed:?}");
         assert!(!view.empty);
-        assert!(by_person.gantt.rows.len() <= 8);
         assert!(elapsed.as_millis() < 500);
     }
 }

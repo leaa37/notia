@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use jiff::civil::DateTime;
 
-use crate::task_board_plan::{TaskBoardMemberDto, TaskBoardPlanDto, WorkCalendar};
+use crate::task_board_plan::{TaskBoardPlanDto, WorkCalendar};
 use crate::task_manager_tools::{TaskPriority, TaskState};
 
 /// Hours under this are treated as equal.
@@ -42,6 +42,7 @@ pub struct PlannerTask {
     pub estimate_hours: Option<f64>,
     /// Live dedicated hours.
     pub spent_hours: f64,
+    /// Who does it; two tasks that share someone are never at the same time.
     pub people: Vec<String>,
     /// Ticket ids; unknown ids are ignored.
     pub depends_on: Vec<String>,
@@ -54,9 +55,6 @@ pub struct PlannerInput {
     pub plan: TaskBoardPlanDto,
     /// Device local time.
     pub now: DateTime,
-    pub members: Vec<TaskBoardMemberDto>,
-    /// Name of the person looking (for «(vos)»).
-    pub viewer: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -589,18 +587,12 @@ pub(crate) mod tests {
         task
     }
 
-    pub(crate) fn member(name: &str, color: &str) -> TaskBoardMemberDto {
-        TaskBoardMemberDto { name: name.to_string(), color: color.to_string(), is_owner: false }
-    }
-
     /// Monday 19/10/2026 09:00, workday 09:00–18:00 Monday to Friday.
     pub(crate) fn input(tasks: Vec<PlannerTask>) -> PlannerInput {
         PlannerInput {
             tasks,
             plan: TaskBoardPlanDto::default(),
             now: date(2026, 10, 19).at(9, 0, 0, 0),
-            members: vec![member("P1", "#4FD1C5"), member("P2", "#6C8EFF")],
-            viewer: None,
         }
     }
 
@@ -832,9 +824,7 @@ pub(crate) mod tests {
                 item
             })
             .collect();
-        let mut board = input(tasks);
-        board.members = people.iter().map(|name| member(name, "#4FD1C5")).collect();
-        board
+        input(tasks)
     }
 
     #[test]

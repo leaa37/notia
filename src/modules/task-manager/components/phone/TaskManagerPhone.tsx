@@ -97,7 +97,7 @@ export function TaskManagerPhone(props: TaskManagerPhoneProps) {
     onEditSource,
     onComment,
     onOpenWorkflow,
-    onOpenPeoplePanel,
+    onOpenProjectsPanel,
   } = props
   const [section, setSection] = useState<Exclude<PhoneSection, 'settings'>>('tasks')
   /** Tasks opened one from the other: a task, then one of its subtasks. */
@@ -111,7 +111,7 @@ export function TaskManagerPhone(props: TaskManagerPhoneProps) {
   }, [board])
   const boardToOpen = (boards.find((candidate) => candidate.name === lastBoard) ?? boards[0])?.name ?? ''
   const index = useMemo(() => buildTaskIndex(tasks), [tasks])
-  const actions: TaskBoardActions = { onIntent, onOpenTask, onEditSource, onComment, onOpenWorkflow, onOpenPeoplePanel }
+  const actions: TaskBoardActions = { onIntent, onOpenTask, onEditSource, onComment, onOpenWorkflow, onOpenProjectsPanel }
   const data: TaskViewData = { boards, columns, lists, tasks, visible, flashTaskId, onNewTask }
   const view: PhoneView = board ? viewMode : 'table'
   const results = visible ? tasks.filter((task) => visible.has(task.filePath) && !task.parentPath).length : null
@@ -252,7 +252,7 @@ export function TaskManagerPhone(props: TaskManagerPhoneProps) {
   const settings: Array<{ label: string; icon: PhoneIconName; hint?: string; run: () => void }> = [
     ...(board ? [
       { label: 'Editar tablero', icon: 'pencil' as const, hint: board.name, run: () => onEditBoard(board) },
-      { label: 'Personas y proyectos', icon: 'personAdd' as const, hint: board.name, run: () => onOpenPeoplePanel('people', board.name) },
+      { label: 'Proyectos', icon: 'folder' as const, hint: board.name, run: () => onOpenProjectsPanel(board.name) },
     ] : []),
     { label: 'Nuevo tablero', icon: 'plus', run: onNewBoard },
     ...(onOpenWorkflows ? [{ label: 'Workflows', icon: 'workflow' as const, run: onOpenWorkflows }] : []),

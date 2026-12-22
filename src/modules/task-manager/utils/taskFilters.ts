@@ -7,20 +7,19 @@ import type { TaskItem, TaskPriority, TaskState } from '../types/taskManagerType
  */
 
 export interface TaskFilters {
-  /** Words of the title, the detail, the project or the people. */
+  /** Words of the title, the detail or the project. */
   query: string
   state: TaskState | ''
   priority: TaskPriority | ''
   project: string
-  person: string
   /** Board, in the Tabla, Completadas and Canceladas. */
   board: string
 }
 
-export const NO_TASK_FILTERS: TaskFilters = { query: '', state: '', priority: '', project: '', person: '', board: '' }
+export const NO_TASK_FILTERS: TaskFilters = { query: '', state: '', priority: '', project: '', board: '' }
 
 export function hasTaskFilters(filters: TaskFilters): boolean {
-  return Boolean(filters.query.trim() || filters.state || filters.priority || filters.project || filters.person || filters.board)
+  return Boolean(filters.query.trim() || filters.state || filters.priority || filters.project || filters.board)
 }
 
 /** Text compared without case or accents. */
@@ -38,12 +37,9 @@ function distinct(values: Iterable<string>): string[] {
   return [...byKey.values()].sort((left, right) => left.localeCompare(right, 'es'))
 }
 
-/** Projects and people the tickets use, for the filters and the task dialog. */
-export function taskFilterOptions(tasks: readonly TaskItem[]): { projects: string[]; people: string[] } {
-  return {
-    projects: distinct(tasks.map((task) => task.project ?? '')),
-    people: distinct(tasks.flatMap((task) => task.assignees ?? [])),
-  }
+/** Projects the tickets use, for the filters and the task dialog. */
+export function taskFilterOptions(tasks: readonly TaskItem[]): { projects: string[] } {
+  return { projects: distinct(tasks.map((task) => task.project ?? '')) }
 }
 
 function matches(task: TaskItem, filters: TaskFilters): boolean {
@@ -51,11 +47,9 @@ function matches(task: TaskItem, filters: TaskFilters): boolean {
   if (filters.priority && task.priority !== filters.priority) return false
   if (filters.board && folded(task.board) !== folded(filters.board)) return false
   if (filters.project && folded(task.project ?? '') !== folded(filters.project)) return false
-  const people = task.assignees ?? []
-  if (filters.person && !people.some((person) => folded(person) === folded(filters.person))) return false
   const words = folded(filters.query).split(/\s+/).filter(Boolean)
   if (words.length === 0) return true
-  const text = folded([task.title, task.preview, task.detail, task.project ?? '', task.workflow?.step ?? '', ...people].join(' '))
+  const text = folded([task.title, task.preview, task.detail, task.project ?? '', task.workflow?.step ?? ''].join(' '))
   return words.every((word) => text.includes(word))
 }
 
@@ -73,11 +67,10 @@ export function filterTasks(tasks: readonly TaskItem[], filters: TaskFilters): T
 }
 
 /** Values the finished or cancelled rows use, for their filters. */
-export function archiveFilterOptions(rows: readonly TaskArchiveRow[]): { boards: string[]; projects: string[]; people: string[] } {
+export function archiveFilterOptions(rows: readonly TaskArchiveRow[]): { boards: string[]; projects: string[] } {
   return {
     boards: distinct(rows.map((row) => row.board)),
     projects: distinct(rows.map((row) => row.project ?? '')),
-    people: distinct(rows.flatMap((row) => row.assignees)),
   }
 }
 
@@ -89,20 +82,18 @@ export function filterArchiveRows(rows: readonly TaskArchiveRow[], filters: Task
     if (filters.priority && row.priority !== filters.priority) return false
     if (filters.board && folded(row.board) !== folded(filters.board)) return false
     if (filters.project && folded(row.project ?? '') !== folded(filters.project)) return false
-    if (filters.person && !row.assignees.some((person) => folded(person) === folded(filters.person))) return false
-    const text = folded([row.title, row.board, row.project ?? '', ...row.assignees].join(' '))
+    const text = folded([row.title, row.board, row.project ?? ''].join(' '))
     return words.every((word) => text.includes(word))
   })
 }
 
 /** Quick filters of the phone's «Tabla». */
-export type QuickFilter = 'all' | 'mine' | 'progress' | 'urgent'
+export type QuickFilter = 'all' | 'progress' | 'urgent'
 
-/** Whether a task passes a quick filter; `me` is the viewer's name on the board. */
-export function matchesQuickFilter(task: TaskItem, filter: QuickFilter, me: string | null): boolean {
+/** Whether a task passes a quick filter. */
+export function matchesQuickFilter(task: TaskItem, filter: QuickFilter): boolean {
   switch (filter) {
     case 'all': return true
-    case 'mine': return Boolean(me) && (task.assignees ?? []).some((person) => folded(person) === folded(me ?? ''))
     case 'progress': return task.state === 'En progreso'
     case 'urgent': return task.priority === 'Atrasado' || task.priority === 'Urgente' || task.priority === 'Alta'
   }

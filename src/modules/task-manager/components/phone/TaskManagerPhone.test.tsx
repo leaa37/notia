@@ -15,7 +15,6 @@ vi.mock('../../services/taskManagerService', async (original) => ({
 }))
 
 const BOARD = makeBoard('default', {
-  members: [{ name: 'Gabriel', color: '#4FD1C5', initials: 'GA', isOwner: true, isMe: true, taskCount: 1, role: 'Vos · Propietario' }],
   projects: [{ name: 'Remesas', color: '#4FD1C5', taskCount: 1 }],
   counts: { active: 3, inProgress: 1, pending: 2 },
 })
@@ -24,7 +23,7 @@ const BOARDS = [BOARD, makeBoard('Equipo')]
 const TASKS: TaskItem[] = [
   makeTask('Nota', { subtaskPaths: [taskPath('Paso')], subtaskTotal: 1, subtaskDone: 0 }),
   makeTask('Paso', { parentPath: taskPath('Nota') }),
-  makeTask('Acceso', { priority: 'Urgente', assignees: ['Gabriel'], people: [{ name: 'Gabriel', initials: 'GA', color: '#4FD1C5', isMe: true }] }),
+  makeTask('Acceso', { priority: 'Urgente' }),
   makeTask('Banks', { state: 'En progreso', startedAtUnixMs: Date.now() - 60_000, estimatedHours: 8, dedicatedHours: 2, project: 'Remesas' }),
   makeTask('Vieja', { board: 'Equipo', state: 'Finalizada' }),
 ]
@@ -38,10 +37,10 @@ function renderPhone(overrides: Partial<TaskManagerPhoneProps> = {}) {
     boards: BOARDS, board: BOARD, columns: COLUMNS, lists: listsOf(TASKS, BOARDS), tasks: TASKS, visible: null, query: '', onQueryChange: vi.fn(),
     viewMode: 'board', collapsed: {}, onToggleCollapsed: vi.fn(), flashTaskId: null, archive: { finished: [], cancelled: [] }, finishedCount: 4,
     pomodoroRunning: false, pomodoro: <p>Panel del Pomodoro</p>, management: { view: null, loading: false, error: null },
-    managementRequest: { divisionOffset: 0, rangeMode: 'auto', groupBy: 'task' }, onManagementRequestChange: vi.fn(),
+    managementRequest: { divisionOffset: 0, rangeMode: 'auto' }, onManagementRequestChange: vi.fn(),
     context: { libraryId: 'lib', libraryUserId: 'user-owner' }, generation: 1, canManageBoards: true, onSelectBoard: vi.fn(), onSelectTable: vi.fn(),
     onEditBoard: vi.fn(), onNewBoard: vi.fn(), onNewTask: vi.fn(), onUndo: vi.fn(), onRestore: vi.fn(), onDeleteArchived: vi.fn(),
-    onIntent, onOpenTask: vi.fn(), onEditSource: vi.fn(), onComment: vi.fn(), onOpenWorkflow: vi.fn(), onOpenPeoplePanel: vi.fn(),
+    onIntent, onOpenTask: vi.fn(), onEditSource: vi.fn(), onComment: vi.fn(), onOpenWorkflow: vi.fn(), onOpenProjectsPanel: vi.fn(),
     ...overrides,
   }
   render(<TaskManagerPhone {...props} />)
@@ -136,7 +135,7 @@ describe('TaskManagerPhone', () => {
     // A finished task is reopened from its circle.
     await act(async () => { fireEvent.click(within(screen.getByRole('region', { name: 'Equipo' })).getByRole('button', { name: 'Reabrir Vieja' })) })
     expect(onIntent).toHaveBeenCalledWith({ kind: 'change-state', taskPath: taskPath('Vieja', 'Equipo'), state: 'Pendiente' })
-    fireEvent.click(screen.getByRole('button', { name: /^Mías/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^Urgentes y altas/ }))
     expect(screen.queryByRole('button', { name: 'Banks' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Acceso' })).toBeTruthy()
     fireEvent.click(within(screen.getByRole('group', { name: 'Vista' })).getByRole('button', { name: 'Tablero' }))

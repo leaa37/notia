@@ -91,7 +91,7 @@ export function ProjectPopover({ task, board, anchorRef, offset }: ProjectPopove
           <span className="tm-ellipsis">Crear proyecto “{typed}”</span>
         </button>
       ) : null}
-      <button type="button" className="tm-mi tm-pop-footer-link" onClick={() => actions.openPeoplePanel('projects', board.name)}>
+      <button type="button" className="tm-mi tm-pop-footer-link" onClick={() => actions.openProjectsPanel(board.name)}>
         <Icon name="gear" size={13} />
         Administrar proyectos del tablero
       </button>

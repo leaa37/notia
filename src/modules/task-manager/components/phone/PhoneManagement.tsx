@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import type { CpmNode, GanttBar, ManagementRequest, ManagementView, ManagementTone, PersonChip } from '../../types/managementTypes'
+import type { CpmNode, ManagementRequest, ManagementView, ManagementTone } from '../../types/managementTypes'
 import { PhoneIcon } from './phoneIcons'
 
 interface PhoneManagementProps {
@@ -20,18 +20,6 @@ const LEFT_WIDTH = 112
 
 function toneClass(tone: ManagementTone): string {
   return `is-${tone}`
-}
-
-function Avatars({ people }: { people: PersonChip[] }) {
-  return (
-    <span className="tmp-avatars">
-      {people.slice(0, 3).map((person) => (
-        <span key={person.name} className="tmp-avatar" title={person.name} style={{ width: 22, height: 22, ['--tmp-person' as string]: person.color ?? 'var(--tm-muted)' }}>
-          {person.initials}
-        </span>
-      ))}
-    </span>
-  )
 }
 
 /** «Mobile · Management»: the plan of the board, as Rust computes it. */
@@ -106,7 +94,7 @@ export function PhoneManagement({ view, loading, error, request, onRequestChange
                 </div>
               ))}
             </div>
-            <PhoneGantt view={view} request={request} onRequestChange={onRequestChange} onOpenTask={onOpenTask} onNext={() => go(view.divisions.nextOffset)} />
+            <PhoneGantt view={view} onOpenTask={onOpenTask} onNext={() => go(view.divisions.nextOffset)} />
             <section className="tmp-panel tmp-sec" aria-labelledby="tmp-cp-title" style={{ animationDelay: '260ms' }}>
               <div className="tmp-cp-head">
                 <h2 id="tmp-cp-title" className="tmp-panel-title">Ruta crítica</h2>
@@ -148,7 +136,6 @@ export function PhoneManagement({ view, loading, error, request, onRequestChange
                       <span className={`tmp-route${row.critical ? ' is-critical' : ''}`}>{row.critical ? row.routeLabel : `${row.slackLabel} libres`}</span>
                     </button>
                     <div className="tmp-task-card-meta">
-                      <Avatars people={row.people} />
                       <span className="tmp-tabular">{row.remaining} restantes</span>
                       {row.predecessors.length ? <span>después de <strong>{row.predecessors.join(', ')}</strong></span> : null}
                       {row.waitLabel ? <span className="tmp-wait">{row.waitLabel}</span> : null}
@@ -180,14 +167,10 @@ export function PhoneManagement({ view, loading, error, request, onRequestChange
 
 function PhoneGantt({
   view,
-  request,
-  onRequestChange,
   onOpenTask,
   onNext,
 }: {
   view: ManagementView
-  request: ManagementRequest
-  onRequestChange: (request: ManagementRequest) => void
   onOpenTask: (taskPath: string) => void
   onNext: () => void
 }) {
@@ -197,19 +180,6 @@ function PhoneGantt({
     <section className="tmp-panel tmp-panel--flush tmp-sec" aria-labelledby="tmp-gantt-title" style={{ animationDelay: '200ms' }}>
       <div className="tmp-gantt-head">
         <h2 id="tmp-gantt-title" className="tmp-panel-title tmp-grow">Gantt</h2>
-        <div className="tmp-segment tmp-segment--sm" role="group" aria-label="Agrupar">
-          {gantt.groupOptions.map((option) => (
-            <button
-              key={option.groupBy}
-              type="button"
-              className={`tmp-segment-btn${option.selected ? ' is-on' : ''}`}
-              aria-pressed={option.selected}
-              onClick={() => onRequestChange({ ...request, groupBy: option.groupBy })}
-            >
-              {option.groupBy === 'task' ? 'Tareas' : 'Personas'}
-            </button>
-          ))}
-        </div>
       </div>
       <div className="tmp-gantt-legend">
         <span><i className="tmp-legend-critical" />Crítica</span>
@@ -220,7 +190,7 @@ function PhoneGantt({
       <div className="tmp-gantt-scroll">
         <div className="tmp-gantt" style={{ width: LEFT_WIDTH + width }}>
           <div className="tmp-gantt-top">
-            <span className="tmp-gantt-corner">{gantt.headLabel}</span>
+            <span className="tmp-gantt-corner">Tarea</span>
             <span className="tmp-gantt-scale" style={{ width }}>
               {gantt.months.map((month) => <span key={`${month.x}-${month.label}`} className="tmp-gantt-month" style={{ left: month.x, width: month.width }}>{month.label}</span>)}
               {gantt.sprints.map((sprint) => <span key={`${sprint.x}-${sprint.label}`} className={`tmp-gantt-sprint is-${sprint.kind}`} title={sprint.tooltip} style={{ left: sprint.x, width: sprint.width }}>{sprint.label}</span>)}
@@ -239,34 +209,26 @@ function PhoneGantt({
               {gantt.nowX !== null ? <span className="tmp-gantt-now" style={{ left: gantt.nowX }} /> : null}
             </div>
             {gantt.rows.map((row) => (
-              <div key={row.key} className={`tmp-gantt-row${row.critical ? ' is-critical' : ''}`} style={{ height: ROW_HEIGHT }}>
-                <button type="button" className="tmp-gantt-label" onClick={() => { if (row.taskPaths[0]) onOpenTask(row.taskPaths[0]) }}>
-                  {row.kind === 'task' ? (
-                    <span className={`tmp-letter tmp-letter--sm${row.critical ? ' tmp-letter--critical' : ''}`}>{row.letter}</span>
-                  ) : (
-                    <span className="tmp-avatar" style={{ width: 24, height: 24, ['--tmp-person' as string]: row.person?.color ?? 'var(--tm-muted)' }}>{row.person?.initials ?? '?'}</span>
-                  )}
+              <div key={row.taskPath} className={`tmp-gantt-row${row.critical ? ' is-critical' : ''}`} style={{ height: ROW_HEIGHT }}>
+                <button type="button" className="tmp-gantt-label" onClick={() => onOpenTask(row.taskPath)}>
+                  <span className={`tmp-letter tmp-letter--sm${row.critical ? ' tmp-letter--critical' : ''}`}>{row.letter}</span>
                   <span className="tmp-gantt-label-text">
                     <span>{row.title}</span>
                     <small>{row.sub}</small>
                   </span>
                 </button>
                 <span className="tmp-gantt-track" style={{ width }}>
-                  {row.bars.map((bar: GanttBar) => (
-                    <span key={bar.taskPath}>
-                      {bar.wait ? <span className="tmp-gantt-wait" title={bar.wait.tooltip} style={{ left: bar.wait.x, width: bar.wait.width, top: BAR_TOP, height: BAR_HEIGHT }} /> : null}
-                      <button
-                        type="button"
-                        className={`tmp-gantt-bar${bar.critical ? ' is-critical' : ''}${bar.blocked ? ' is-blocked' : ''}${bar.clippedLeft ? ' is-clipped-left' : ''}${bar.clippedRight ? ' is-clipped-right' : ''}`}
-                        aria-label={bar.tooltip}
-                        title={bar.tooltip}
-                        style={{ left: bar.x, width: bar.width, top: BAR_TOP, height: BAR_HEIGHT, animationDelay: `${bar.delayMs}ms` }}
-                        onClick={() => onOpenTask(bar.taskPath)}
-                      >
-                        {bar.label}
-                      </button>
-                    </span>
-                  ))}
+                  {row.bar.wait ? <span className="tmp-gantt-wait" title={row.bar.wait.tooltip} style={{ left: row.bar.wait.x, width: row.bar.wait.width, top: BAR_TOP, height: BAR_HEIGHT }} /> : null}
+                  <button
+                    type="button"
+                    className={`tmp-gantt-bar${row.bar.critical ? ' is-critical' : ''}${row.bar.blocked ? ' is-blocked' : ''}${row.bar.clippedLeft ? ' is-clipped-left' : ''}${row.bar.clippedRight ? ' is-clipped-right' : ''}`}
+                    aria-label={row.bar.tooltip}
+                    title={row.bar.tooltip}
+                    style={{ left: row.bar.x, width: row.bar.width, top: BAR_TOP, height: BAR_HEIGHT, animationDelay: `${row.bar.delayMs}ms` }}
+                    onClick={() => onOpenTask(row.bar.taskPath)}
+                  >
+                    {row.bar.label}
+                  </button>
                 </span>
               </div>
             ))}

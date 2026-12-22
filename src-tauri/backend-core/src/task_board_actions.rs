@@ -1,8 +1,8 @@
 //! Card and row actions of the Task Manager and the rules they follow: the
 //! column of a task is its state, the running time, undo of
 //! finish/cancel/delete, the place of a task among its siblings, moves
-//! between boards, duplicates with their subtasks, projects and people of
-//! the board, dependencies without cycles and workflows.
+//! between boards, duplicates with their subtasks, projects of the board,
+//! dependencies without cycles and workflows.
 //!
 //! [`resolve_board_actions`] turns an intent into the mutations the store
 //! validates and applies; the interface only sends the intent.
@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use crate::error::BackendError;
 use crate::task_planner::creates_cycle;
-use crate::task_board_plan::{fold, next_palette_color, TaskBoardMemberDto, TaskBoardProjectDto, BOARD_PALETTE};
+use crate::task_board_plan::{fold, next_palette_color, TaskBoardProjectDto};
 use crate::task_manager_tools::{
     TaskBoardPlanDto, TaskManagerLibrarySnapshotDto, TaskMutationDto, TaskOrderDto, TaskPriority, TaskState,
     TaskTicketDto, TaskUpdateFieldsDto, TaskWorkflowDto, TaskWorkflowStateDto, MAX_TASK_ORDER, MAX_TASK_TAGS,
@@ -54,19 +54,8 @@ impl BoardIntentOutcome {
     }
 }
 
-/// Names the board view and the actions need about who is looking.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct BoardViewer {
-    /// Display name of the person looking at the board.
-    pub name: Option<String>,
-    /// Display name of the library Owner, who owns every board.
-    pub owner_name: Option<String>,
-    /// Local date, for the sprint and division hints.
-    pub today: Option<jiff::civil::Date>,
-}
-
 // ---------------------------------------------------------------------------
-// Board calendar, people and projects
+// Board calendar and projects
 // ---------------------------------------------------------------------------
 
 /// Workday, sprints and divisions of a board: the saved ones, or the
@@ -86,36 +75,6 @@ pub fn board_plan(snapshot: &TaskManagerLibrarySnapshotDto, board_id: &str) -> T
                 .unwrap_or(24.0);
             TaskBoardPlanDto::from_activity_hours(hours)
         })
-}
-
-/// People of a board. A board that never saved them has its owner and the
-/// people its tickets are assigned to, colored in palette order.
-pub fn board_members(
-    snapshot: &TaskManagerLibrarySnapshotDto,
-    board_id: &str,
-    owner_name: Option<&str>,
-) -> Vec<TaskBoardMemberDto> {
-    if let Some(members) = snapshot.config.boards.get(board_id).and_then(|config| config.members.clone()) {
-        return members;
-    }
-    let mut members = Vec::<TaskBoardMemberDto>::new();
-    if let Some(owner) = owner_name.map(str::trim).filter(|name| !name.is_empty()) {
-        members.push(TaskBoardMemberDto { name: owner.to_string(), color: BOARD_PALETTE[0].to_string(), is_owner: true });
-    }
-    let mut names = snapshot
-        .tickets
-        .iter()
-        .filter(|ticket| ticket.summary.board_id == board_id)
-        .flat_map(|ticket| ticket.assignees.iter().cloned())
-        .collect::<Vec<_>>();
-    names.sort_by_key(|name| fold(name));
-    for name in names {
-        if !members.iter().any(|member| fold(&member.name) == fold(&name)) {
-            let color = BOARD_PALETTE[members.len() % BOARD_PALETTE.len()].to_string();
-            members.push(TaskBoardMemberDto { name, color, is_owner: false });
-        }
-    }
-    members
 }
 
 /// Projects of a board. A board that never saved them has the projects of
@@ -141,11 +100,6 @@ pub fn board_projects(snapshot: &TaskManagerLibrarySnapshotDto, board_id: &str) 
     projects
 }
 
-/// Color the next person of a board gets: the palette in rotation.
-pub fn next_member_color(members: &[TaskBoardMemberDto]) -> String {
-    BOARD_PALETTE[members.len() % BOARD_PALETTE.len()].to_string()
-}
-
 /// Color the next project gets: the first one no project uses.
 pub fn next_project_color(projects: &[TaskBoardProjectDto]) -> String {
     next_palette_color(projects.iter().map(|project| project.color.as_str()))
@@ -163,14 +117,17 @@ pub fn initials(name: &str) -> String {
     letters.to_uppercase()
 }
 
+/// Who does the tasks: all of them belong to the library's owner, so the
+/// plan puts them one after the other.
+const OWNER: &str = "owner";
+
 /// What the planner needs about one board: its open root tasks in the order
-/// of the Table, its calendar and its people, at the device's local `now`.
+/// of the Table and its calendar, at the device's local `now`.
 pub fn planner_input(
     snapshot: &TaskManagerLibrarySnapshotDto,
     board_name: &str,
     now: jiff::civil::DateTime,
     now_ms: i64,
-    viewer: &BoardViewer,
 ) -> Result<crate::task_planner::PlannerInput, BackendError> {
     let board = snapshot
         .boards
@@ -188,7 +145,7 @@ pub fn planner_input(
             priority: ticket.summary.priority,
             estimate_hours: (ticket.estimated_hours > 0.0).then_some(ticket.estimated_hours),
             spent_hours: live_dedicated_hours(ticket, now_ms),
-            people: ticket.assignees.clone(),
+            people: vec![OWNER.to_string()],
             depends_on: ticket.dependencies.clone(),
         })
         .collect();
@@ -196,8 +153,6 @@ pub fn planner_input(
         tasks,
         plan: board_plan(snapshot, &board.board_id),
         now,
-        members: board_members(snapshot, &board.board_id, viewer.owner_name.as_deref()),
-        viewer: viewer.name.clone(),
     })
 }
 
@@ -430,10 +385,6 @@ fn depends_on_map(snapshot: &TaskManagerLibrarySnapshotDto) -> HashMap<String, V
         .collect()
 }
 
-fn member_named<'a>(members: &'a [TaskBoardMemberDto], name: &str) -> Option<&'a TaskBoardMemberDto> {
-    members.iter().find(|member| fold(&member.name) == fold(name))
-}
-
 /// Resolves the card and board actions; `None` when the intent is not one
 /// of them.
 pub(crate) fn resolve_board_actions(
@@ -441,7 +392,6 @@ pub(crate) fn resolve_board_actions(
     intent: &TaskBoardIntent,
     new_id: &mut dyn FnMut() -> String,
     now_ms: i64,
-    viewer: &BoardViewer,
 ) -> Option<Result<BoardIntentOutcome, BackendError>> {
     let is_action = matches!(
         intent,
@@ -458,7 +408,6 @@ pub(crate) fn resolve_board_actions(
             | TaskBoardIntent::MoveTaskToBoard { .. }
             | TaskBoardIntent::DuplicateTask { .. }
             | TaskBoardIntent::SetTaskProject { .. }
-            | TaskBoardIntent::SetTaskPeople { .. }
             | TaskBoardIntent::SetTaskTime { .. }
             | TaskBoardIntent::SetBlockNote { .. }
             | TaskBoardIntent::AddSubtask { .. }
@@ -466,8 +415,6 @@ pub(crate) fn resolve_board_actions(
             | TaskBoardIntent::SetDependencies { .. }
             | TaskBoardIntent::RestoreTasks { .. }
             | TaskBoardIntent::DeleteTasks { .. }
-            | TaskBoardIntent::AddBoardMember { .. }
-            | TaskBoardIntent::RemoveBoardMember { .. }
             | TaskBoardIntent::AddBoardProject { .. }
             | TaskBoardIntent::RemoveBoardProject { .. }
             | TaskBoardIntent::MoveBoard { .. }
@@ -593,7 +540,7 @@ pub(crate) fn resolve_board_actions(
                     return Ok(BoardIntentOutcome::default());
                 }
                 let mut mutations = Vec::new();
-                mutations.extend(people_for_board(snapshot, ticket, &target.board_id, viewer));
+                mutations.extend(projects_for_board(snapshot, ticket, &target.board_id));
                 mutations.push(TaskMutationDto::MoveTicket {
                     ticket_id: ticket.summary.ticket_id.clone(),
                     board_id: target.board_id.clone(),
@@ -615,7 +562,7 @@ pub(crate) fn resolve_board_actions(
                         None => {
                             let color = next_project_color(&projects);
                             projects.push(TaskBoardProjectDto { name: requested.clone(), color });
-                            mutations.push(people_update(&ticket.summary.board_id, None, Some(projects), Vec::new(), Vec::new()));
+                            mutations.push(projects_update(&ticket.summary.board_id, projects, Vec::new()));
                             requested
                         }
                     }
@@ -627,22 +574,6 @@ pub(crate) fn resolve_board_actions(
                     ));
                 }
                 BoardIntentOutcome { mutations, undo: None, focus_ticket_id: Some(ticket.summary.ticket_id.clone()) }
-            }
-            TaskBoardIntent::SetTaskPeople { task_path, people } => {
-                let ticket = ticket_of(task_path)?;
-                let members = board_members(snapshot, &ticket.summary.board_id, viewer.owner_name.as_deref());
-                let mut names = Vec::new();
-                for name in people.iter().map(|name| name.trim()).filter(|name| !name.is_empty()) {
-                    let member = member_named(&members, name)
-                        .ok_or_else(|| invalid(format!("«{name}» no está en el tablero. Agregala desde Personas y proyectos.")))?;
-                    if !names.contains(&member.name) {
-                        names.push(member.name.clone());
-                    }
-                }
-                BoardIntentOutcome::of(vec![update(
-                    &ticket.summary.ticket_id,
-                    TaskUpdateFieldsDto { assignees: Some(names), ..TaskUpdateFieldsDto::default() },
-                )])
             }
             TaskBoardIntent::SetTaskTime { task_path, estimated_hours, dedicated_hours } => {
                 let ticket = ticket_of(task_path)?;
@@ -760,30 +691,6 @@ pub(crate) fn resolve_board_actions(
                 }
                 BoardIntentOutcome::of(mutations)
             }
-            TaskBoardIntent::AddBoardMember { board, name } => {
-                let board = resolver.board(board)?;
-                let name = clean_title(name);
-                if name.is_empty() {
-                    return Err(invalid("Escribí el nombre de la persona."));
-                }
-                let mut members = board_members(snapshot, &board.board_id, viewer.owner_name.as_deref());
-                if member_named(&members, &name).is_some() {
-                    return Err(conflict("Esa persona ya está en el tablero."));
-                }
-                let color = next_member_color(&members);
-                members.push(TaskBoardMemberDto { name, color, is_owner: false });
-                BoardIntentOutcome::of(vec![people_update(&board.board_id, Some(members), None, Vec::new(), Vec::new())])
-            }
-            TaskBoardIntent::RemoveBoardMember { board, name } => {
-                let board = resolver.board(board)?;
-                let mut members = board_members(snapshot, &board.board_id, viewer.owner_name.as_deref());
-                let member = member_named(&members, name).cloned().ok_or_else(|| invalid("Esa persona no está en el tablero."))?;
-                if member.is_owner {
-                    return Err(invalid("El propietario no se puede quitar del tablero."));
-                }
-                members.retain(|candidate| fold(&candidate.name) != fold(&member.name));
-                BoardIntentOutcome::of(vec![people_update(&board.board_id, Some(members), None, vec![member.name], Vec::new())])
-            }
             TaskBoardIntent::AddBoardProject { board, name, color } => {
                 let board = resolver.board(board)?;
                 let name = clean_title(name);
@@ -800,7 +707,7 @@ pub(crate) fn resolve_board_actions(
                     next_project_color(&projects)
                 };
                 projects.push(TaskBoardProjectDto { name, color });
-                BoardIntentOutcome::of(vec![people_update(&board.board_id, None, Some(projects), Vec::new(), Vec::new())])
+                BoardIntentOutcome::of(vec![projects_update(&board.board_id, projects, Vec::new())])
             }
             TaskBoardIntent::RemoveBoardProject { board, name } => {
                 let board = resolver.board(board)?;
@@ -811,7 +718,7 @@ pub(crate) fn resolve_board_actions(
                     .cloned()
                     .ok_or_else(|| invalid("Ese proyecto no está en el tablero."))?;
                 projects.retain(|candidate| fold(&candidate.name) != fold(&project.name));
-                BoardIntentOutcome::of(vec![people_update(&board.board_id, None, Some(projects), Vec::new(), vec![project.name])])
+                BoardIntentOutcome::of(vec![projects_update(&board.board_id, projects, vec![project.name])])
             }
             TaskBoardIntent::MoveBoard { name, direction } => {
                 let board = resolver.board(name)?;
@@ -921,58 +828,33 @@ fn place_among(
     })
 }
 
-/// People and projects a task and its subtasks need in the board they go
-/// to, when that board keeps its own list.
-fn people_for_board(
-    snapshot: &TaskManagerLibrarySnapshotDto,
-    ticket: &TaskTicketDto,
-    board_id: &str,
-    viewer: &BoardViewer,
-) -> Option<TaskMutationDto> {
+/// Projects a task and its subtasks need in the board they go to, when that
+/// board keeps its own list.
+fn projects_for_board(snapshot: &TaskManagerLibrarySnapshotDto, ticket: &TaskTicketDto, board_id: &str) -> Option<TaskMutationDto> {
     let id = ticket.summary.ticket_id.as_str();
+    snapshot.config.boards.get(board_id)?.projects.as_ref()?;
+    let mut projects = board_projects(snapshot, board_id);
+    let known = projects.len();
+    let source = board_projects(snapshot, &ticket.summary.board_id);
     let moved = snapshot
         .tickets
         .iter()
-        .filter(|candidate| candidate.summary.ticket_id == id || candidate.summary.parent_ticket_id.as_deref() == Some(id))
-        .collect::<Vec<_>>();
-    let config = snapshot.config.boards.get(board_id)?;
-    let mut members = board_members(snapshot, board_id, viewer.owner_name.as_deref());
-    let mut projects = board_projects(snapshot, board_id);
-    let (known_members, known_projects) = (members.len(), projects.len());
-    if config.members.is_some() {
-        for name in moved.iter().flat_map(|ticket| ticket.assignees.iter()) {
-            if member_named(&members, name).is_none() {
-                let color = next_member_color(&members);
-                members.push(TaskBoardMemberDto { name: name.clone(), color, is_owner: false });
-            }
+        .filter(|candidate| candidate.summary.ticket_id == id || candidate.summary.parent_ticket_id.as_deref() == Some(id));
+    for name in moved.filter_map(|ticket| ticket.project.as_ref()) {
+        if !projects.iter().any(|project| fold(&project.name) == fold(name)) {
+            let color = source
+                .iter()
+                .find(|project| fold(&project.name) == fold(name))
+                .map(|project| project.color.clone())
+                .unwrap_or_else(|| next_project_color(&projects));
+            projects.push(TaskBoardProjectDto { name: name.clone(), color });
         }
     }
-    if config.projects.is_some() {
-        let source = board_projects(snapshot, &ticket.summary.board_id);
-        for name in moved.iter().filter_map(|ticket| ticket.project.as_ref()) {
-            if !projects.iter().any(|project| fold(&project.name) == fold(name)) {
-                let color = source
-                    .iter()
-                    .find(|project| fold(&project.name) == fold(name))
-                    .map(|project| project.color.clone())
-                    .unwrap_or_else(|| next_project_color(&projects));
-                projects.push(TaskBoardProjectDto { name: name.clone(), color });
-            }
-        }
-    }
-    let members = (members.len() > known_members).then_some(members);
-    let projects = (projects.len() > known_projects).then_some(projects);
-    (members.is_some() || projects.is_some()).then(|| people_update(board_id, members, projects, Vec::new(), Vec::new()))
+    (projects.len() > known).then(|| projects_update(board_id, projects, Vec::new()))
 }
 
-fn people_update(
-    board_id: &str,
-    members: Option<Vec<TaskBoardMemberDto>>,
-    projects: Option<Vec<TaskBoardProjectDto>>,
-    removed_members: Vec<String>,
-    removed_projects: Vec<String>,
-) -> TaskMutationDto {
-    TaskMutationDto::UpdateBoardPeople { board_id: board_id.to_string(), members, projects, removed_members, removed_projects }
+fn projects_update(board_id: &str, projects: Vec<TaskBoardProjectDto>, removed_projects: Vec<String>) -> TaskMutationDto {
+    TaskMutationDto::UpdateBoardProjects { board_id: board_id.to_string(), projects, removed_projects }
 }
 
 /// A state change with its running time; finish and cancel can be undone.
@@ -984,8 +866,8 @@ fn transition(ticket: &TaskTicketDto, state: TaskState, now_ms: i64) -> BoardInt
     with_undo(ticket, Some(state), vec![update(&ticket.summary.ticket_id, fields)])
 }
 
-/// A copy right below the source with «(copia)», no hours, the same people,
-/// project and dependencies, and its subtasks unchecked.
+/// A copy right below the source with «(copia)», no hours, the same project
+/// and dependencies, and its subtasks unchecked.
 fn duplicate(
     resolver: &BoardResolver<'_>,
     source: &TaskTicketDto,
@@ -1119,10 +1001,6 @@ mod tests {
         (manager, TaskManagerContextDto::new("lib", "user-owner").unwrap())
     }
 
-    fn viewer() -> BoardViewer {
-        BoardViewer { name: Some("Gabriel".into()), owner_name: Some("Gabriel".into()), today: None }
-    }
-
     fn run(
         manager: &InMemoryTaskManager,
         context: &TaskManagerContextDto,
@@ -1135,7 +1013,7 @@ mod tests {
             counter += 1;
             format!("new-{counter}")
         };
-        let outcome = resolve_board_intent_outcome(&read, &intent, &mut new_id, now, &viewer())?;
+        let outcome = resolve_board_intent_outcome(&read, &intent, &mut new_id, now)?;
         apply(manager, context, outcome.mutations.clone())?;
         Ok(outcome)
     }
@@ -1306,9 +1184,10 @@ mod tests {
     }
 
     #[test]
-    fn a_task_changes_board_with_its_subtasks_and_people() {
+    fn a_task_changes_board_with_its_subtasks_and_projects() {
         let (manager, context) = setup();
-        run(&manager, &context, TaskBoardIntent::AddBoardMember { board: "home".into(), name: "Ana".into() }, 0).unwrap();
+        let project = TaskBoardIntent::AddBoardProject { board: "home".into(), name: "Casa".into(), color: String::new() };
+        run(&manager, &context, project, 0).unwrap();
         run(&manager, &context, TaskBoardIntent::SetTaskProject { task_path: path("a"), project: "Remesas".into() }, 0).unwrap();
         let subtask = TaskBoardIntent::MoveTaskToBoard { task_path: path("a1"), board: "home".into() };
         assert!(run(&manager, &context, subtask, 0).is_err());
@@ -1318,9 +1197,7 @@ mod tests {
         }
         assert_eq!(listed(&manager, &context), ["b"]);
         let snapshot = manager.read_snapshot(&context).unwrap();
-        let people = board_members(&snapshot, "home", None).into_iter().map(|member| member.name).collect::<Vec<_>>();
-        assert!(people.contains(&"Doris".to_string()), "{people:?}");
-        assert_eq!(board_projects(&snapshot, "home")[0].name, "Remesas");
+        assert_eq!(board_projects(&snapshot, "home").iter().map(|project| project.name.as_str()).collect::<Vec<_>>(), ["Casa", "Remesas"]);
     }
 
     #[test]
@@ -1372,13 +1249,13 @@ mod tests {
     }
 
     #[test]
-    fn a_duplicate_copies_people_and_unchecked_subtasks_without_hours() {
+    fn a_duplicate_copies_unchecked_subtasks_without_hours() {
         let (manager, context) = setup();
         let outcome = run(&manager, &context, TaskBoardIntent::DuplicateTask { task_path: path("a") }, 0).unwrap();
         let copy_id = outcome.focus_ticket_id.unwrap();
         let copy = get(&manager, &context, &copy_id);
         assert_eq!(copy.summary.title, "Informe (copia)");
-        assert_eq!((copy.dedicated_hours, copy.order, copy.assignees.clone()), (0.0, 15.0, vec!["Doris".to_string()]));
+        assert_eq!((copy.dedicated_hours, copy.order), (0.0, 15.0));
         let children = manager
             .read_snapshot(&context)
             .unwrap()
@@ -1391,34 +1268,27 @@ mod tests {
     }
 
     #[test]
-    fn people_must_belong_to_the_board_and_unknown_projects_are_created() {
+    fn unknown_projects_are_created_and_a_removed_one_leaves_its_tasks() {
         let (manager, context) = setup();
-        let nobody = TaskBoardIntent::SetTaskPeople { task_path: path("a"), people: vec!["Nadie".into()] };
-        assert!(run(&manager, &context, nobody, 0).is_err());
-        let people = TaskBoardIntent::SetTaskPeople { task_path: path("a"), people: vec!["gabriel".into(), "Doris".into()] };
-        run(&manager, &context, people, 0).unwrap();
-        assert_eq!(get(&manager, &context, "a").assignees, vec!["Gabriel".to_string(), "Doris".to_string()]);
         run(&manager, &context, TaskBoardIntent::SetTaskProject { task_path: path("a"), project: " Remesas ".into() }, 0).unwrap();
         let snapshot = manager.read_snapshot(&context).unwrap();
         assert_eq!(board_projects(&snapshot, "work")[0].name, "Remesas");
         assert_eq!(get(&manager, &context, "a").project.as_deref(), Some("Remesas"));
+        run(&manager, &context, TaskBoardIntent::RemoveBoardProject { board: "work".into(), name: "remesas".into() }, 0).unwrap();
+        assert_eq!(get(&manager, &context, "a").project, None);
+        // What an old note says about its people stays as it was.
+        assert_eq!(get(&manager, &context, "a").assignees, vec!["Doris".to_string()]);
     }
 
     #[test]
-    fn removing_people_and_projects_clears_them_from_the_tasks() {
+    fn the_plan_puts_every_task_one_after_the_other() {
         let (manager, context) = setup();
-        run(&manager, &context, TaskBoardIntent::SetTaskProject { task_path: path("a"), project: "Remesas".into() }, 0).unwrap();
-        let owner = TaskBoardIntent::RemoveBoardMember { board: "work".into(), name: "Gabriel".into() };
-        assert!(run(&manager, &context, owner, 0).is_err());
-        run(&manager, &context, TaskBoardIntent::RemoveBoardMember { board: "work".into(), name: "doris".into() }, 0).unwrap();
-        run(&manager, &context, TaskBoardIntent::RemoveBoardProject { board: "work".into(), name: "remesas".into() }, 0).unwrap();
-        let ticket = get(&manager, &context, "a");
-        assert!(ticket.assignees.is_empty());
-        assert_eq!(ticket.project, None);
         let snapshot = manager.read_snapshot(&context).unwrap();
-        assert_eq!(board_members(&snapshot, "work", None).len(), 1);
-        let duplicate = TaskBoardIntent::AddBoardMember { board: "work".into(), name: "GABRIEL".into() };
-        assert!(run(&manager, &context, duplicate, 0).is_err());
+        let input = planner_input(&snapshot, "work", jiff::civil::date(2026, 10, 19).at(9, 0, 0, 0), 0).unwrap();
+        let plan = crate::task_planner::plan(&input);
+        let mut spans = plan.tasks.iter().map(|task| (task.start, task.finish)).collect::<Vec<_>>();
+        spans.sort_by(|left, right| left.0.total_cmp(&right.0));
+        assert!(spans.len() > 1 && spans.windows(2).all(|pair| pair[1].0 >= pair[0].1), "{spans:?}");
     }
 
     #[test]

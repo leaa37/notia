@@ -212,10 +212,6 @@
   cursor: default;
 }
 
-.tmp-avatars {
-  display: inline-flex;
-}
-
 .tmp-avatar {
   display: inline-flex;
   flex-shrink: 0;
@@ -227,10 +223,6 @@
   color: var(--tmp-person, var(--tm-muted));
   font-size: 9.5px;
   font-weight: 700;
-}
-
-.tmp-avatars .tmp-avatar + .tmp-avatar {
-  margin-left: -7px;
 }
 
 /* Priorities: the color of the chip, its dot and its text. */
@@ -422,13 +414,6 @@
   flex: 0 0 120px;
 }
 
-.tmp-btn--done {
-  min-height: 50px;
-  margin-top: 12px;
-  border-radius: 14px;
-  font-size: 15px;
-}
-
 /* --- Header ------------------------------------------------------------- */
 
 .tmp-header {
@@ -577,11 +562,6 @@
   flex: 1 1 auto;
 }
 
-.tmp-segment--sm {
-  border-radius: 10px;
-  background: var(--tm-ink);
-}
-
 .tmp-segment--lg {
   border-radius: 12px;
 }
@@ -602,14 +582,6 @@
   font-weight: 500;
   white-space: nowrap;
   transition: background-color 0.2s, color 0.2s;
-}
-
-.tmp-segment--sm .tmp-segment-btn {
-  min-height: 30px;
-  flex: 0 0 auto;
-  padding: 0 10px;
-  border-radius: 7px;
-  font-size: 12.5px;
 }
 
 .tmp-segment--lg .tmp-segment-btn {
@@ -983,12 +955,6 @@
   border-top: 1px solid var(--tm-hairline);
   color: var(--tm-muted);
   font-size: 12.5px;
-}
-
-.tmp-card-people {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
 }
 
 .tmp-card-subs {
@@ -1838,12 +1804,6 @@
   padding: 0;
 }
 
-.tmp-panel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
 .tmp-panel-title {
   margin: 0;
   font-family: var(--tareas-font-display);
@@ -1985,35 +1945,6 @@
   color: var(--tm-teal) !important;
 }
 
-.tmp-person-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  font-size: 14px;
-}
-
-.tmp-person-chip {
-  display: inline-flex;
-  height: 40px;
-  align-items: center;
-  gap: 8px;
-  padding: 0 4px 0 5px;
-  border: 1px solid var(--tm-hairline);
-  border-radius: 20px;
-  background: var(--tm-raised);
-}
-
-.tmp-person-chip .tmp-avatar {
-  box-shadow: none;
-  font-size: 11px;
-}
-
-.tmp-person-remove {
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-}
-
 .tmp-subs-head {
   display: flex;
   align-items: center;
@@ -2077,12 +2008,6 @@
   position: absolute;
   inset: -9px;
   content: '';
-}
-
-.tmp-sub-box--sm {
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
 }
 
 .tmp-sub-box.is-done {
@@ -2299,6 +2224,11 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
+}
+
+/* An odd last one takes the whole row. */
+.tmp-kpi:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
 }
 
 .tmp-kpi {

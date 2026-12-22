@@ -1,5 +1,5 @@
 /**
- * Board calendar, people, projects and planner views as the Rust backend
+ * Board calendar, projects and planner views as the Rust backend
  * projects them (`backend-core/src/task_board_plan.rs`,
  * `task_planner.rs`, `task_management_view.rs`). The interface renders these
  * values; it never computes dates, slack or work order.
@@ -20,18 +20,6 @@ export interface TaskBoardPlan {
   yearStartMonth: number
 }
 
-export interface TaskBoardMember {
-  name: string
-  color: string
-  initials: string
-  isOwner: boolean
-  /** The person looking at the board. */
-  isMe: boolean
-  taskCount: number
-  /** «Vos · Propietario», «Propietario», «Miembro». */
-  role: string
-}
-
 export interface TaskBoardProject {
   name: string
   color: string
@@ -43,14 +31,6 @@ export interface TaskBoardCounts {
   active: number
   inProgress: number
   pending: number
-}
-
-/** A person shown on a task: name, initials and board color. */
-export interface TaskPersonChip {
-  name: string
-  initials: string
-  color: string
-  isMe: boolean
 }
 
 export interface TaskPaletteColor {
@@ -146,7 +126,6 @@ export interface TaskArchiveRow {
   boardColor: string | null
   priority: 'Baja' | 'Media' | 'Alta' | 'Urgente' | 'Atrasado'
   project: string | null
-  assignees: string[]
   /** «6 / 16 h»; null when there are no hours. */
   hoursLabel: string | null
   /** «12 oct – 25 oct»; null when there are no dates. */

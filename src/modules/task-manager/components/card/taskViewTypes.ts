@@ -12,7 +12,7 @@ export interface TaskBoardActions {
   /** The workflow of a task: its diagram and what can be done. */
   onOpenWorkflow: (task: TaskItem) => void
   /** People and projects of the board of the task. */
-  onOpenPeoplePanel: (tab: 'people' | 'projects', board: string) => void
+  onOpenProjectsPanel: (board: string) => void
 }
 
 /** What the table and the board draw. */
@@ -28,7 +28,7 @@ export interface TaskViewData {
   onNewTask: (preset: NewTaskPreset) => void
 }
 
-export type PopKind = 'project' | 'people' | 'time'
+export type PopKind = 'project' | 'time'
 export type MenuView = 'menu' | 'state' | 'board' | 'prio' | 'block-note'
 export type LeaveKind = 'finish' | 'cancel' | 'delete'
 

@@ -49,7 +49,7 @@ export interface TaskManagerSnapshot {
   archive: TaskArchive
   finishedCount: number
   cancelledCount: number
-  /** Colors boards, people and projects can take. */
+  /** Colors boards and projects can take. */
   palette: TaskPaletteColor[]
   /** Workflow templates of the library. */
   workflows: TaskWorkflow[]
@@ -84,7 +84,6 @@ export type TaskBoardIntent =
     dynamicEndDate: boolean
     estimatedHours: number
     project: string
-    assignees: string[]
     /** Workflow it starts; empty, none. */
     workflowId: string
   }
@@ -119,7 +118,6 @@ export type TaskBoardIntent =
   | { kind: 'duplicate-task'; taskPath: string }
   /** An empty project takes it out; an unknown one is created in the board. */
   | { kind: 'set-task-project'; taskPath: string; project: string }
-  | { kind: 'set-task-people'; taskPath: string; people: string[] }
   /** Hours in steps the time popover offers; a running task keeps running. */
   | { kind: 'set-task-time'; taskPath: string; estimatedHours?: number; dedicatedHours?: number }
   | { kind: 'set-block-note'; taskPath: string; note: string }
@@ -130,9 +128,7 @@ export type TaskBoardIntent =
   | { kind: 'restore-tasks'; taskPaths: string[] }
   | { kind: 'delete-tasks'; taskPaths: string[] }
   | { kind: 'undo'; token: string }
-  // People and projects of a board.
-  | { kind: 'add-board-member'; board: string; name: string }
-  | { kind: 'remove-board-member'; board: string; name: string }
+  // Projects of a board.
   | { kind: 'add-board-project'; board: string; name: string; color: string }
   | { kind: 'remove-board-project'; board: string; name: string }
 
@@ -282,7 +278,7 @@ export interface TaskDetailComment {
   commentId: string
   author: string
   initials: string
-  /** The author's board color; null for people outside the board. */
+  /** The color of the library's owner; null for anyone else. */
   color: string | null
   /** «ahora», «hace 5 min», «ayer 09:10», «12 oct». */
   when: string

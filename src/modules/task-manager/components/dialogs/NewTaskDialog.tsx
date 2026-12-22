@@ -69,7 +69,6 @@ export function NewTaskDialog({ preset, boards, columns, tasks, workflows, onSub
         dynamicEndDate: true,
         estimatedHours: hours,
         project,
-        assignees: [],
         workflowId,
       })
       onClose()

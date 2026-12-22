@@ -7,10 +7,6 @@ import type { TaskItem } from '../../types/taskManagerTypes'
 import { COLUMNS, listsOf, makeBoard, makeTask as task, taskPath } from '../../testFixtures'
 
 const BOARD = makeBoard('default', {
-  members: [
-    { name: 'Gabriel Miuzzi', color: '#4FD1C5', initials: 'GM', isOwner: true, isMe: true, taskCount: 1, role: 'Vos · Propietario' },
-    { name: 'José Pérez', color: '#6C8EFF', initials: 'JP', isOwner: false, isMe: false, taskCount: 0, role: 'Miembro' },
-  ],
   projects: [{ name: 'Remesas', color: '#A78BFA', taskCount: 1 }],
 })
 const BOARDS = [BOARD, makeBoard('Equipo')]
@@ -24,7 +20,7 @@ function renderCard(overrides: Partial<TaskItem> = {}, extra: TaskItem[] = [], p
     onOpenTask: vi.fn(),
     onEditSource: vi.fn(),
     onComment: vi.fn(),
-    onOpenPeoplePanel: vi.fn(),
+    onOpenProjectsPanel: vi.fn(),
     onToggleCollapsed: vi.fn(),
     onNewTask: vi.fn(),
     onOpenWorkflow: vi.fn(),
@@ -167,38 +163,14 @@ describe('TaskCard project', () => {
   })
 
   it('takes the project out with «Sin proyecto» and opens the board panel', () => {
-    const { onIntent, card, onOpenPeoplePanel } = renderCard({ project: 'Remesas', projectColor: '#A78BFA' })
+    const { onIntent, card, onOpenProjectsPanel } = renderCard({ project: 'Remesas', projectColor: '#A78BFA' })
     fireEvent.click(within(card()).getByRole('button', { name: 'Proyecto: Remesas. Cambiar' }))
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Elegir proyecto' })).getByRole('button', { name: 'Sin proyecto' }))
     expect(onIntent).toHaveBeenCalledWith({ kind: 'set-task-project', taskPath: PATH, project: '' })
 
     fireEvent.click(within(card()).getByRole('button', { name: 'Proyecto: Remesas. Cambiar' }))
     fireEvent.click(screen.getByRole('button', { name: 'Administrar proyectos del tablero' }))
-    expect(onOpenPeoplePanel).toHaveBeenCalledWith('projects', 'default')
-  })
-})
-
-describe('TaskCard people', () => {
-  it('assigns several people, each tap sending the whole list', () => {
-    const { onIntent, card } = renderCard()
-    fireEvent.click(within(card()).getByRole('button', { name: 'Asignar personas' }))
-    const dialog = screen.getByRole('dialog', { name: 'Asignar personas' })
-    expect(within(dialog).getByText('vos')).toBeTruthy()
-    fireEvent.click(within(dialog).getByRole('button', { name: /José Pérez/ }))
-    expect(onIntent).toHaveBeenLastCalledWith({ kind: 'set-task-people', taskPath: PATH, people: ['José Pérez'] })
-    fireEvent.click(within(dialog).getByRole('button', { name: /Gabriel Miuzzi/ }))
-    expect(onIntent).toHaveBeenLastCalledWith({ kind: 'set-task-people', taskPath: PATH, people: ['Gabriel Miuzzi', 'José Pérez'] })
-    expect(within(dialog).getByRole('button', { name: /José Pérez/ }).getAttribute('aria-pressed')).toBe('true')
-    fireEvent.click(within(dialog).getByRole('button', { name: /José Pérez/ }))
-    expect(onIntent).toHaveBeenLastCalledWith({ kind: 'set-task-people', taskPath: PATH, people: ['Gabriel Miuzzi'] })
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Listo' }))
-    expect(screen.queryByRole('dialog', { name: 'Asignar personas' })).toBeNull()
-  })
-
-  it('shows the assigned people with the first name of a single one', () => {
-    const { card } = renderCard({ people: [{ name: 'José Pérez', initials: 'JP', color: '#6C8EFF', isMe: false }] })
-    const trigger = within(card()).getByRole('button', { name: 'Asignadas: José Pérez. Cambiar' })
-    expect(within(trigger).getByText('José')).toBeTruthy()
+    expect(onOpenProjectsPanel).toHaveBeenCalledWith('default')
   })
 })
 

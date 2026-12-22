@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import type { TaskStateColumn } from '../../types/taskBoardTypes'
 import type { Board, TaskItem, TaskPriority, TaskState } from '../../types/taskManagerTypes'
 import { useNow } from '../card/cardHooks'
-import { assignedNames, formatHourNumber, isBlocked, isClosed, isPending, isRunning, liveDedicatedHours, PRIORITY_OPTIONS, priorityLabel, priorityTone, stateColumnOf, summarizeTime } from '../card/taskDisplay'
+import { formatHourNumber, isBlocked, isClosed, isPending, isRunning, liveDedicatedHours, PRIORITY_OPTIONS, priorityLabel, priorityTone, stateColumnOf, summarizeTime } from '../card/taskDisplay'
 import { PhoneSheet, PhoneSheetTitle } from './PhoneSheet'
 import { PauseIcon, PhoneIcon, PlayIcon, type PhoneIconName } from './phoneIcons'
 
@@ -152,7 +152,6 @@ function TaskOptions({
   const running = isRunning(task)
   const now = useNow(running)
   const time = summarizeTime(liveDedicatedHours(task, now), task.estimatedHours)
-  const people = assignedNames(task).map((name) => name.split(' ')[0])
   const column = stateColumnOf(columns, task.state)
   const closed = isClosed(task)
   const isSubtask = Boolean(task.parentPath)
@@ -207,7 +206,6 @@ function TaskOptions({
         ), () => onView('prio'))}
         {!isSubtask && boards.length > 1 ? row('board', 'Tablero', task.board, () => onView('board')) : null}
         {row('workflow', 'Workflow', task.workflow?.step || task.workflow?.name || 'Sin workflow', onOpenWorkflow)}
-        {row('personAdd', 'Personas', people.length ? people.join(', ') : 'Sin asignar', onOpenDetail)}
         {row('folder', 'Proyecto', task.project || 'Sin proyecto', onOpenDetail)}
         {row('clock', 'Tiempo', time.hasEstimate
           ? `${formatHourNumber(time.spent)} / ${formatHourNumber(time.estimate)} h`

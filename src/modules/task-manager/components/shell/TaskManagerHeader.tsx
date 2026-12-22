@@ -10,7 +10,7 @@ interface TaskManagerHeaderProps {
   /** Create, edit and delete boards (never on a published board). */
   canManageBoards: boolean
   canCreateTask: boolean
-  onOpenPeople: (tab: 'people' | 'projects') => void
+  onOpenProjects: () => void
   onRefresh: () => void
   onEditBoard: () => void
   onNewBoard: () => void
@@ -22,13 +22,13 @@ interface TaskManagerHeaderProps {
   onNewTask: () => void
 }
 
-/** «Tareas», the library and the board's people, projects and menu. */
+/** «Tareas», the library and the board's projects and menu. */
 export function TaskManagerHeader({
   library,
   board,
   canManageBoards,
   canCreateTask,
-  onOpenPeople,
+  onOpenProjects,
   onRefresh,
   onEditBoard,
   onNewBoard,
@@ -48,9 +48,6 @@ export function TaskManagerHeader({
     if (menuOpen) menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
   }, [menuOpen])
 
-  const members = board?.members ?? []
-  const shown = members.slice(0, 4)
-  const extra = members.length - shown.length
   const choose = (action: () => void) => () => {
     setMenuOpen(false)
     action()
@@ -74,24 +71,7 @@ export function TaskManagerHeader({
       <div className="tm-header-actions">
         {board ? (
           <>
-            <button
-              type="button"
-              className="tm-control tm-people-button"
-              aria-label={`Personas del tablero: ${members.length}. Administrar`}
-              title="Personas del tablero"
-              onClick={() => onOpenPeople('people')}
-            >
-              <span className="tm-avatar-stack" aria-hidden="true">
-                {shown.map((member) => (
-                  <span key={member.name} className="tm-avatar" style={{ ['--tm-person' as string]: member.color }}>
-                    {member.initials}
-                  </span>
-                ))}
-                {extra > 0 ? <span className="tm-avatar tm-avatar--more">+{extra}</span> : null}
-              </span>
-              <ShellIcon name="personPlus" size={15} />
-            </button>
-            <button type="button" className="tm-control tm-projects-button" onClick={() => onOpenPeople('projects')}>
+            <button type="button" className="tm-control tm-projects-button" onClick={onOpenProjects}>
               <ShellIcon name="folder" size={15} strokeWidth={1.9} />
               Proyectos
               <span className="tm-pill">{board.projects.length}</span>
@@ -128,9 +108,9 @@ export function TaskManagerHeader({
                   </button>
                 ) : null}
                 {board ? (
-                  <button type="button" role="menuitem" className="tm-menu-item" onClick={choose(() => onOpenPeople('people'))}>
-                    <span className="tm-menu-icon"><ShellIcon name="personPlus" size={16} /></span>
-                    Personas y proyectos
+                  <button type="button" role="menuitem" className="tm-menu-item" onClick={choose(onOpenProjects)}>
+                    <span className="tm-menu-icon"><ShellIcon name="folder" size={16} /></span>
+                    Proyectos
                   </button>
                 ) : null}
                 {canManageBoards ? (

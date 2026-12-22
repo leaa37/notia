@@ -31,7 +31,7 @@ function renderTable(props: Partial<TaskTableViewProps> = {}) {
     onEditSource: vi.fn(),
     onComment: vi.fn(),
     onOpenWorkflow: vi.fn(),
-    onOpenPeoplePanel: vi.fn(),
+    onOpenProjectsPanel: vi.fn(),
   }
   render(
     <TaskTableView
@@ -142,6 +142,6 @@ describe('TaskTableView', () => {
     expect(screen.queryByRole('button', { name: 'Nuevo tablero' })).toBeNull()
     fireEvent.click(within(board('Equipo')).getByRole('button', { name: 'Opciones de Equipo' }))
     const menu = screen.getByRole('menu')
-    expect(within(menu).getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Abrir tablero', 'Personas y proyectos'])
+    expect(within(menu).getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Abrir tablero', 'Proyectos'])
   })
 })

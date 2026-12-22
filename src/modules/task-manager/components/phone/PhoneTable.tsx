@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type { TaskStateColumn } from '../../types/taskBoardTypes'
-import type { Board, TaskItem } from '../../types/taskManagerTypes'
+import type { TaskItem } from '../../types/taskManagerTypes'
 import { matchesQuickFilter, type QuickFilter } from '../../utils/taskFilters'
 import { useNow } from '../card/cardHooks'
 import {
@@ -21,7 +21,7 @@ import {
 import { flashSignalFor, isLeaving, useTaskInteractions } from '../card/taskInteractions'
 import type { TaskBoardActions, TaskViewData } from '../card/taskViewTypes'
 import { KebabIcon, PhoneIcon } from './phoneIcons'
-import { PersonStack, TimeRing } from './phoneParts'
+import { TimeRing } from './phoneParts'
 import { usePhoneTaskSheet } from './usePhoneTaskSheet'
 
 export interface PhoneTableProps extends TaskViewData, TaskBoardActions {
@@ -35,7 +35,6 @@ export interface PhoneTableProps extends TaskViewData, TaskBoardActions {
 
 const FILTERS: Array<{ id: QuickFilter; label: string }> = [
   { id: 'all', label: 'Todas' },
-  { id: 'mine', label: 'Mías' },
   { id: 'progress', label: 'En progreso' },
   { id: 'urgent', label: 'Urgentes y altas' },
 ]
@@ -46,10 +45,6 @@ const NO_SUBTASKS: TaskItem[] = []
 /** Hours still to do in some rows: estimate minus dedicated, never below zero. */
 function remainingHours(rows: TaskItem[]): number {
   return rows.reduce((sum, task) => sum + Math.max(0, task.estimatedHours - Math.max(0, task.dedicatedHours)), 0)
-}
-
-function meOf(board: Board | undefined): string | null {
-  return board?.members.find((member) => member.isMe)?.name ?? null
 }
 
 /** The Tabla on a phone: every board as a foldable group of rows. */
@@ -75,7 +70,7 @@ export function PhoneTable({
   const groups = useMemo(() => buildTableGroups(lists, index, visible, null), [index, lists, visible])
   const { ui, actions } = useTaskInteractions({ ...boardActions, rootRef, snapshot: tasks })
   const { openSheet, sheet } = usePhoneTaskSheet({ index, columns, boards, actions, onOpenDetail })
-  const passes = (task: TaskItem, by: QuickFilter) => matchesQuickFilter(task, by, meOf(boards.find((board) => board.name === task.board)))
+  const passes = (task: TaskItem, by: QuickFilter) => matchesQuickFilter(task, by)
   const filtered = filter !== 'all' || visible !== null
 
   const filterChips = (
@@ -201,7 +196,6 @@ function PhoneTableRow({ task, column, subtasks, leaving, flash, delayMs, onChec
   const time = summarizeTime(liveDedicatedHours(task, now), task.estimatedHours)
   const { done, total } = subtaskProgress(task, subtasks)
   const tone = priorityTone(task.priority)
-  const people = task.people ?? []
   const checked = leaving || task.state === 'Finalizada'
   const classes = ['tmp-list-row', leaving ? 'is-done' : '', closed ? 'is-closed' : '', flash ? 'is-flash' : ''].filter(Boolean).join(' ')
   return (
@@ -225,7 +219,6 @@ function PhoneTableRow({ task, column, subtasks, leaving, flash, delayMs, onChec
           </button>
           <span className={`tmp-list-prio tmp-prio--${tone}`}><span className="tmp-prio-dot" />{priorityLabel(task.priority)}</span>
           {total > 0 ? <span className="tmp-tabular">☰ {done}/{total}</span> : null}
-          {people.length ? <PersonStack people={people} size={20} /> : null}
           {task.project ? (
             <span className="tmp-list-project"><span className="tmp-square tmp-square--sm" style={{ background: task.projectColor ?? 'var(--tm-muted)' }} />{task.project}</span>
           ) : null}

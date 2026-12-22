@@ -26,9 +26,9 @@ function task(fileName: string, extra: Partial<TaskItem> = {}): TaskItem {
 }
 
 const TASKS = [
-  task('Pagos', { project: 'Remesas', assignees: ['Ana'], priority: 'Alta', preview: 'Integrar el proveedor' }),
-  task('Sandbox', { parentPath: 'task-mannager/equipo/Pagos.md', assignees: ['Luis'] }),
-  task('Contratos', { project: 'Corresponsalías', state: 'En progreso', assignees: ['Ana', 'Eva'] }),
+  task('Pagos', { project: 'Remesas', priority: 'Alta', preview: 'Integrar el proveedor' }),
+  task('Sandbox', { parentPath: 'task-mannager/equipo/Pagos.md' }),
+  task('Contratos', { project: 'Corresponsalías', state: 'En progreso' }),
   task('Informe', { parentPath: 'task-mannager/equipo/Contratos.md', project: 'Remesas' }),
 ]
 
@@ -40,15 +40,14 @@ describe('task filters', () => {
     expect(filterTasks(TASKS, NO_TASK_FILTERS)).toBe(TASKS)
   })
 
-  it('find words of the title, the detail, the project and the people, without accents', () => {
+  it('find words of the title, the detail and the project, without accents', () => {
     expect(names(filterTasks(TASKS, { ...NO_TASK_FILTERS, query: 'proveedor' }))).toEqual(['Pagos', 'Sandbox'])
     expect(names(filterTasks(TASKS, { ...NO_TASK_FILTERS, query: 'corresponsalias' }))).toEqual(['Contratos', 'Informe'])
   })
 
-  it('filter by state, priority, project and person', () => {
+  it('filter by state, priority and project', () => {
     expect(names(filterTasks(TASKS, { ...NO_TASK_FILTERS, state: 'En progreso' }))).toEqual(['Contratos', 'Informe'])
     expect(names(filterTasks(TASKS, { ...NO_TASK_FILTERS, priority: 'Alta' }))).toEqual(['Pagos', 'Sandbox'])
-    expect(names(filterTasks(TASKS, { ...NO_TASK_FILTERS, person: 'eva' }))).toEqual(['Contratos', 'Informe'])
     expect(filterTasks(TASKS, { ...NO_TASK_FILTERS, board: 'otro' })).toEqual([])
     expect(filterTasks(TASKS, { ...NO_TASK_FILTERS, board: 'equipo' })).toHaveLength(4)
   })
@@ -56,13 +55,12 @@ describe('task filters', () => {
   it('keep the parent of a subtask that matches', () => {
     // «Informe» is of Remesas and its parent is not: the parent stays to hold it.
     expect(names(filterTasks(TASKS, { ...NO_TASK_FILTERS, project: 'Remesas' }))).toEqual(['Pagos', 'Sandbox', 'Contratos', 'Informe'])
-    expect(names(filterTasks(TASKS, { ...NO_TASK_FILTERS, person: 'Luis' }))).toEqual(['Pagos', 'Sandbox'])
+    expect(names(filterTasks(TASKS, { ...NO_TASK_FILTERS, query: 'sandbox' }))).toEqual(['Pagos', 'Sandbox'])
   })
 
-  it('offer each project and person once, in order', () => {
-    expect(taskFilterOptions([...TASKS, task('Otro', { project: ' remesas ', assignees: ['ana'] })])).toEqual({
+  it('offer each project once, in order', () => {
+    expect(taskFilterOptions([...TASKS, task('Otro', { project: ' remesas ' })])).toEqual({
       projects: ['Corresponsalías', 'Remesas'],
-      people: ['Ana', 'Eva', 'Luis'],
     })
   })
 })

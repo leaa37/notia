@@ -4,12 +4,6 @@ import type { ReactNode } from 'react'
 const PATHS = {
   checklist: <path d="M4 6l1.5 1.5L8 5M4 12l1.5 1.5L8 11M4 18l1.5 1.5L8 17M11 6.5h9M11 12.5h9M11 18.5h9" />,
   folder: <path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.2l2 2H19.5A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z" />,
-  personPlus: (
-    <>
-      <circle cx="10" cy="8" r="3.5" />
-      <path d="M3.5 19c.8-3.3 3.4-5 6.5-5s4.3.9 5.3 2.2M18 14v6M15 17h6" />
-    </>
-  ),
   refresh: <path d="M20 11a8 8 0 0 0-14.6-4.5M4 4v4h4M4 13a8 8 0 0 0 14.6 4.5M20 20v-4h-4" />,
   board: (
     <>

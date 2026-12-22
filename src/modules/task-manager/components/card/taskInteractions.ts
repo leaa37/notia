@@ -44,7 +44,7 @@ export interface TaskCardActions {
   editSource: (task: TaskItem) => void
   comment: (task: TaskItem) => void
   openWorkflow: (task: TaskItem) => void
-  openPeoplePanel: (tab: 'people' | 'projects', board: string) => void
+  openProjectsPanel: (board: string) => void
 }
 
 export interface TaskUiState {
@@ -317,9 +317,9 @@ export function useTaskInteractions(options: TaskInteractionOptions): TaskIntera
   const editSource = useCallback((task: TaskItem) => optionsRef.current.onEditSource(task), [])
   const comment = useCallback((task: TaskItem) => optionsRef.current.onComment(task), [])
   const openWorkflow = useCallback((task: TaskItem) => optionsRef.current.onOpenWorkflow(task), [])
-  const openPeoplePanel = useCallback((tab: 'people' | 'projects', board: string) => {
+  const openProjectsPanel = useCallback((board: string) => {
     setPop(null)
-    optionsRef.current.onOpenPeoplePanel(tab, board)
+    optionsRef.current.onOpenProjectsPanel(board)
   }, [])
 
   const actions = useMemo<TaskCardActions>(() => ({
@@ -342,8 +342,8 @@ export function useTaskInteractions(options: TaskInteractionOptions): TaskIntera
     editSource,
     comment,
     openWorkflow,
-    openPeoplePanel,
-  }), [cancelRename, changeState, closeMenu, closePop, comment, editSource, flashTask, leave, moveToBoard, openPeoplePanel, openPop, openTask, openWorkflow, rename, send, showMenuView, startRename, toggleExpanded, toggleMenu, togglePop])
+    openProjectsPanel,
+  }), [cancelRename, changeState, closeMenu, closePop, comment, editSource, flashTask, leave, moveToBoard, openProjectsPanel, openPop, openTask, openWorkflow, rename, send, showMenuView, startRename, toggleExpanded, toggleMenu, togglePop])
 
   const ui = useMemo<TaskUiState>(
     () => ({ pop, menu, renaming, expanded, leaving, flash, titles }),

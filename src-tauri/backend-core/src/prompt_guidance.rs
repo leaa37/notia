@@ -321,8 +321,8 @@ fn task_tools(guidance: &mut Guidance) {
     guidance.push_if(&["search_task_context"], "Para preguntas temáticas generales usá primero search_task_context. Devuelve fragmentos agrupados por ticketId: presentá cada ticket por separado y nunca mezcles fragmentos de tickets distintos.");
     guidance.push_if(&["read_all_task_tickets"], "Si el usuario pide todos los tickets, un inventario, un conteo o un resumen completo, llamá read_all_task_tickets y recorré las páginas mientras hasMore sea true. Una búsqueda devuelve coincidencias parciales y nunca sirve para afirmar que encontraste todos.");
     guidance.push_if(
-        &["get_task_board_settings", "set_task_people", "set_task_project", "set_task_time"],
-        "Para estimar, asignar personas o proyectos, cronometrar, bloquear o encadenar tareas usá las herramientas del tablero (set_task_time, set_task_people, set_task_project, start_task_timer, pause_task_timer, set_task_block_note, set_task_dependencies, toggle_task_subtask, change_task_state, move_task_board): siguen las mismas reglas que la pantalla. Solo se asignan personas del tablero: consultá get_task_board_settings y, si falta alguien, proponé add_task_board_member. La jornada, los sprints y las divisiones se cambian con update_task_board_calendar.",
+        &["get_task_board_settings", "set_task_project", "set_task_time"],
+        "Para estimar, cambiar el proyecto, cronometrar, bloquear o encadenar tareas usá las herramientas del tablero (set_task_time, set_task_project, start_task_timer, pause_task_timer, set_task_block_note, set_task_dependencies, toggle_task_subtask, change_task_state, move_task_board): siguen las mismas reglas que la pantalla. La jornada, los sprints y las divisiones se cambian con update_task_board_calendar.",
     );
     guidance.push_if(
         &["get_task_workflow"],
@@ -330,11 +330,10 @@ fn task_tools(guidance: &mut Guidance) {
     );
     guidance.push_if(
         &["get_task_board_plan"],
-        "Para fechas de inicio y fin, quién está cargado, holguras, ruta crítica o cuándo termina un sprint o un Q, usá get_task_board_plan: el plan lo calcula Notia con la jornada, las dependencias y una tarea por persona; no calcules fechas por tu cuenta.",
+        "Para fechas de inicio y fin, carga, holguras, ruta crítica o cuándo termina un sprint o un Q, usá get_task_board_plan: el plan lo calcula Notia con la jornada, las dependencias y una tarea a la vez; no calcules fechas por tu cuenta.",
     );
     guidance.push_if(&["get_task_board_summary"], "Para cuántos tickets hay por estado o prioridad usá get_task_board_summary; no cuentes leyendo los archivos del tablero.");
-    guidance.push("Para resúmenes por persona, revisá cada ticket de forma independiente y relevá todos los nombres asociados a trabajo en metadatos, título y cuerpo. Una tarea puede aparecer bajo más de una persona; si no se puede saber si alguien tiene trabajo asignado, indicalo como ambiguo.");
-    guidance.push_if(&["set_task_people"], "Si en una conversación (un chat, un mensaje, una reunión) alguien dice que no es responsable de un ticket o que lo es otra persona, no sigas citando la asignación vieja: proponé corregir las personas del ticket con set_task_people.");
+    guidance.push("Las tareas no se asignan a personas: todas son de quien usa la biblioteca. No preguntes a quién asignarlas ni inventes responsables; un nombre en el texto de un ticket es parte de su contenido.");
     guidance.push_if(&["read_task_tickets"], "Si piden el detalle de tickets encontrados, llamá read_task_tickets una sola vez con todos sus ticketIds antes de responder y usá una sección por ticket. Las subtareas enlazadas se incluyen en la lectura: explicá la relación padre-subtarea.");
     guidance.push_if(&["get_task_manager_options"], "Obtené boardId con get_task_manager_options, que devuelve los tableros en el orden en que se ven. Las columnas de un tablero son los estados de las tareas y son las mismas en todos: mover una tarea de columna es cambiar su estado con change_task_state; no se pueden crear, renombrar ni borrar columnas. Estados válidos: Pendiente, En progreso, Bloqueada, Finalizada y Cancelada (el tablero los muestra como Bloqueado, Completado y Cancelado); prioridades: Baja, Media, Alta, Urgente y Atrasado (la más urgente: una tarea que ya se pasó de su fecha).");
     guidance.push_if(&["add_task_comment"], "Si el usuario pide comentar un ticket de Task Manager, usá add_task_comment; nunca reemplaces el documento para simular un comentario.");

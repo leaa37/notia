@@ -7,17 +7,14 @@
 export type ManagementRangeMode = 'auto' | 'sprints' | 'division'
 import type { TaskStateColumn } from './taskBoardTypes'
 
-export type ManagementGroupBy = 'task' | 'person'
-
 /** What the screen asks Rust for (`ManagementRequest`). */
 export interface ManagementRequest {
   /** Divisions after (or before) the current one. */
   divisionOffset: number
   rangeMode: ManagementRangeMode
-  groupBy: ManagementGroupBy
 }
 
-export type ManagementKpiKind = 'range' | 'team-load' | 'most-loaded' | 'finish'
+export type ManagementKpiKind = 'range' | 'load' | 'finish'
 /** Color of a value: primary text, teal, amber or coral. */
 export type ManagementTone = 'primary' | 'teal' | 'amber' | 'coral'
 
@@ -75,12 +72,6 @@ export interface ManagementRange {
   modes: RangeModeOption[]
 }
 
-export interface GroupByOption {
-  groupBy: ManagementGroupBy
-  label: string
-  selected: boolean
-}
-
 export interface GanttMonth {
   x: number
   width: number
@@ -116,15 +107,6 @@ export interface GanttSpan {
   width: number
 }
 
-export type GanttRowKind = 'task' | 'person'
-
-/** A person as an avatar; `color` is null without a board color or for «Sin asignar». */
-export interface PersonChip {
-  name: string
-  initials: string
-  color: string | null
-}
-
 export interface GanttSegment {
   x: number
   width: number
@@ -140,7 +122,7 @@ export interface GanttBar {
   width: number
   top: number
   height: number
-  /** «A · 7 h», or «A · título» by person. */
+  /** «A · 7 h». */
   label: string
   tooltip: string
   critical: boolean
@@ -150,32 +132,21 @@ export interface GanttBar {
   /** The task ends after the range. */
   clippedRight: boolean
   delayMs: number
-  /** Waiting for a person, before the bar. */
+  /** Waiting for its turn, before the bar. */
   wait: GanttSegment | null
   /** Slack, after the bar up to the late finish. */
   slack: GanttSegment | null
 }
 
 export interface GanttRow {
-  key: string
-  kind: GanttRowKind
+  taskPath: string
   height: number
-  /** Task rows: letter of the task. */
-  letter: string | null
+  letter: string
   critical: boolean
-  /** Task title, or person name with « (vos)». */
   title: string
-  /** «lun 19 oct · 09:00 → mar 20 oct · 15:00» or «2 tareas · 8 h en Q4». */
+  /** «lun 19 oct · 09:00 → mar 20 oct · 15:00». */
   sub: string
-  /** Task rows: up to three people. */
-  avatars: PersonChip[]
-  /** Person rows: the person. */
-  person: PersonChip | null
-  /** Person rows: the «Sin asignar» row. */
-  unassigned: boolean
-  /** Tasks of the row, for the shared highlight. */
-  taskPaths: string[]
-  bars: GanttBar[]
+  bar: GanttBar
 }
 
 export interface GanttOutside {
@@ -192,11 +163,8 @@ export interface Gantt {
   pxPerDay: number
   /** Ticks per day (otherwise per week). */
   daily: boolean
-  /** «Tarea» or «Persona». */
-  headLabel: string
-  /** «5 tareas» or «3 filas · 5 tareas». */
+  /** «5 tareas». */
   countLabel: string
-  groupOptions: GroupByOption[]
   months: GanttMonth[]
   sprints: GanttSprint[]
   ticks: GanttTick[]
@@ -222,8 +190,6 @@ export interface CpmNode {
   taskPath: string
   letter: string
   title: string
-  /** «título · GA, DM». */
-  tooltip: string
   x: number
   y: number
   level: number
@@ -283,9 +249,6 @@ export interface CpmRow {
   stateLabel: string
   /** «sin estimar (9 h por defecto)». */
   unestimatedNote: string | null
-  people: PersonChip[]
-  /** «Sin asignar» without people. */
-  unassignedLabel: string | null
   /** «4 h». */
   remaining: string
   /** Letters of its planned dependencies. */
@@ -302,7 +265,7 @@ export interface CpmRow {
   popoverLabel: string
   popoverAbove: boolean
   startLabel: string
-  /** «Espera a Gabriel». */
+  /** «Espera su turno». */
   waitLabel: string | null
   endLabel: string
   lateStartLabel: string
@@ -333,7 +296,6 @@ export interface ManagementView {
   hoursPerDay: string
   divisionOffset: number
   rangeMode: ManagementRangeMode
-  groupBy: ManagementGroupBy
   kpis: ManagementKpi[]
   divisions: DivisionPicker
   range: ManagementRange
@@ -352,7 +314,7 @@ export interface CriticalStep {
   title: string
   /** «lun 19 oct · 09:00 → mar 20 oct · 15:00 · 9 h». */
   when: string
-  /** «C depende de B» or «Misma persona: Gabriel sigue con C»; null on the last step. */
+  /** «C depende de B» or «Después seguís con C»; null on the last step. */
   link: string | null
   linkKind: 'dependency' | 'resource' | null
 }

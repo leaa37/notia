@@ -1,23 +1,4 @@
-import type { TaskPersonChip } from '../../types/taskBoardTypes'
 import type { TimeSummary } from '../card/taskDisplay'
-
-/** Avatars of the people of a task, overlapped, up to three. */
-export function PersonStack({ people, size }: { people: TaskPersonChip[]; size: number }) {
-  return (
-    <span className="tmp-avatars">
-      {people.slice(0, 3).map((person) => (
-        <span
-          key={person.name}
-          className="tmp-avatar"
-          title={person.name}
-          style={{ width: size, height: size, ['--tmp-person' as string]: person.color }}
-        >
-          {person.initials}
-        </span>
-      ))}
-    </span>
-  )
-}
 
 /** The time ring of a card or a row: dedicated over estimated, «–» without an estimate. */
 export function TimeRing({ time, size, label = true }: { time: TimeSummary; size: number; label?: boolean }) {

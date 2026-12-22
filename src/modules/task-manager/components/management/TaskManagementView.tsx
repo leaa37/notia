@@ -8,12 +8,10 @@ import type {
   Gantt,
   GanttBar,
   GanttRow,
-  ManagementGroupBy,
   ManagementKpi,
   ManagementRangeMode,
   ManagementRequest,
   ManagementView,
-  PersonChip,
 } from '../../types/managementTypes'
 import { STATE_KEYS } from '../card/taskDisplay'
 import '../../styles/taskManagement.css'
@@ -29,11 +27,6 @@ export interface TaskManagementViewProps {
   onOpenTask?: (taskPath: string) => void
   /** False while the person cannot edit (read-only). */
   canEdit: boolean
-}
-
-const GROUP_ICONS: Record<ManagementGroupBy, string> = {
-  task: 'M4 6h16M4 12h10M4 18h13',
-  person: 'M9 8a3 3 0 1 0 0-.01M3.5 19a5.5 5.5 0 0 1 11 0M17 8a2.5 2.5 0 1 0 0-.01M15.5 13.5A4.5 4.5 0 0 1 21 18',
 }
 
 const ms = (value: number) => `${value}ms`
@@ -106,21 +99,9 @@ function Icon({ path, size = 13, strokeWidth = 2.4 }: { path: string; size?: num
   )
 }
 
-function Avatar({ person, size }: { person: PersonChip; size: 'mini' | 'table' | 'row' }) {
-  const style: CSSProperties | undefined = person.color
-    ? { color: person.color, background: `color-mix(in srgb, ${person.color} 18%, transparent)` }
-    : undefined
-  return (
-    <span className={`tm-mgmt__avatar tm-mgmt__avatar--${size}`} data-colorless={person.color ? undefined : 'true'}
-      title={person.name} style={style}>
-      {person.initials}
-    </span>
-  )
-}
-
 function Segmented<T extends string>({ label, options, onPick }: {
   label: string
-  options: { value: T; label: string; tooltip?: string; selected: boolean; icon?: string }[]
+  options: { value: T; label: string; tooltip?: string; selected: boolean }[]
   onPick: (value: T) => void
 }) {
   return (
@@ -128,7 +109,6 @@ function Segmented<T extends string>({ label, options, onPick }: {
       {options.map((option) => (
         <button key={option.value} type="button" className="tm-mgmt__segment" aria-pressed={option.selected}
           title={option.tooltip} onClick={() => onPick(option.value)}>
-          {option.icon ? <Icon path={option.icon} strokeWidth={2.2} /> : null}
           {option.label}
         </button>
       ))}
@@ -161,7 +141,7 @@ interface GanttSectionProps {
 }
 
 function GanttToolbar({ view, titleId, onChange }: Pick<GanttSectionProps, 'view' | 'onChange'> & { titleId: string }) {
-  const { divisions, range, gantt } = view
+  const { divisions, range } = view
   return (
     <div className="tm-mgmt__toolbar">
       <div className="tm-mgmt__heading">
@@ -199,13 +179,6 @@ function GanttToolbar({ view, titleId, onChange }: Pick<GanttSectionProps, 'view
         options={range.modes.map((mode) => ({ value: mode.mode, label: mode.label, tooltip: mode.tooltip, selected: mode.selected }))}
         onPick={(rangeMode) => onChange({ rangeMode })}
       />
-      <Segmented<ManagementGroupBy>
-        label="Agrupar filas"
-        options={gantt.groupOptions.map((option) => ({
-          value: option.groupBy, label: option.label, selected: option.selected, icon: GROUP_ICONS[option.groupBy],
-        }))}
-        onPick={(groupBy) => onChange({ groupBy })}
-      />
     </div>
   )
 }
@@ -216,7 +189,7 @@ function GanttLegend() {
       <span><span className="tm-mgmt__swatch tm-mgmt__swatch--critical" />Ruta crítica</span>
       <span><span className="tm-mgmt__swatch tm-mgmt__swatch--slack-bar" />Con holgura</span>
       <span><span className="tm-mgmt__swatch tm-mgmt__swatch--slack" />Holgura</span>
-      <span><span className="tm-mgmt__swatch tm-mgmt__swatch--wait" />Espera a la persona</span>
+      <span><span className="tm-mgmt__swatch tm-mgmt__swatch--wait" />Espera su turno</span>
       <span><span className="tm-mgmt__swatch tm-mgmt__swatch--now" />Ahora</span>
     </div>
   )
@@ -226,7 +199,7 @@ function GanttHeader({ gantt }: { gantt: Gantt }) {
   return (
     <div className="tm-mgmt__gantt-head">
       <span className="tm-mgmt__gantt-corner">
-        <span className="tm-mgmt__caps">{gantt.headLabel}</span>
+        <span className="tm-mgmt__caps">Tarea</span>
         <span>{gantt.countLabel}</span>
       </span>
       <span className="tm-mgmt__gantt-scale">
@@ -292,20 +265,10 @@ function BarView({ bar, highlight }: { bar: GanttBar; highlight: Highlight }) {
 function RowLabel({ row }: { row: GanttRow }) {
   return (
     <span className="tm-mgmt__row-label">
-      {row.letter ? <span className="tm-mgmt__badge" data-critical={row.critical || undefined}>{row.letter}</span> : null}
-      {row.person ? (
-        row.unassigned
-          ? <span className="tm-mgmt__avatar tm-mgmt__avatar--row tm-mgmt__avatar--unassigned">?</span>
-          : <Avatar person={row.person} size="row" />
-      ) : null}
+      <span className="tm-mgmt__badge" data-critical={row.critical || undefined}>{row.letter}</span>
       <span className="tm-mgmt__row-text">
         <span className="tm-mgmt__row-title">{row.title}</span>
         <span className="tm-mgmt__row-sub">
-          {row.avatars.length ? (
-            <span className="tm-mgmt__mini-avatars">
-              {row.avatars.map((person) => <Avatar key={person.name} person={person} size="mini" />)}
-            </span>
-          ) : null}
           <span className="tm-mgmt__ellipsis">{row.sub}</span>
         </span>
       </span>
@@ -314,15 +277,12 @@ function RowLabel({ row }: { row: GanttRow }) {
 }
 
 function GanttRowView({ row, highlight }: { row: GanttRow; highlight: Highlight }) {
-  const highlighted = highlight.active !== null && row.taskPaths.includes(highlight.active)
-  const taskPath = row.kind === 'task' ? row.taskPaths[0] : null
-  const rowHandlers = taskPath ? highlight.handlers(taskPath) : undefined
   return (
-    <div className="tm-mgmt__gantt-row" data-highlight={highlighted || undefined} style={{ height: px(row.height) }}
-      {...rowHandlers} onClick={taskPath ? (event) => highlight.tapRow(taskPath, event) : undefined}>
+    <div className="tm-mgmt__gantt-row" data-highlight={highlight.active === row.taskPath || undefined} style={{ height: px(row.height) }}
+      {...highlight.handlers(row.taskPath)} onClick={(event) => highlight.tapRow(row.taskPath, event)}>
       <RowLabel row={row} />
       <span className="tm-mgmt__row-track">
-        {row.bars.map((bar) => <BarView key={bar.taskPath} bar={bar} highlight={highlight} />)}
+        <BarView bar={row.bar} highlight={highlight} />
       </span>
     </div>
   )
@@ -347,7 +307,7 @@ function GanttSection({ view, highlight, onChange }: GanttSectionProps) {
               {gantt.sprintLines.map((x) => <span key={x} className="tm-mgmt__sprint-line" style={{ left: px(x) }} />)}
               {gantt.nowX !== null ? <span className="tm-mgmt__now" style={{ left: px(gantt.nowX) }} /> : null}
             </div>
-            {gantt.rows.map((row) => <GanttRowView key={row.key} row={row} highlight={highlight} />)}
+            {gantt.rows.map((row) => <GanttRowView key={row.taskPath} row={row} highlight={highlight} />)}
             {gantt.rows.length === 0 ? (
               <div className="tm-mgmt__gantt-row tm-mgmt__gantt-empty tm-mgmt__pop">
                 <span className="tm-mgmt__row-label" />
@@ -395,7 +355,7 @@ function NetworkSection({ network, criticalPath, highlight }: { network: CpmNetw
         <span className="tm-mgmt__muted">Ruta crítica: <span className="tm-mgmt__critical-text">{criticalPath}</span></span>
         <span className="tm-mgmt__net-legend">
           <span><svg aria-hidden="true" width="22" height="6"><path d="M1 3H21" className="tm-mgmt__legend-line" /></svg>Dependencia</span>
-          <span><svg aria-hidden="true" width="22" height="6"><path d="M1 3H21" className="tm-mgmt__legend-line tm-mgmt__legend-line--resource" /></svg>Misma persona</span>
+          <span><svg aria-hidden="true" width="22" height="6"><path d="M1 3H21" className="tm-mgmt__legend-line tm-mgmt__legend-line--resource" /></svg>Orden de trabajo</span>
           <span>Valores en horas hábiles</span>
         </span>
         <span className="tm-mgmt__spacer" />
@@ -433,8 +393,8 @@ function NetworkSection({ network, criticalPath, highlight }: { network: CpmNetw
           ) : null)}
           {network.nodes.map((node) => (
             <button key={node.taskPath} type="button" className="tm-mgmt__node" data-critical={node.critical || undefined}
-              data-active={highlight.active === node.taskPath || undefined} title={node.tooltip}
-              aria-label={`${node.letter} · ${node.tooltip}`}
+              data-active={highlight.active === node.taskPath || undefined} title={node.title}
+              aria-label={`${node.letter} · ${node.title}`}
               style={{ left: px(node.x), top: px(node.y), width: px(network.nodeWidth), height: px(network.nodeHeight), animationDelay: ms(node.delayMs) }}
               {...highlight.handlers(node.taskPath)}
               onClick={(event) => highlight.activate(node.taskPath, event)}>
@@ -576,12 +536,6 @@ function CpmTableRow({ row, highlight, canEdit, open, onOpenTask, onEdit }: {
           </span>
         </span>
       </td>
-      <td>
-        <span className="tm-mgmt__table-avatars">
-          {row.people.map((person) => <Avatar key={person.name} person={person} size="table" />)}
-          {row.unassignedLabel ? <span className="tm-mgmt__warn">{row.unassignedLabel}</span> : null}
-        </span>
-      </td>
       <td className="tm-mgmt__num tm-mgmt__strong">{row.remaining}</td>
       <td>
         <span className="tm-mgmt__preds">
@@ -686,7 +640,6 @@ function TableSection({ table, highlight, canEdit, onOpenTask, onSetPredecessors
             <tr>
               <th scope="col" className="tm-mgmt__col-id">ID</th>
               <th scope="col">Tarea</th>
-              <th scope="col" className="tm-mgmt__col-people">Personas</th>
               <th scope="col" className="tm-mgmt__col-remaining tm-mgmt__num">Restante</th>
               <th scope="col" className="tm-mgmt__col-preds">Predecesoras</th>
               <th scope="col" className="tm-mgmt__col-start">Inicio</th>

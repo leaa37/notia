@@ -15,7 +15,6 @@ function row(index: number, overrides: Partial<TaskArchiveRow> = {}): TaskArchiv
     boardColor: '#4fd1c5',
     priority: 'Media',
     project: null,
-    assignees: [],
     hoursLabel: null,
     period: null,
     ...overrides,

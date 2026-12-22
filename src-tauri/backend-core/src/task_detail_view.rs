@@ -1,13 +1,14 @@
 //! The detail of one ticket as the phone screen «Detalle de tarea» shows
-//! it: its description and its comments, each with its author, the color
-//! the board gives that person and when it was written («hace 5 min»,
+//! it: its description and its comments, each with its author, a color for
+//! the library's owner and when it was written («hace 5 min»,
 //! «ayer»). The board view carries everything else of the ticket.
 
 use std::collections::HashMap;
 
 use serde::Serialize;
 
-use crate::task_board_actions::{board_members, initials};
+use crate::task_board_actions::initials;
+use crate::task_board_plan::BOARD_PALETTE;
 use crate::task_manager_tools::{TaskCommentDto, TaskManagerLibrarySnapshotDto};
 use crate::{BackendError, BackendErrorCode};
 
@@ -25,7 +26,7 @@ pub struct TaskDetailCommentDto {
     pub comment_id: String,
     pub author: String,
     pub initials: String,
-    /// The author's color on the board; none for people outside it.
+    /// Set for the library's owner.
     pub color: Option<String>,
     /// «ahora», «hace 5 min», «hoy 14:30», «ayer 09:10», «12 oct».
     pub when: String,
@@ -78,8 +79,7 @@ pub fn project_task_detail(
         .iter()
         .find(|ticket| ticket.summary.logical_path == logical_path)
         .ok_or_else(|| BackendError::new(BackendErrorCode::NotFound, "La tarea no existe o no está disponible.", false))?;
-    let members = board_members(snapshot, &ticket.summary.board_id, owner_name);
-    let color_of = |name: &str| members.iter().find(|member| fold(&member.name) == fold(name)).map(|member| member.color.clone());
+    let color_of = |name: &str| owner_name.is_some_and(|owner| fold(owner) == fold(name)).then(|| BOARD_PALETTE[0].to_string());
     let mut comments = snapshot
         .comments
         .iter()

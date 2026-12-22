@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { readManagementView, type TaskManagerBackendContext } from '../services/taskManagerService'
 import type { ManagementRequest, ManagementView } from '../types/managementTypes'
 
-export const DEFAULT_MANAGEMENT_REQUEST: ManagementRequest = { divisionOffset: 0, rangeMode: 'auto', groupBy: 'task' }
+export const DEFAULT_MANAGEMENT_REQUEST: ManagementRequest = { divisionOffset: 0, rangeMode: 'auto' }
 
 /**
  * Management plan of a board as Rust computes it. It is read again when

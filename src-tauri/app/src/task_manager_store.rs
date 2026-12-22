@@ -1119,7 +1119,7 @@ fn merge_shared_metadata(metadata: &mut SharedMetadata, value: &serde_json::Valu
     }
 }
 
-/// Calendar, people and projects a board keeps in the shared metadata
+/// Calendar, projects and (from when tasks were assigned) people a board keeps in the shared metadata
 /// file. A value that does not validate is left out (the board falls back
 /// to its defaults) instead of hiding the workspace.
 fn shared_board_config(board: &serde_json::Value) -> TaskBoardConfigDto {
@@ -3554,10 +3554,10 @@ parent: \"[[borrada]]\"
 
     #[test]
     fn the_running_time_block_note_and_board_calendar_survive_a_reload() {
-        use notia_backend_core::task_manager_tools::{TaskBoardMemberDto, TaskBoardPlanDto, TaskBoardProjectDto};
+        use notia_backend_core::task_manager_tools::{TaskBoardPlanDto, TaskBoardProjectDto};
         use notia_backend_core::{TaskMutationDto, TaskUpdateFieldsDto};
         let library = TestLibrary::open("plan", &[
-            (SHARED_METADATA_FILE, r##"{"version":1,"boards":[{"name":"work","color":"#2e6db0"}]}"##),
+            (SHARED_METADATA_FILE, r##"{"version":1,"boards":[{"name":"work","color":"#2e6db0","members":[{"name":"Doris","color":"#A78BFA","isOwner":false}]}]}"##),
             (
                 "work/Informe.md",
                 "---\ntarea: Informe\ntablero: work\nequipo: Espera\nestado: Pendiente\nasignados: [Doris]\n---\nDetalle\n\n## Comentario - 12/09/2026 13:11\nNota\n",
@@ -3584,11 +3584,9 @@ parent: \"[[borrada]]\"
             activity_hours_per_day: None,
             plan: Some(plan.clone()),
         });
-        library.apply(TaskMutationDto::UpdateBoardPeople {
+        library.apply(TaskMutationDto::UpdateBoardProjects {
             board_id: "work".into(),
-            members: Some(vec![TaskBoardMemberDto { name: "Doris".into(), color: "#A78BFA".into(), is_owner: false }]),
-            projects: Some(vec![TaskBoardProjectDto { name: "Remesas".into(), color: "#4FD1C5".into() }]),
-            removed_members: Vec::new(),
+            projects: vec![TaskBoardProjectDto { name: "Remesas".into(), color: "#4FD1C5".into() }],
             removed_projects: Vec::new(),
         });
 
@@ -3603,7 +3601,9 @@ parent: \"[[borrada]]\"
         assert_eq!(ticket.block_note.as_deref(), Some("Esperando la librería"));
         let config = &snapshot.config.boards["work"];
         assert_eq!(config.plan.as_ref(), Some(&plan));
+        // Tasks are not assigned any more; what was saved is not lost.
         assert_eq!(config.members.as_ref().map(Vec::len), Some(1));
+        assert_eq!(ticket.assignees, ["Doris"]);
         assert_eq!(config.projects.as_ref().map(|projects| projects[0].name.as_str()), Some("Remesas"));
         assert_eq!(snapshot.config.activity_hours_per_day["work"], 8.0);
     }

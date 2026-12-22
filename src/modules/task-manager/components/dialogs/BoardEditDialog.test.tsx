@@ -33,10 +33,8 @@ const BOARD: Board = {
   activityHoursPerDay: 9,
   contexto: '#Laboral',
   plan: PLAN,
-  members: [],
   projects: [],
   counts: { active: 0, inProgress: 0, pending: 0 },
-  nextMemberColor: '#4FD1C5',
   nextProjectColor: '#4FD1C5',
 }
 

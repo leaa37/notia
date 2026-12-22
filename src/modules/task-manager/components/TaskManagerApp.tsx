@@ -35,7 +35,7 @@ import { TaskManagementView } from './management/TaskManagementView'
 import { TaskArchiveView } from './archive/TaskArchiveView'
 import { PomodoroPanel } from './pomodoro/PomodoroPanel'
 import { BoardEditDialog } from './dialogs/BoardEditDialog'
-import { BoardPeopleDrawer } from './people/BoardPeopleDrawer'
+import { BoardProjectsDrawer } from './projects/BoardProjectsDrawer'
 import { NewTaskDialog } from './dialogs/NewTaskDialog'
 import { TaskCommentDialog } from './dialogs/TaskCommentDialog'
 import { TaskImportDialog } from './dialogs/TaskImportDialog'
@@ -257,7 +257,6 @@ function TaskManagerAppComponent({
         { key: 'board', label: 'Tablero', allLabel: 'Todos', options: asOptions(options.boards) },
         { key: 'priority', label: 'Prioridad', allLabel: 'Todas', options: PRIORITY_FILTER },
         { key: 'project', label: 'Proyecto', allLabel: 'Todos', options: asOptions(options.projects) },
-        { key: 'person', label: 'Persona', allLabel: 'Todas', options: asOptions(options.people) },
       ]
     }
     const options = taskFilterOptions(scopeTasks)
@@ -266,7 +265,6 @@ function TaskManagerAppComponent({
       ...(activeBoard ? [] : [{ key: 'board' as const, label: 'Tablero', allLabel: 'Todos', options: asOptions(boards.map((board) => board.name)) }]),
       { key: 'priority', label: 'Prioridad', allLabel: 'Todas', options: PRIORITY_FILTER },
       { key: 'project', label: 'Proyecto', allLabel: 'Todos', options: asOptions(activeBoard?.projects.map((project) => project.name) ?? options.projects) },
-      { key: 'person', label: 'Persona', allLabel: 'Todas', options: asOptions(activeBoard?.members.map((member) => member.name) ?? options.people) },
     ]
   }, [activeBoard, archiveRows, boards, isArchiveTab, scopeTasks, snapshot.columns])
   const searching = filters.query.trim().length > 0
@@ -430,7 +428,7 @@ function TaskManagerAppComponent({
     onEditSource: (task: TaskItem) => void editSource(task),
     onComment: setCommentTask,
     onOpenWorkflow: (task: TaskItem) => setWorkflowTaskPath(task.filePath),
-    onOpenPeoplePanel: manager.openPeoplePanel,
+    onOpenProjectsPanel: manager.openProjectsPanel,
   }
   const viewData = {
     boards,
@@ -440,7 +438,7 @@ function TaskManagerAppComponent({
     flashTaskId: manager.flashTaskId,
     onNewTask: manager.openNewTask,
   }
-  const peopleBoard = boards.find((board) => board.name === manager.peoplePanel.board) ?? null
+  const projectsBoard = boards.find((board) => board.name === manager.projectsPanel.board) ?? null
   const openWorkflows = canManageBoards ? () => setShowsWorkflows(true) : undefined
   const openImport = canManageBoards && canImportTasks() ? () => setShowsImport(true) : undefined
 
@@ -485,7 +483,7 @@ function TaskManagerAppComponent({
           board={activeBoard}
           canManageBoards={canManageBoards}
           canCreateTask={canCreateTask}
-          onOpenPeople={manager.openPeoplePanel}
+          onOpenProjects={() => manager.openProjectsPanel()}
           onRefresh={() => void manager.reload()}
           onEditBoard={() => activeBoard && manager.openBoardEditDialog(activeBoard)}
           onNewBoard={manager.openBoardCreateDialog}
@@ -525,7 +523,7 @@ function TaskManagerAppComponent({
             filters={filters}
             onChange={setFilters}
             fields={filterFields}
-            searchLabel={activeTab === FINISHED_TAB_ID ? 'Buscar en completadas' : activeTab === CANCELLED_TAB_ID ? 'Buscar en canceladas' : 'Buscar tareas, personas o proyectos'}
+            searchLabel={activeTab === FINISHED_TAB_ID ? 'Buscar en completadas' : activeTab === CANCELLED_TAB_ID ? 'Buscar en canceladas' : 'Buscar tareas o proyectos'}
             resultCount={resultCount}
             searchRef={searchRef}
             viewMode={activeBoard ? viewMode : undefined}
@@ -618,16 +616,13 @@ function TaskManagerAppComponent({
             : undefined}
         />
 
-        <BoardPeopleDrawer
-          open={manager.peoplePanel.open}
-          board={peopleBoard}
+        <BoardProjectsDrawer
+          open={manager.projectsPanel.open}
+          board={projectsBoard}
           palette={snapshot.palette}
-          initialTab={manager.peoplePanel.tab}
-          onClose={manager.closePeoplePanel}
-          onAddMember={async (name) => { await intent({ kind: 'add-board-member', board: manager.peoplePanel.board, name }) }}
-          onRemoveMember={async (name) => { await intent({ kind: 'remove-board-member', board: manager.peoplePanel.board, name }) }}
-          onAddProject={async (name, color) => { await intent({ kind: 'add-board-project', board: manager.peoplePanel.board, name, color }) }}
-          onRemoveProject={async (name) => { await intent({ kind: 'remove-board-project', board: manager.peoplePanel.board, name }) }}
+          onClose={manager.closeProjectsPanel}
+          onAddProject={async (name, color) => { await intent({ kind: 'add-board-project', board: manager.projectsPanel.board, name, color }) }}
+          onRemoveProject={async (name) => { await intent({ kind: 'remove-board-project', board: manager.projectsPanel.board, name }) }}
         />
 
         {manager.newTask ? (

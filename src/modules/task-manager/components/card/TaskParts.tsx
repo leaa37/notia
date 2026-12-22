@@ -1,9 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { TaskStateColumn } from '../../types/taskBoardTypes'
 import type { Board, TaskItem } from '../../types/taskManagerTypes'
-import { Avatar } from './Avatar'
 import { Icon } from './icons'
-import { PeoplePopover } from './PeoplePopover'
 import { ProjectPopover } from './ProjectPopover'
 import {
   formatElapsed,
@@ -192,51 +190,6 @@ export function ProjectField({ task, board, open, variant }: { task: TaskItem; b
         <Icon name="chevronDown" size={11} strokeWidth={2.4} className="tm-chev" />
       </button>
       {open ? <ProjectPopover task={task} board={board} anchorRef={anchorRef} offset={variant === 'card' ? 6 : 8} /> : null}
-    </div>
-  )
-}
-
-export function PeopleField({ task, board, open, variant }: { task: TaskItem; board: Board; open: boolean; variant: Variant }) {
-  const actions = useTaskActions()
-  const anchorRef = useRef<HTMLButtonElement | null>(null)
-  const people = task.people?.length
-    ? task.people
-    : (task.assignees ?? []).map((name) => {
-      const member = board.members.find((candidate) => candidate.name === name)
-      return { name, initials: member?.initials ?? name.slice(0, 2).toUpperCase(), color: member?.color ?? 'var(--tm-muted)', isMe: Boolean(member?.isMe) }
-    })
-  const names = people.map((person) => person.name)
-  const label = people.length === 1 ? people[0].name.split(' ')[0] : people.length > 3 ? `+${people.length - 3}` : ''
-  return (
-    <div className={`tm-field tm-field-people tm-field-people--${variant}`}>
-      <button
-        ref={anchorRef}
-        type="button"
-        className={`tm-trigger tm-people-trigger tm-people-trigger--${variant}${open ? ' is-open' : ''}`}
-        aria-label={names.length ? `Asignadas: ${names.join(', ')}. Cambiar` : 'Asignar personas'}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        onClick={() => actions.togglePop(task, 'people')}
-      >
-        {people.length ? (
-          <>
-            <span className="tm-person-stack">
-              {people.slice(0, 3).map((person) => (
-                <Avatar key={person.name} initials={person.initials} color={person.color} name={person.name} size={variant === 'card' ? 'sm' : 'md'} />
-              ))}
-            </span>
-            {label ? <span className="tm-people-label">{label}</span> : null}
-          </>
-        ) : (
-          <>
-            <span className={`tm-person-empty tm-person--${variant === 'card' ? 'sm' : 'md'}`} aria-hidden="true">
-              <Icon name="personPlus" size={12} strokeWidth={2.2} />
-            </span>
-            <span>Asignar</span>
-          </>
-        )}
-      </button>
-      {open ? <PeoplePopover task={task} board={board} anchorRef={anchorRef} offset={variant === 'card' ? 3 : 4} /> : null}
     </div>
   )
 }

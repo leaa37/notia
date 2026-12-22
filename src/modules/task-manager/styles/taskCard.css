@@ -715,103 +715,6 @@
   color: var(--tm-dot, var(--tm-muted));
 }
 
-.tm-people-trigger {
-  gap: 6px;
-  height: 28px;
-  padding: 0 7px 0 3px;
-  margin-left: -3px;
-  border-radius: 14px;
-  color: var(--tm-muted);
-  font-size: 12px;
-}
-
-.tm-people-trigger--list {
-  height: 30px;
-  padding: 0 8px 0 4px;
-  margin-left: -4px;
-  border-radius: 15px;
-}
-
-.tm-people-trigger--list .tm-people-label {
-  color: var(--tm-text);
-}
-
-.tm-field-people {
-  flex-shrink: 1;
-}
-
-.tm-people-trigger {
-  min-width: 0;
-}
-
-.tm-people-label {
-  flex-shrink: 0;
-  max-width: 96px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tm-person-stack,
-.tm-person-empty {
-  flex-shrink: 0;
-}
-
-.tm-person {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--tm-person) 18%, var(--tm-raised));
-  color: var(--tm-person);
-  font-size: 9.5px;
-  font-weight: 700;
-  box-shadow: 0 0 0 2px var(--tm-raised);
-}
-
-.tm-person--sm {
-  width: 22px;
-  height: 22px;
-}
-
-.tm-person--md {
-  width: 24px;
-  height: 24px;
-}
-
-.tm-person-stack {
-  display: inline-flex;
-  align-items: center;
-}
-
-.tm-person-stack .tm-person {
-  animation: tm-pop 0.38s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
-}
-
-.tm-person-stack .tm-person + .tm-person {
-  margin-left: -6px;
-}
-
-.tm-person-empty {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  box-sizing: border-box;
-  border: 1.5px dashed var(--tm-hairline-strong);
-  border-radius: 50%;
-}
-
-.tm-person-empty.tm-person--sm {
-  width: 22px;
-  height: 22px;
-}
-
-.tm-person-empty.tm-person--md {
-  width: 24px;
-  height: 24px;
-}
-
 .tm-time-trigger--card {
   position: relative;
   justify-content: center;
@@ -1096,13 +999,6 @@
 .tm-checkbox.is-on {
   background: var(--tm-teal);
   border-color: var(--tm-teal);
-}
-
-.tm-checkbox--sm {
-  width: 16px;
-  height: 16px;
-  margin-top: 0;
-  border-radius: 4px;
 }
 
 .tm-check-pop {
@@ -1397,50 +1293,6 @@
   font-size: 12.5px;
 }
 
-.tm-pop-person {
-  min-height: 36px;
-}
-
-.tm-pop .tm-person {
-  box-shadow: none;
-}
-
-.tm-pop-me {
-  color: var(--tm-muted);
-  font-size: 11.5px;
-}
-
-.tm-pop-empty {
-  padding: 10px 8px;
-  color: var(--tm-muted);
-  font-size: 12.5px;
-}
-
-.tm-pop-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 4px;
-  padding: 6px 2px 0;
-  border-top: 1px solid var(--tm-hairline);
-}
-
-:where(.tm-kanban, .tm-list) .tm-pop-footer-btn {
-  width: auto;
-  gap: 6px;
-  min-height: 30px;
-  height: 30px;
-  color: var(--tm-muted);
-  font-size: 12.5px;
-}
-
-.tm-pop-done {
-  height: 30px;
-  padding: 0 12px;
-  font-size: 12.5px;
-}
-
 .tm-time-pop {
   gap: 12px;
   padding: 14px;
@@ -1649,7 +1501,6 @@
 .tm-coarse .tm-btn-primary,
 .tm-coarse .tm-ghost-btn,
 .tm-coarse .tm-subs-toggle,
-.tm-coarse .tm-people-trigger,
 .tm-coarse .tm-qchip,
 .tm-coarse .tm-hours,
 .tm-coarse .tm-time-trigger--list {

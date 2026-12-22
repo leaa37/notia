@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/re
 import { TaskManagementView } from './TaskManagementView'
 import type { CpmRow, GanttBar, GanttRow, ManagementRequest, ManagementView } from '../../types/managementTypes'
 
-const REQUEST: ManagementRequest = { divisionOffset: 0, rangeMode: 'auto', groupBy: 'task' }
+const REQUEST: ManagementRequest = { divisionOffset: 0, rangeMode: 'auto' }
 const LETTERS = ['A', 'B', 'C'] as const
 const path = (letter: string) => `Tareas/${letter}.md`
 
@@ -13,17 +13,16 @@ function bar(letter: string, critical: boolean): GanttBar {
     taskPath: path(letter), letter, x: 449, width: 26, top: 10, height: 30, label: `${letter} · 4 h`,
     tooltip: `${letter} · Tarea ${letter} · lun 19 oct · 09:00 → lun 19 oct · 13:00${critical ? ' · crítica' : ' · holgura 6 h'}`,
     critical, blocked: letter === 'C', clippedLeft: false, clippedRight: letter === 'C', delayMs: 160,
-    wait: letter === 'B' ? { x: 448, width: 28, top: 10, height: 30, tooltip: 'Espera a Gabriel (4 h)' } : null,
+    wait: letter === 'B' ? { x: 448, width: 28, top: 10, height: 30, tooltip: 'Espera su turno (4 h)' } : null,
     slack: critical ? null : { x: 476, width: 40, top: 14, height: 22, tooltip: 'Holgura: 6 h' },
   }
 }
 
 function ganttRow(letter: string, critical: boolean): GanttRow {
   return {
-    key: path(letter), kind: 'task', height: 50, letter, critical, title: `Tarea ${letter}`,
+    taskPath: path(letter), height: 50, letter, critical, title: `Tarea ${letter}`,
     sub: 'lun 19 oct · 09:00 → lun 19 oct · 13:00',
-    avatars: [{ name: 'Gabriel Díaz', initials: 'GD', color: '#4FD1C5' }], person: null, unassigned: false,
-    taskPaths: [path(letter)], bars: [bar(letter, critical)],
+    bar: bar(letter, critical),
   }
 }
 
@@ -32,15 +31,13 @@ function tableRow(letter: string, index: number): CpmRow {
   return {
     taskPath: path(letter), letter, title: `Tarea ${letter}`, state: 'Pendiente', stateLabel: 'Pendiente',
     unestimatedNote: letter === 'C' ? 'sin estimar (9 h por defecto)' : null,
-    people: letter === 'C' ? [] : [{ name: 'Gabriel Díaz', initials: 'GD', color: '#4FD1C5' }],
-    unassignedLabel: letter === 'C' ? 'Sin asignar' : null,
     remaining: '4 h',
     predecessors: letter === 'B' ? ['A'] : [],
     dependencyPaths: letter === 'B' ? [path('A')] : [],
     cycleLetters: letter === 'A' ? ['B'] : [],
     editLabel: `Editar predecesoras de ${letter}`, popoverTitle: `${letter} empieza después de`,
     popoverLabel: `Predecesoras de ${letter}`, popoverAbove: false,
-    startLabel: 'lun 19 oct · 09:00', waitLabel: letter === 'B' ? 'Espera a Gabriel' : null,
+    startLabel: 'lun 19 oct · 09:00', waitLabel: letter === 'B' ? 'Espera su turno' : null,
     endLabel: 'lun 19 oct · 13:00', lateStartLabel: 'lun 19 oct · 09:00', slackLabel: critical ? '0 h' : '6 h',
     critical, routeLabel: critical ? 'Crítica' : 'Con holgura', delayMs: index * 35,
   }
@@ -53,11 +50,9 @@ function makeView(overrides: Partial<ManagementView> = {}): ManagementView {
     hoursPerDay: '9',
     divisionOffset: 0,
     rangeMode: 'auto',
-    groupBy: 'task',
     kpis: [
       { kind: 'range', label: 'Rango', value: 'Sprint 21', sub: '12 oct – 25 oct · 5 días hábiles por delante', tone: 'primary' },
-      { kind: 'team-load', label: 'Carga del equipo', value: '98 h / 90 h', sub: '109% de 2 personas × 9 h/día', tone: 'coral' },
-      { kind: 'most-loaded', label: 'Más cargado', value: 'Gabriel · 40 h', sub: '89% de su capacidad en el rango', tone: 'amber' },
+      { kind: 'load', label: 'Carga', value: '41 h / 45 h', sub: '91% de tu capacidad · 9 h/día', tone: 'amber' },
       { kind: 'finish', label: 'Fin de lo planificado', value: 'lun 19 oct', sub: '17:00 · ruta crítica A → B', tone: 'coral' },
     ],
     divisions: {
@@ -76,11 +71,7 @@ function makeView(overrides: Partial<ManagementView> = {}): ManagementView {
       ],
     },
     gantt: {
-      width: 896, pxPerDay: 64, daily: true, headLabel: 'Tarea', countLabel: '3 tareas',
-      groupOptions: [
-        { groupBy: 'task', label: 'Por tarea', selected: true },
-        { groupBy: 'person', label: 'Por persona', selected: false },
-      ],
+      width: 896, pxPerDay: 64, daily: true, countLabel: '3 tareas',
       months: [{ x: 0, width: 896, label: 'octubre 2026' }],
       sprints: [{ x: 2, width: 892, label: 'Sprint 21 · actual', tooltip: 'Sprint 21 · 12 oct – 25 oct', kind: 'current' }],
       ticks: [{ x: 448, width: 64, top: 'lun', bottom: '19', today: true, weekend: false }],
@@ -96,7 +87,7 @@ function makeView(overrides: Partial<ManagementView> = {}): ManagementView {
       start: { x: 28, y: 112, label: 'Inicio', delayMs: 60 },
       finish: { x: 616, y: 112, label: 'Fin', delayMs: 360 },
       nodes: LETTERS.map((letter, index) => ({
-        taskPath: path(letter), letter, title: `Tarea ${letter}`, tooltip: `Tarea ${letter} · GD`, x: 140 + index * 236, y: 28,
+        taskPath: path(letter), letter, title: `Tarea ${letter}`, x: 140 + index * 236, y: 28,
         level: index, critical: letter !== 'C', unestimated: letter === 'C', earlyStart: '0', duration: '4',
         earlyFinish: '4', lateStart: '0', slack: letter === 'C' ? '6' : '0', lateFinish: '4', delayMs: 120,
       })),
@@ -106,7 +97,7 @@ function makeView(overrides: Partial<ManagementView> = {}): ManagementView {
       ],
     },
     table: {
-      description: 'Fechas calculadas con las horas restantes, la jornada de 9 h y una tarea por persona a la vez. Editá las predecesoras para recalcular.',
+      description: 'Fechas calculadas con las horas restantes, la jornada de 9 h y una tarea a la vez. Editá las predecesoras para recalcular.',
       cycleNote: 'Crearía un ciclo',
       candidates: LETTERS.map((letter) => ({ taskPath: path(letter), letter, title: `Tarea ${letter}` })),
       rows: LETTERS.map((letter, index) => tableRow(letter, index)),
@@ -133,8 +124,7 @@ afterEach(cleanup)
 describe('TaskManagementView', () => {
   it('paints the KPIs, Gantt, network and table that Rust computed', () => {
     const { getByText, getAllByText, getByRole, container } = renderView()
-    expect(getByText('98 h / 90 h').getAttribute('data-tone')).toBe('coral')
-    expect(getByText('Gabriel · 40 h').getAttribute('data-tone')).toBe('amber')
+    expect(getByText('41 h / 45 h').getAttribute('data-tone')).toBe('amber')
     expect(getByRole('heading', { name: 'Gantt · Sprint 21 · Q4 2026' })).toBeTruthy()
     expect(getByText('12 oct – 25 oct · ajustado a los sprints con tareas')).toBeTruthy()
     expect(getByText('Sprint 21 · actual').getAttribute('data-kind')).toBe('current')
@@ -142,20 +132,21 @@ describe('TaskManagementView', () => {
     expect(firstBar.style.left).toBe('449px')
     expect(firstBar.style.width).toBe('26px')
     expect(container.querySelector('.tm-mgmt__slack')?.getAttribute('title')).toBe('Holgura: 6 h')
-    expect(container.querySelector('.tm-mgmt__wait')?.getAttribute('title')).toBe('Espera a Gabriel (4 h)')
+    expect(container.querySelector('.tm-mgmt__wait')?.getAttribute('title')).toBe('Espera su turno (4 h)')
     expect(container.querySelector('.tm-mgmt__now')?.getAttribute('style')).toContain('left: 448px')
     expect(getByRole('heading', { name: 'Red CPM' })).toBeTruthy()
     expect(container.querySelectorAll('.tm-mgmt__edge')).toHaveLength(2)
     expect(container.querySelector('.tm-mgmt__edge--critical')?.getAttribute('d')).toBe('M324 78 C350 78 350 140 373 140')
     expect(getByText('Inicio', { selector: '.tm-mgmt__endpoint' })).toBeTruthy()
     expect(getByRole('heading', { name: 'Tabla CPM' })).toBeTruthy()
-    expect(getByText('Espera a Gabriel')).toBeTruthy()
+    // The legend and the start of B.
+    expect(getAllByText('Espera su turno')).toHaveLength(2)
     expect(getByText('· sin estimar (9 h por defecto)')).toBeTruthy()
     expect(getAllByText('Crítica')).toHaveLength(2)
     expect(getByText('Con holgura', { selector: '.tm-mgmt__route' }).hasAttribute('data-critical')).toBe(false)
   })
 
-  it('sends the division, range and grouping the person picks', () => {
+  it('sends the division and range the person picks', () => {
     const { getByRole, queryByRole, onRequestChange, rerender } = renderView()
     expect(queryByRole('button', { name: 'Hoy' })).toBeNull()
     fireEvent.click(getByRole('button', { name: 'Q1' }))
@@ -164,8 +155,6 @@ describe('TaskManagementView', () => {
     expect(onRequestChange).toHaveBeenLastCalledWith({ ...REQUEST, divisionOffset: 1 })
     fireEvent.click(getByRole('button', { name: 'Sprints' }))
     expect(onRequestChange).toHaveBeenLastCalledWith({ ...REQUEST, rangeMode: 'sprints' })
-    fireEvent.click(getByRole('button', { name: 'Por persona' }))
-    expect(onRequestChange).toHaveBeenLastCalledWith({ ...REQUEST, groupBy: 'person' })
     fireEvent.click(getByRole('button', { name: 'Ver Q1 2027 →' }))
     expect(onRequestChange).toHaveBeenLastCalledWith({ ...REQUEST, divisionOffset: 1 })
     expect(getByRole('button', { name: /Q4/ }).getAttribute('aria-pressed')).toBe('true')
@@ -225,7 +214,7 @@ describe('TaskManagementView', () => {
     const tableRow = container.querySelectorAll('.tm-mgmt__trow')[2]
     fireEvent.pointerEnter(tableRow, { pointerType: 'mouse' })
     expect(container.querySelectorAll('.tm-mgmt__gantt-row')[2].hasAttribute('data-highlight')).toBe(true)
-    const node = getByRole('button', { name: 'C · Tarea C · GD' })
+    const node = getByRole('button', { name: 'C · Tarea C' })
     expect(node.hasAttribute('data-active')).toBe(true)
     expect(container.querySelector('.tm-mgmt__edge--active')).not.toBeNull()
     fireEvent.pointerLeave(tableRow, { pointerType: 'mouse' })
@@ -244,7 +233,7 @@ describe('TaskManagementView', () => {
 
   it('opens the task with a mouse click or the keyboard', () => {
     const { getByRole, onOpenTask } = renderView()
-    const node = getByRole('button', { name: 'B · Tarea B · GD' })
+    const node = getByRole('button', { name: 'B · Tarea B' })
     fireEvent.pointerDown(node, { pointerType: 'mouse' })
     fireEvent.click(node, { detail: 1 })
     expect(onOpenTask).toHaveBeenLastCalledWith(path('B'))

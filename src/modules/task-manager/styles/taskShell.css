@@ -114,39 +114,6 @@
   padding: 0;
 }
 
-.tm-people-button {
-  padding: 0 10px 0 7px;
-}
-
-.tm-avatar-stack {
-  display: inline-flex;
-  align-items: center;
-}
-
-.tm-avatar {
-  display: inline-grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  box-shadow: 0 0 0 2px var(--tm-panel);
-  background: color-mix(in srgb, var(--tm-person, var(--tm-slate)) 18%, var(--tm-panel));
-  color: var(--tm-person, var(--tm-muted));
-  font-size: 9.5px;
-  font-weight: 700;
-  animation: tm-pop 0.25s ease-out;
-}
-
-.tm-avatar + .tm-avatar {
-  margin-left: -4px;
-}
-
-.tm-avatar--more {
-  background: var(--tm-hairline);
-  color: var(--tm-text);
-  font-size: 10px;
-}
-
 .tm-projects-button {
   padding: 0 10px 0 12px;
   color: var(--tm-text);

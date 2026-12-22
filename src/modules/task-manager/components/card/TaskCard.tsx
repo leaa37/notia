@@ -7,7 +7,7 @@ import { Icon } from './icons'
 import { SubtasksPanel } from './SubtasksPanel'
 import { isBlocked, isClosed, isRunning, plainTextPreview, subtaskProgress } from './taskDisplay'
 import { useTaskActions } from './taskInteractions'
-import { CommentButton, PeopleField, PriorityChip, ProjectField, RunControls, RunningClock, SubtaskToggle, TaskTitle, TimeField, WorkflowChip } from './TaskParts'
+import { CommentButton, PriorityChip, ProjectField, RunControls, RunningClock, SubtaskToggle, TaskTitle, TimeField, WorkflowChip } from './TaskParts'
 import type { PopKind } from './taskViewTypes'
 
 export interface TaskCardProps {
@@ -117,7 +117,6 @@ export const TaskCard = memo(function TaskCard({
         <SubtasksPanel parent={task} subtasks={subtasks} done={done} total={total} />
       ) : null}
       <div className="tm-card-footer">
-        <PeopleField task={task} board={board} open={pop === 'people'} variant="card" />
         <SubtaskToggle task={task} done={done} total={total} expanded={expanded} variant="card" />
         <span className="tm-card-actions">
           <CommentButton task={task} />

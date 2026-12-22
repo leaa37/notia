@@ -1,7 +1,7 @@
 //! Agent tools that run the board's own actions.
 //!
 //! Each tool becomes the same [`TaskBoardIntent`] the interface sends, so the
-//! assistant follows the board's rules: the running time, people and
+//! assistant follows the board's rules: the running time, the
 //! projects of the board, dependencies without cycles, subtasks that follow
 //! their task, the steps of a workflow. The model names tickets, boards and
 //! workflows by the ids the read tools return.
@@ -9,7 +9,7 @@
 use serde_json::{json, Value};
 
 use crate::error::BackendError;
-use crate::task_board_actions::{board_members, board_plan, board_projects};
+use crate::task_board_actions::{board_plan, board_projects};
 use crate::task_board_plan::{
     clock, date_range, division_title, division_with_offset, fold, hours_label, month_long, next_sprint, sprint_at,
     sprint_label, weekday_long, TaskBoardPlanDto,
@@ -21,9 +21,8 @@ use crate::task_workflow::{workflow_view, TaskWorkflowNodeKind};
 
 /// Tools that change the board through its own actions; each asks for
 /// confirmation.
-pub const TASK_BOARD_ACTION_TOOLS: [&str; 20] = [
+pub const TASK_BOARD_ACTION_TOOLS: [&str; 17] = [
     "set_task_time",
-    "set_task_people",
     "set_task_project",
     "start_task_timer",
     "pause_task_timer",
@@ -37,8 +36,6 @@ pub const TASK_BOARD_ACTION_TOOLS: [&str; 20] = [
     "set_task_workflow",
     "advance_task_workflow",
     "duplicate_task",
-    "add_task_board_member",
-    "remove_task_board_member",
     "add_task_board_project",
     "remove_task_board_project",
     "update_task_board_calendar",
@@ -225,12 +222,10 @@ fn calendar_from(current: &TaskBoardPlanDto, arguments: &Value) -> Result<(TaskB
 }
 
 /// Turns a board tool into the board's intents and its confirmation text.
-/// `owner_name` is the library Owner's name, the owner of every board.
 pub fn board_tool_plan(
     name: &str,
     arguments: &Value,
     snapshot: &TaskManagerLibrarySnapshotDto,
-    owner_name: Option<&str>,
 ) -> Result<BoardToolPlan, BackendError> {
     let one = |intent: TaskBoardIntent, summary: String| BoardToolPlan { intents: vec![intent], rename_copy_to: None, summary };
     let none = |summary: String| BoardToolPlan { intents: Vec::new(), rename_copy_to: None, summary };
@@ -256,37 +251,6 @@ pub fn board_tool_plan(
                 TaskBoardIntent::SetTaskTime { task_path: path(ticket), estimated_hours: estimated, dedicated_hours: dedicated },
                 format!("Cambiar el tiempo de «{}»: {}.", title(ticket), parts.join(", ")),
             )
-        }
-        "set_task_people" => {
-            let ticket = task()?;
-            let people = strings(arguments, "people").ok_or_else(|| invalid("Falta people (una lista de nombres)."))?;
-            let mode = text(arguments, "mode");
-            let mut next = ticket.assignees.clone();
-            match mode.as_str() {
-                "" | "replace" => next = people.clone(),
-                "add" => next.extend(people.clone()),
-                "remove" => next.retain(|name| !people.iter().any(|removed| fold(removed) == fold(name))),
-                _ => return Err(invalid("mode es replace, add o remove.")),
-            }
-            let members = board_members(snapshot, &ticket.summary.board_id, owner_name);
-            let unknown = next
-                .iter()
-                .filter(|name| !members.iter().any(|member| fold(&member.name) == fold(name)))
-                .cloned()
-                .collect::<Vec<_>>();
-            if !unknown.is_empty() {
-                return Err(invalid(format!(
-                    "{} no {} en el tablero: agregalas con add_task_board_member (confirmando con el usuario) o elegí personas de get_task_board_settings.",
-                    quoted(&unknown),
-                    if unknown.len() == 1 { "está" } else { "están" }
-                )));
-            }
-            let summary = if next.is_empty() {
-                format!("Quitar a todas las personas de «{}».", title(ticket))
-            } else {
-                format!("Asignar «{}» a {}.", title(ticket), quoted(&next))
-            };
-            one(TaskBoardIntent::SetTaskPeople { task_path: path(ticket), people: next }, summary)
         }
         "set_task_project" => {
             let ticket = task()?;
@@ -448,30 +412,22 @@ pub fn board_tool_plan(
                 intents: vec![TaskBoardIntent::DuplicateTask { task_path: path(ticket) }],
                 rename_copy_to: rename,
                 summary: format!(
-                    "Duplicar «{}» como «{copy}», sin horas, con las mismas personas, proyecto y dependencias y sus subtareas sin marcar.",
+                    "Duplicar «{}» como «{copy}», sin horas, con el mismo proyecto y dependencias y sus subtareas sin marcar.",
                     title(ticket)
                 ),
             }
         }
-        "add_task_board_member" | "remove_task_board_member" | "add_task_board_project" | "remove_task_board_project" => {
+        "add_task_board_project" | "remove_task_board_project" => {
             let board = board(snapshot, &required(arguments, "boardId")?)?;
-            let person_or_project = required(arguments, "name")?;
+            let project = required(arguments, "name")?;
             let (intent, summary) = match name {
-                "add_task_board_member" => (
-                    TaskBoardIntent::AddBoardMember { board: board.name.clone(), name: person_or_project.clone() },
-                    format!("Agregar a «{person_or_project}» al tablero «{}».", board.name),
-                ),
-                "remove_task_board_member" => (
-                    TaskBoardIntent::RemoveBoardMember { board: board.name.clone(), name: person_or_project.clone() },
-                    format!("Quitar a «{person_or_project}» del tablero «{}»: deja de estar asignada en sus tareas.", board.name),
-                ),
                 "add_task_board_project" => (
-                    TaskBoardIntent::AddBoardProject { board: board.name.clone(), name: person_or_project.clone(), color: text(arguments, "color") },
-                    format!("Agregar el proyecto «{person_or_project}» al tablero «{}».", board.name),
+                    TaskBoardIntent::AddBoardProject { board: board.name.clone(), name: project.clone(), color: text(arguments, "color") },
+                    format!("Agregar el proyecto «{project}» al tablero «{}».", board.name),
                 ),
                 _ => (
-                    TaskBoardIntent::RemoveBoardProject { board: board.name.clone(), name: person_or_project.clone() },
-                    format!("Eliminar el proyecto «{person_or_project}» del tablero «{}»: sus tareas quedan sin proyecto.", board.name),
+                    TaskBoardIntent::RemoveBoardProject { board: board.name.clone(), name: project.clone() },
+                    format!("Eliminar el proyecto «{project}» del tablero «{}»: sus tareas quedan sin proyecto.", board.name),
                 ),
             };
             one(intent, summary)
@@ -502,12 +458,11 @@ fn open(ticket: &TaskTicketDto) -> bool {
     !ticket.summary.state.is_archived()
 }
 
-/// `get_task_board_settings`: calendar, people, projects and columns of a
+/// `get_task_board_settings`: calendar, projects and columns of a
 /// board, with the dates of `today`.
 pub fn board_settings_for_agent(
     snapshot: &TaskManagerLibrarySnapshotDto,
     board_reference: &str,
-    owner_name: Option<&str>,
     today: jiff::civil::Date,
 ) -> Result<Value, BackendError> {
     let board = board(snapshot, board_reference)?;
@@ -539,11 +494,6 @@ pub fn board_settings_for_agent(
             "currentDivision": format!("{} · {}", division_title(&plan, &division), date_range(division.start, division.end)),
             "nextDivision": format!("{} · {}", division_title(&plan, &next_division), date_range(next_division.start, next_division.end)),
         },
-        "people": board_members(snapshot, &board.board_id, owner_name).iter().map(|member| json!({
-            "name": member.name,
-            "owner": member.is_owner,
-            "openTasks": tickets.iter().filter(|ticket| ticket.assignees.iter().any(|name| fold(name) == fold(&member.name))).count(),
-        })).collect::<Vec<_>>(),
         "projects": board_projects(snapshot, &board.board_id).iter().map(|project| json!({
             "name": project.name,
             "color": project.color,
@@ -629,7 +579,6 @@ pub fn board_plan_for_agent(view: &ManagementViewDto, snapshot: &TaskManagerLibr
             "ticketId": ticket_id(&row.task_path),
             "title": row.title,
             "column": row.state_label,
-            "people": row.people.iter().map(|person| person.name.clone()).collect::<Vec<_>>(),
             "remaining": row.remaining,
             "unestimated": row.unestimated_note,
             "dependsOn": row.predecessors,
@@ -738,24 +687,7 @@ mod tests {
     }
 
     fn plan(name: &str, arguments: Value) -> Result<BoardToolPlan, BackendError> {
-        board_tool_plan(name, &arguments, &snapshot(), Some("Gabriel"))
-    }
-
-    #[test]
-    fn people_are_assigned_only_from_the_board_and_in_three_modes() {
-        let error = plan("set_task_people", json!({"ticketId": "a", "people": ["Nadie"]})).unwrap_err();
-        assert!(error.message.contains("add_task_board_member"), "{}", error.message);
-        let added = plan("set_task_people", json!({"ticketId": "a", "people": ["gabriel"], "mode": "add"})).unwrap();
-        assert_eq!(
-            added.intents,
-            vec![TaskBoardIntent::SetTaskPeople {
-                task_path: "task-manager/tasks/work/a.md".into(),
-                people: vec!["Doris".into(), "gabriel".into()],
-            }]
-        );
-        assert_eq!(added.summary, "Asignar «Informe» a «Doris» y «gabriel».");
-        let removed = plan("set_task_people", json!({"ticketId": "a", "people": ["DORIS"], "mode": "remove"})).unwrap();
-        assert_eq!(removed.summary, "Quitar a todas las personas de «Informe».");
+        board_tool_plan(name, &arguments, &snapshot())
     }
 
     #[test]
@@ -840,13 +772,12 @@ mod tests {
     }
 
     #[test]
-    fn the_settings_read_names_the_calendar_people_projects_and_columns() {
-        let settings = board_settings_for_agent(&snapshot(), "work", Some("Gabriel"), jiff::civil::date(2026, 10, 19)).unwrap();
+    fn the_settings_read_names_the_calendar_projects_and_columns() {
+        let settings = board_settings_for_agent(&snapshot(), "work", jiff::civil::date(2026, 10, 19)).unwrap();
         assert_eq!(settings["calendar"]["workday"], "09:00–18:00");
         assert_eq!(settings["calendar"]["currentSprint"], "Sprint 21 · 12 oct – 25 oct");
         assert_eq!(settings["calendar"]["nextDivision"], "Q1 2027 · 1 ene – 31 mar");
-        assert_eq!(settings["people"][0]["name"], "Gabriel");
-        assert_eq!(settings["people"][1]["openTasks"], 3);
+        assert!(settings.get("people").is_none());
         assert_eq!(settings["states"][2]["column"], "Bloqueado");
         assert_eq!(settings["states"][0]["tasks"], 2);
     }

@@ -36,10 +36,9 @@ interface BoardDialogState {
   board: Board | null
 }
 
-export interface PeoplePanelState {
+export interface ProjectsPanelState {
   open: boolean
-  tab: 'people' | 'projects'
-  /** Board whose people and projects it shows. */
+  /** Board whose projects it shows. */
   board: string
 }
 
@@ -102,9 +101,9 @@ export interface UseTaskManagerResult {
   /** Rejects with the backend's message, which the dialog shows. */
   saveBoard: (value: BoardSaveValue) => Promise<void>
   removeBoard: (boardName: string) => Promise<void>
-  peoplePanel: PeoplePanelState
-  openPeoplePanel: (tab: 'people' | 'projects', board?: string) => void
-  closePeoplePanel: () => void
+  projectsPanel: ProjectsPanelState
+  openProjectsPanel: (board?: string) => void
+  closeProjectsPanel: () => void
   pomodoroPresets: PomodoroPreset[]
   pomodoroToday: PomodoroToday | null
   runPomodoro: (action: PomodoroAction) => Promise<void>
@@ -203,7 +202,7 @@ export function useTaskManager(vault: TaskManagerVaultRef | null = null): UseTas
   const [publicationConflict, setPublicationConflict] = useState<TaskManagerConflictDetails | null>(null)
   const [boardDialog, setBoardDialog] = useState<BoardDialogState>({ open: false, mode: 'create', board: null })
   const [newTask, setNewTask] = useState<NewTaskPreset | null>(null)
-  const [peoplePanel, setPeoplePanel] = useState<PeoplePanelState>({ open: false, tab: 'people', board: '' })
+  const [projectsPanel, setProjectsPanel] = useState<ProjectsPanelState>({ open: false, board: '' })
   const [undoToast, setUndoToast] = useState<TaskUndoToast | null>(null)
   const [flashTaskId, setFlashTaskId] = useState<string | null>(null)
   const taskSourceRevisionsRef = useRef(new Map<string, string>())
@@ -463,10 +462,10 @@ export function useTaskManager(vault: TaskManagerVaultRef | null = null): UseTas
     await runQuietly({ kind: 'delete-board', name: boardName })
   }, [runQuietly])
 
-  const openPeoplePanel = useCallback((tab: 'people' | 'projects', board = activeBoardName) => {
-    setPeoplePanel({ open: true, tab, board })
+  const openProjectsPanel = useCallback((board = activeBoardName) => {
+    setProjectsPanel({ open: true, board })
   }, [activeBoardName])
-  const closePeoplePanel = useCallback(() => setPeoplePanel((current) => ({ ...current, open: false })), [])
+  const closeProjectsPanel = useCallback(() => setProjectsPanel((current) => ({ ...current, open: false })), [])
 
   // --- Pomodoro -----------------------------------------------------------
   // The backend keeps the timer of each library user, advances its phases,
@@ -546,9 +545,9 @@ export function useTaskManager(vault: TaskManagerVaultRef | null = null): UseTas
     closeBoardDialog,
     saveBoard,
     removeBoard,
-    peoplePanel,
-    openPeoplePanel,
-    closePeoplePanel,
+    projectsPanel,
+    openProjectsPanel,
+    closeProjectsPanel,
     pomodoroPresets,
     pomodoroToday,
     runPomodoro,

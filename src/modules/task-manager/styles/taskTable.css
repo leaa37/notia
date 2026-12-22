@@ -189,10 +189,6 @@
   text-decoration-color: var(--tm-hairline-strong);
 }
 
-.tm-lrow .tm-person {
-  box-shadow: 0 0 0 2px var(--tm-panel);
-}
-
 /* Subtasks: indented under their task, with its line at the left. */
 
 .tm-lsubs {
@@ -282,8 +278,7 @@
   align-self: center;
 }
 
-.tm-lmeta .tm-project-trigger--list,
-.tm-lmeta .tm-people-trigger--list {
+.tm-lmeta .tm-project-trigger--list{
   height: 24px;
   margin-left: 0;
   padding: 0 6px;
@@ -291,19 +286,9 @@
   font-size: 12px;
 }
 
-.tm-lmeta .tm-people-trigger--list {
-  padding-left: 2px;
-}
-
 .tm-lmeta .tm-field-project {
   flex: 0 1 auto;
   max-width: 180px;
-}
-
-.tm-lmeta .tm-person--md {
-  width: 20px;
-  height: 20px;
-  font-size: 8.5px;
 }
 
 .tm-ldesc {
