@@ -11,8 +11,9 @@ use serde_json::{json, Value};
 use crate::error::BackendError;
 use crate::task_board_actions::{board_plan, board_projects};
 use crate::task_board_plan::{
-    clock, date_range, division_title, division_with_offset, fold, hours_label, month_long, next_sprint, sprint_at,
-    sprint_label, weekday_long, TaskBoardPlanDto,
+    anchor_on_weekday, clock, date_range, division_title, division_with_offset, effective_sprint_anchor, fold,
+    hours_label, month_long, next_sprint, sprint_at, sprint_title, weekday_long, SprintAnchorDto, SprintRestart,
+    TaskBoardPlanDto,
 };
 use crate::task_management_view::ManagementViewDto;
 use crate::task_manager_tools::{TaskBoardDto, TaskManagerLibrarySnapshotDto, TaskState, TaskTicketDto};
@@ -155,6 +156,48 @@ fn month_number(value: &Value) -> Result<u8, BackendError> {
         .ok_or_else(|| invalid("yearStartMonth es un mes de 1 a 12 o su nombre."))
 }
 
+/// The sprint the tool fixes: `Some(None)` goes back to the calculated ones
+/// and `None` leaves them as they are. What it does not say keeps the number
+/// the calendar gives to that date and how the board restarts them.
+fn sprint_anchor_from(plan: &TaskBoardPlanDto, arguments: &Value) -> Result<Option<Option<SprintAnchorDto>>, BackendError> {
+    let date = arguments.get("sprintStartDate").and_then(Value::as_str).map(str::trim).filter(|date| !date.is_empty());
+    let number = arguments.get("sprintNumber").filter(|number| !number.is_null());
+    let restart = arguments.get("sprintRestart").filter(|restart| !restart.is_null());
+    let Some(date) = date else {
+        if number.is_some() {
+            return Err(invalid("sprintNumber necesita sprintStartDate: el día en que empieza ese sprint."));
+        }
+        let Some(restart) = restart else { return Ok(None) };
+        let anchor = plan
+            .sprint_anchor
+            .clone()
+            .ok_or_else(|| invalid("sprintRestart necesita sprintStartDate: el día en que empieza un sprint."))?;
+        return Ok(Some(Some(SprintAnchorDto { restart: sprint_restart(restart)?, ..anchor })));
+    };
+    if fold(date) == "auto" {
+        return Ok(Some(None));
+    }
+    let start = date
+        .parse::<jiff::civil::Date>()
+        .map_err(|_| invalid(format!("«{date}» no es una fecha AAAA-MM-DD.")))?;
+    let calculated = effective_sprint_anchor(plan, start);
+    Ok(Some(Some(SprintAnchorDto {
+        date: start.to_string(),
+        number: match number {
+            Some(number) => number
+                .as_u64()
+                .and_then(|number| u32::try_from(number).ok())
+                .ok_or_else(|| invalid("sprintNumber es un número desde 1."))?,
+            None => sprint_at(plan, start).number.max(1),
+        },
+        restart: restart.map(sprint_restart).transpose()?.unwrap_or(calculated.restart),
+    })))
+}
+
+fn sprint_restart(value: &Value) -> Result<SprintRestart, BackendError> {
+    serde_json::from_value(value.clone()).map_err(|_| invalid("sprintRestart es never, year o division."))
+}
+
 /// The calendar with the fields the tool sends, and the changes in words.
 fn calendar_from(current: &TaskBoardPlanDto, arguments: &Value) -> Result<(TaskBoardPlanDto, Vec<String>), BackendError> {
     let mut plan = current.clone();
@@ -192,9 +235,28 @@ fn calendar_from(current: &TaskBoardPlanDto, arguments: &Value) -> Result<(TaskB
     if let Some(day) = arguments.get("sprintStartDay").and_then(Value::as_str) {
         let index = weekday_index(day).filter(|index| *index <= 4).ok_or_else(|| invalid("sprintStartDay va de lunes a viernes."))?;
         plan.sprint_start_weekday = index as u8;
-        if plan.sprint_start_weekday != current.sprint_start_weekday {
+        plan.sprint_anchor = current.sprint_anchor.as_ref().map(|anchor| anchor_on_weekday(anchor, index as u8));
+        if (plan.sprint_start_weekday, &plan.sprint_anchor) != (current.sprint_start_weekday, &current.sprint_anchor) {
             changes.push(format!("sprints desde el {}", weekday_long(index)));
         }
+    }
+    if let Some(anchor) = sprint_anchor_from(&plan, arguments)? {
+        if anchor != current.sprint_anchor {
+            changes.push(match &anchor {
+                None => "sprints calculados desde el comienzo del año".to_string(),
+                Some(anchor) => format!(
+                    "sprint {} desde el {}, numeración {}",
+                    anchor.number,
+                    anchor.date,
+                    match anchor.restart {
+                        SprintRestart::Never => "que sigue de largo",
+                        SprintRestart::Year => "que se reinicia cada año",
+                        SprintRestart::Division => "que se reinicia cada división",
+                    }
+                ),
+            });
+        }
+        plan.sprint_anchor = anchor;
     }
     if let Some(count) = arguments.get("divisionsPerYear") {
         plan.divisions_per_year = count
@@ -485,9 +547,11 @@ pub fn board_settings_for_agent(
             "hoursPerDay": plan.hours_per_day(),
             "workDays": (0..7).filter(|index| plan.work_days[*index]).map(weekday_long).collect::<Vec<_>>(),
             "sprintWeeks": plan.sprint_weeks,
-            "sprintStartDay": weekday_long(plan.sprint_start_weekday as usize),
-            "currentSprint": format!("{} · {}", sprint_label(&sprint), date_range(sprint.start, sprint.end)),
-            "nextSprint": format!("{} · {}", sprint_label(&next), date_range(next.start, next.end)),
+            "sprintStartDay": weekday_long(sprint.start.weekday().to_monday_zero_offset() as usize),
+            "sprintRestart": effective_sprint_anchor(&plan, today).restart,
+            "currentSprint": format!("{} · {}", sprint_title(&plan, &sprint), date_range(sprint.start, sprint.end)),
+            "currentSprintStart": sprint.start.to_string(),
+            "nextSprint": format!("{} · {}", sprint_title(&plan, &next), date_range(next.start, next.end)),
             "divisionsPerYear": plan.divisions_per_year,
             "divisionPrefix": plan.division_prefix,
             "yearStartMonth": month_long(plan.year_start_month as i8),
@@ -769,6 +833,38 @@ mod tests {
         assert!(plan("update_task_board_calendar", json!({"boardId": "work", "workdayStart": "09:10"})).is_err());
         assert!(plan("update_task_board_calendar", json!({"boardId": "work", "sprintStartDay": "sábado"})).is_err());
         assert!(plan("update_task_board_calendar", json!({"boardId": "work"})).unwrap().intents.is_empty());
+    }
+
+    #[test]
+    fn the_calendar_fixes_the_day_and_the_number_of_a_sprint() {
+        let change = |arguments: Value| calendar_from(&TaskBoardPlanDto::default(), &arguments);
+        let (fixed, changes) =
+            change(json!({"sprintStartDate": "2026-12-15", "sprintNumber": 6, "sprintRestart": "division"})).unwrap();
+        assert_eq!(
+            fixed.sprint_anchor,
+            Some(SprintAnchorDto { date: "2026-12-15".into(), number: 6, restart: SprintRestart::Division })
+        );
+        assert_eq!(changes, ["sprint 6 desde el 2026-12-15, numeración que se reinicia cada división"]);
+        // Only the date: the number that day already had, restarting each year.
+        let anchor = change(json!({"sprintStartDate": "2026-10-14"})).unwrap().0.sprint_anchor.unwrap();
+        assert_eq!((anchor.number, anchor.restart), (21, SprintRestart::Year));
+        // Another weekday moves the fixed sprint inside its week.
+        let moved = calendar_from(&fixed, &json!({"sprintStartDay": "lunes"})).unwrap().0;
+        assert_eq!(moved.sprint_anchor.unwrap().date, "2026-12-14");
+        let restarted = calendar_from(&fixed, &json!({"sprintRestart": "never"})).unwrap().0.sprint_anchor.unwrap();
+        assert_eq!((restarted.number, restarted.restart), (6, SprintRestart::Never));
+        let (automatic, changes) = calendar_from(&fixed, &json!({"sprintStartDate": "auto"})).unwrap();
+        assert_eq!(automatic.sprint_anchor, None);
+        assert_eq!(changes, ["sprints calculados desde el comienzo del año"]);
+        for wrong in [
+            json!({"sprintNumber": 3}),
+            json!({"sprintRestart": "never"}),
+            json!({"sprintStartDate": "15/12/2026"}),
+            json!({"sprintStartDate": "2026-12-15", "sprintNumber": 0}),
+            json!({"sprintStartDate": "2026-12-15", "sprintRestart": "monthly"}),
+        ] {
+            assert!(change(wrong.clone()).is_err(), "{wrong}");
+        }
     }
 
     #[test]

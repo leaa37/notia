@@ -23,6 +23,7 @@ const BOARD: Board = {
     workDays: [true, true, true, true, true, false, false],
     sprintWeeks: 2,
     sprintStartWeekday: 0,
+    sprintAnchor: null,
     divisionsPerYear: 4,
     divisionPrefix: 'Q',
     yearStartMonth: 1,

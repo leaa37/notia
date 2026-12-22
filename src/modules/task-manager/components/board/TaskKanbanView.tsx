@@ -17,7 +17,7 @@ export type { TaskBoardActions } from '../card/taskViewTypes'
 export interface TaskKanbanViewProps extends TaskViewData, TaskBoardActions {
   board: Board
   showDescriptions: boolean
-  /** Columns folded by the person, by state key; the empty ones fold by default. */
+  /** Columns folded by the person, by state key; the others are open, with or without tasks. */
   collapsed: Record<string, boolean>
   onToggleCollapsed: (columnKey: string, collapsed: boolean) => void
 }
@@ -58,7 +58,7 @@ export function TaskKanbanView({
     return () => window.clearTimeout(timer)
   }, [])
 
-  const isCollapsed = (column: BoardColumnModel) => collapsed[column.key] ?? column.count === 0
+  const isCollapsed = (column: BoardColumnModel) => collapsed[column.key] ?? false
   const openColumn = (state: TaskState) => {
     const column = model.find((candidate) => candidate.state === state)
     if (column && isCollapsed(column)) onToggleCollapsed(column.key, false)

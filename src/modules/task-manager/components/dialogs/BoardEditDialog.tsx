@@ -12,7 +12,7 @@ import '../../styles/taskManagerTokens.css'
 import '../../styles/taskBoardEdit.css'
 import type { LibraryContext } from '../../../../services/contexts/libraryContexts'
 import { readBoardPlanPreview, type TaskManagerBackendContext } from '../../services/taskManagerService'
-import type { TaskBoardPlan, TaskBoardPlanPreview, TaskPaletteColor } from '../../types/taskBoardTypes'
+import type { SprintAnchor, SprintRestart, TaskBoardPlan, TaskBoardPlanPreview, TaskPaletteColor } from '../../types/taskBoardTypes'
 import type { Board } from '../../types/taskManagerTypes'
 
 export interface BoardEditDialogProps {
@@ -28,7 +28,10 @@ export interface BoardEditDialogProps {
   /** The default board keeps its name and color: inputs disabled. */
   lockNameAndColor: boolean
   onClose: () => void
-  /** Parent sends the create/update intent; reject → show the error in the footer and stay open. */
+  /**
+   * Parent sends the create/update intent; reject → show the error in the footer and stay open.
+   * A created board closes the dialog; an edited one stays open with «Guardado».
+   */
   onSave: (value: { name: string; color: string; contexto: string; plan: TaskBoardPlan }) => Promise<void>
   /** «Eliminar tablero» at the end of the phone screen; none hides it. */
   onDelete?: () => void
@@ -50,6 +53,7 @@ const DEFAULT_PLAN: TaskBoardPlan = {
   workDays: [true, true, true, true, true, false, false],
   sprintWeeks: 2,
   sprintStartWeekday: 0,
+  sprintAnchor: null,
   divisionsPerYear: 4,
   divisionPrefix: 'Q',
   yearStartMonth: 1,
@@ -62,6 +66,9 @@ const PREVIEW_DELAY_MS = 150
 const SAVED_NOTICE_MS = 2400
 const MIN_SPRINT_WEEKS = 1
 const MAX_SPRINT_WEEKS = 8
+const MIN_SPRINT_NUMBER = 1
+const MAX_SPRINT_NUMBER = 999
+const SPRINT_RESTARTS: SprintRestart[] = ['never', 'year', 'division']
 const MIN_DIVISIONS = 1
 const MAX_DIVISIONS = 12
 const PREFIX_MAX_CHARS = 4
@@ -224,6 +231,7 @@ function BoardEditDialogBody({
   const nameRef = useRef<HTMLInputElement | null>(null)
   const savedTimerRef = useRef<number | null>(null)
 
+  const isCreate = mode === 'create'
   const { name, color, contexto, plan } = value
   const dirty = !sameValue(value, initial)
   const canSave = dirty && !saving && name.trim() !== ''
@@ -339,6 +347,18 @@ function BoardEditDialogBody({
     updatePlan({ dayEndMinutes: Math.max(step, startStep + 1) * STEP_MINUTES }, 'hrs')
   }
 
+  // The sprint the others are counted from: the one set, or the one Rust
+  // calculated, which becomes the board's as soon as the person changes it.
+  const sprintAnchor = plan.sprintAnchor ?? preview?.sprints.anchor ?? null
+  const updateSprintAnchor = (patch: Partial<SprintAnchor>) => {
+    if (sprintAnchor) updatePlan({ sprintAnchor: { ...sprintAnchor, ...patch } }, 'sprint')
+  }
+  const restartLabels: Record<SprintRestart, string> = {
+    never: 'Nunca',
+    year: 'Cada año',
+    division: `Cada ${plan.divisionPrefix.trim() || 'división'}`,
+  }
+
   const toggleDay = (index: number) => {
     const workDays = [...plan.workDays] as TaskBoardPlan['workDays']
     workDays[index] = !workDays[index]
@@ -352,6 +372,10 @@ function BoardEditDialogBody({
     setSaveError(null)
     try {
       await onSave(next)
+      if (isCreate) {
+        onClose()
+        return
+      }
       setValue(next)
       setInitial(next)
       setJustSaved(true)
@@ -398,7 +422,6 @@ function BoardEditDialogBody({
   } satisfies CSSProperties
   const todayLabel = divisions?.todayLabel ?? ''
   const todayPrefix = todayLabel.startsWith('Hoy: ') ? 'Hoy: ' : ''
-  const isCreate = mode === 'create'
 
   return (
     <div className="tbe-overlay">
@@ -665,33 +688,72 @@ function BoardEditDialogBody({
                   </div>
                 </div>
                 <div className="tbe-field-block">
-                  <span id={`${ids}-sday`} className="tbe-label">Empiezan el</span>
-                  <div role="radiogroup" aria-labelledby={`${ids}-sday`} className="tbe-quick-row" onKeyDown={handleRadioGroupKeys}>
-                    {DAYS.slice(0, 5).map(([short, full], index) => {
-                      const checked = plan.sprintStartWeekday === index
+                  <label htmlFor={`${ids}-sdate`} className="tbe-label">Un sprint empieza el</label>
+                  <div className="tbe-field tbe-field--38">
+                    <input
+                      id={`${ids}-sdate`}
+                      type="date"
+                      className="tbe-input tbe-input--date"
+                      value={sprintAnchor?.date ?? ''}
+                      disabled={!sprintAnchor}
+                      required
+                      onChange={(event) => {
+                        // Empty while the person is still typing the date.
+                        if (event.target.value) updateSprintAnchor({ date: event.target.value })
+                      }}
+                    />
+                  </div>
+                  <span className="tbe-hint">{sprints?.yearNote ?? '\u00a0'}</span>
+                  {plan.sprintAnchor ? (
+                    <button type="button" className="tbe-link" onClick={() => updatePlan({ sprintAnchor: null }, 'sprint')}>
+                      Volver a calcularlos por el año
+                    </button>
+                  ) : null}
+                </div>
+                <div className="tbe-field-block">
+                  <span className="tbe-label">Ese sprint es el número</span>
+                  <Stepper
+                    bump={undefined}
+                    decLabel="Bajar el número del sprint"
+                    incLabel="Subir el número del sprint"
+                    canDec={sprintAnchor !== null && sprintAnchor.number > MIN_SPRINT_NUMBER}
+                    canInc={sprintAnchor !== null && sprintAnchor.number < MAX_SPRINT_NUMBER}
+                    onDec={() => sprintAnchor && updateSprintAnchor({ number: sprintAnchor.number - 1 })}
+                    onInc={() => sprintAnchor && updateSprintAnchor({ number: sprintAnchor.number + 1 })}
+                  >
+                    <SprintNumberInput
+                      value={sprintAnchor?.number ?? null}
+                      onChange={(number) => updateSprintAnchor({ number })}
+                    />
+                  </Stepper>
+                </div>
+                <div className="tbe-field-block">
+                  <span id={`${ids}-srestart`} className="tbe-label">La numeración vuelve a 1</span>
+                  <div role="radiogroup" aria-labelledby={`${ids}-srestart`} className="tbe-quick-row" onKeyDown={handleRadioGroupKeys}>
+                    {SPRINT_RESTARTS.map((restart, index) => {
+                      const checked = sprintAnchor?.restart === restart
                       return (
                         <button
-                          key={full}
+                          key={restart}
                           type="button"
                           role="radio"
                           aria-checked={checked}
-                          aria-label={full}
-                          tabIndex={radioTabIndex(checked, index, plan.sprintStartWeekday <= 4)}
-                          className={`tbe-chip tbe-chip--weekday${checked ? ' is-on' : ''}`}
-                          onClick={() => updatePlan({ sprintStartWeekday: index }, 'sprint')}
+                          disabled={!sprintAnchor}
+                          tabIndex={radioTabIndex(checked, index, sprintAnchor !== null)}
+                          className={`tbe-chip tbe-chip--choice${checked ? ' is-on' : ''}`}
+                          onClick={() => updateSprintAnchor({ restart })}
                         >
-                          {short}
+                          {restartLabels[restart]}
                         </button>
                       )
                     })}
                   </div>
-                  <span className="tbe-hint">{sprints?.yearNote ?? ' '}</span>
                 </div>
               </div>
               <div key={`sprints-${bumps.sprint ?? 0}`} className={`tbe-sprint-list${bumps.sprint ? ' tbe-rise' : ''}`}>
                 {(sprints?.rows ?? []).map((row) => (
-                  <div key={`${row.badgeKind}-${row.number}`} className={`tbe-sprint-row tbe-sprint-row--${row.badgeKind}`}>
-                    <span className="tbe-sprint-number">{row.number}</span>
+                  <div key={row.range} className={`tbe-sprint-row tbe-sprint-row--${row.badgeKind}`}>
+                    <span className="tbe-sprint-number">{row.number || '–'}</span>
                     <span className="tbe-sprint-text">
                       <span className="tbe-sprint-label">{row.label}</span>
                       <span className="tbe-sprint-range">{row.range}</span>
@@ -859,6 +921,29 @@ function BoardEditDialogBody({
         </div>
       </div>
     </div>
+  )
+}
+
+/** Number of the sprint, typed or stepped. An empty or impossible draft is not sent. */
+function SprintNumberInput({ value, onChange }: { value: number | null; onChange: (value: number) => void }) {
+  const [draft, setDraft] = useState<string | null>(null)
+  return (
+    <input
+      type="text"
+      inputMode="numeric"
+      className="tbe-stepper-value tbe-stepper-input"
+      aria-label="Número del sprint"
+      maxLength={3}
+      disabled={value === null}
+      value={draft ?? value ?? ''}
+      onChange={(event) => {
+        const digits = event.target.value.replace(/\D/g, '')
+        setDraft(digits)
+        const number = Number(digits)
+        if (number >= MIN_SPRINT_NUMBER && number <= MAX_SPRINT_NUMBER) onChange(number)
+      }}
+      onBlur={() => setDraft(null)}
+    />
   )
 }
 

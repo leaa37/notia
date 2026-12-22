@@ -25,6 +25,9 @@ const MAX_LABEL_CHARS: usize = 80;
 const MAX_PREFIX_CHARS: usize = 4;
 const MINUTES_PER_DAY: u16 = 24 * 60;
 const STEP_MINUTES: u16 = 30;
+const MAX_SPRINT_NUMBER: u32 = 999;
+/// Years a sprint can be anchored in.
+const SPRINT_YEARS: std::ops::RangeInclusive<i16> = 1970..=2999;
 /// A year holds at most this many work days: loops over days stop there.
 const MAX_SCAN_DAYS: i64 = 4 * 366;
 
@@ -40,6 +43,26 @@ const WEEKDAYS_LONG: [&str; 7] = ["lunes", "martes", "miércoles", "jueves", "vi
 // Settings
 // ---------------------------------------------------------------------------
 
+/// When the numbers of the sprints start again from 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SprintRestart {
+    Never,
+    Year,
+    Division,
+}
+
+/// A sprint the person knows: the day it starts and its number. The others
+/// follow it, back and forth, one right after the other.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SprintAnchorDto {
+    /// `YYYY-MM-DD`.
+    pub date: String,
+    pub number: u32,
+    pub restart: SprintRestart,
+}
+
 /// Workday, sprints and divisions of a board. Missing keys take the
 /// defaults: 09:00–18:00 Monday to Friday, two-week sprints from Monday and
 /// four «Q» divisions from January.
@@ -52,8 +75,10 @@ pub struct TaskBoardPlanDto {
     /// Monday first.
     pub work_days: [bool; 7],
     pub sprint_weeks: u8,
-    /// 0 is Monday, 4 is Friday.
+    /// 0 is Monday, 4 is Friday. Only used without `sprint_anchor`.
     pub sprint_start_weekday: u8,
+    /// Without it the sprints are counted from the start of each year.
+    pub sprint_anchor: Option<SprintAnchorDto>,
     pub divisions_per_year: u8,
     pub division_prefix: String,
     pub year_start_month: u8,
@@ -67,6 +92,7 @@ impl Default for TaskBoardPlanDto {
             work_days: [true, true, true, true, true, false, false],
             sprint_weeks: 2,
             sprint_start_weekday: 0,
+            sprint_anchor: None,
             divisions_per_year: 4,
             division_prefix: "Q".to_string(),
             year_start_month: 1,
@@ -105,6 +131,14 @@ impl TaskBoardPlanDto {
         if self.sprint_start_weekday > 4 {
             return Err(invalid("Los sprints empiezan de lunes a viernes."));
         }
+        if let Some(anchor) = &self.sprint_anchor {
+            if anchor.start().is_none() {
+                return Err(invalid("La fecha en que empieza el sprint no es válida."));
+            }
+            if !(1..=MAX_SPRINT_NUMBER).contains(&anchor.number) {
+                return Err(invalid(format!("El número del sprint va de 1 a {MAX_SPRINT_NUMBER}.")));
+            }
+        }
         if !(1..=12).contains(&self.divisions_per_year) {
             return Err(invalid("El año se divide en 1 a 12 partes."));
         }
@@ -129,6 +163,23 @@ impl TaskBoardPlanDto {
 
     fn prefix(&self) -> &str {
         self.division_prefix.trim()
+    }
+
+    fn sprint_days(&self) -> i64 {
+        i64::from(self.sprint_weeks.clamp(1, 8)) * 7
+    }
+
+    /// The anchor with its date read; none when it was never set or a file
+    /// edited by hand left it unreadable.
+    fn anchored(&self) -> Option<(&SprintAnchorDto, Date)> {
+        let anchor = self.sprint_anchor.as_ref()?;
+        Some((anchor, anchor.start()?))
+    }
+}
+
+impl SprintAnchorDto {
+    fn start(&self) -> Option<Date> {
+        self.date.trim().parse::<Date>().ok().filter(|date| SPRINT_YEARS.contains(&date.year()))
     }
 }
 
@@ -456,14 +507,44 @@ pub fn division_unit(count: u8) -> &'static str {
 // Sprints
 // ---------------------------------------------------------------------------
 
-/// Sprints of a fiscal year: the first starts on the first sprint weekday
-/// of the year and the numbering restarts each year. The last one ends the
-/// day before the first sprint of the next year.
+/// The sprint `steps` places after the anchored one. Every sprint lasts the
+/// same, also across years. Those before the first one have number 0.
+fn anchored_sprint(plan: &TaskBoardPlanDto, anchor: &SprintAnchorDto, anchor_start: Date, steps: i64) -> CalendarSpan {
+    let length = plan.sprint_days();
+    let start = add_days(anchor_start, steps * length);
+    // First day of the period that restarts the numbers.
+    let period = |date: Date| match anchor.restart {
+        SprintRestart::Never => None,
+        SprintRestart::Year => Some(fiscal_year_start(plan, fiscal_year_of(plan, date))),
+        SprintRestart::Division => Some(division_at(plan, date).start),
+    };
+    let number = match period(start) {
+        Some(first_day) if Some(first_day) != period(anchor_start) => days_between(first_day, start) / length + 1,
+        _ => i64::from(anchor.number) + steps,
+    };
+    CalendarSpan {
+        number: u32::try_from(number).unwrap_or(0),
+        year: fiscal_year_of(plan, start),
+        start,
+        end: add_days(start, length - 1),
+    }
+}
+
+/// Sprints that start in a fiscal year. Without an anchor the first starts
+/// on the first sprint weekday of the year, the numbering restarts each year
+/// and the last one ends the day before the first sprint of the next year.
 pub fn sprints_of_year(plan: &TaskBoardPlanDto, year: i16) -> Vec<CalendarSpan> {
+    if let Some((anchor, anchor_start)) = plan.anchored() {
+        let length = plan.sprint_days();
+        let steps_until = |day: Date| (days_between(anchor_start, day) + length - 1).div_euclid(length);
+        return (steps_until(fiscal_year_start(plan, year))..steps_until(fiscal_year_start(plan, year + 1)))
+            .map(|steps| anchored_sprint(plan, anchor, anchor_start, steps))
+            .collect();
+    }
     let weekday = weekday_from_index(plan.sprint_start_weekday);
     let first = first_weekday_on_or_after(fiscal_year_start(plan, year), weekday);
     let next_first = first_weekday_on_or_after(fiscal_year_start(plan, year + 1), weekday);
-    let length = i64::from(plan.sprint_weeks.clamp(1, 8)) * 7;
+    let length = plan.sprint_days();
     let mut sprints = Vec::new();
     let mut start = first;
     let mut number = 1;
@@ -477,6 +558,10 @@ pub fn sprints_of_year(plan: &TaskBoardPlanDto, year: i16) -> Vec<CalendarSpan> 
 }
 
 pub fn sprint_at(plan: &TaskBoardPlanDto, date: Date) -> CalendarSpan {
+    if let Some((anchor, anchor_start)) = plan.anchored() {
+        let steps = days_between(anchor_start, date).div_euclid(plan.sprint_days());
+        return anchored_sprint(plan, anchor, anchor_start, steps);
+    }
     let year = fiscal_year_of(plan, date);
     [year, year - 1]
         .into_iter()
@@ -504,7 +589,39 @@ pub fn sprints_between(plan: &TaskBoardPlanDto, start: Date, end: Date) -> Vec<C
 
 /// «Sprint 21».
 pub fn sprint_label(sprint: &CalendarSpan) -> String {
-    format!("Sprint {}", sprint.number)
+    match sprint.number {
+        0 => "Sprint previo".to_string(),
+        number => format!("Sprint {number}"),
+    }
+}
+
+/// «Sprint 21», or «Sprint 6 · Q3» when the numbers restart each division.
+pub fn sprint_title(plan: &TaskBoardPlanDto, sprint: &CalendarSpan) -> String {
+    match plan.anchored() {
+        Some((SprintAnchorDto { restart: SprintRestart::Division, .. }, _)) => {
+            format!("{} · {}", sprint_label(sprint), division_label(plan, &division_at(plan, sprint.start)))
+        }
+        _ => sprint_label(sprint),
+    }
+}
+
+/// What the sprints are counted from: the anchor, or the calculated sprint
+/// of `date` for a board that has none.
+pub fn effective_sprint_anchor(plan: &TaskBoardPlanDto, date: Date) -> SprintAnchorDto {
+    if let Some((anchor, _)) = plan.anchored() {
+        return anchor.clone();
+    }
+    let sprint = sprint_at(plan, date);
+    SprintAnchorDto { date: sprint.start.to_string(), number: sprint.number, restart: SprintRestart::Year }
+}
+
+/// The anchor moved to another weekday (0 is Monday) of its same week.
+pub fn anchor_on_weekday(anchor: &SprintAnchorDto, weekday: u8) -> SprintAnchorDto {
+    let date = anchor.start().map_or_else(
+        || anchor.date.clone(),
+        |start| add_days(start, i64::from(weekday) - i64::from(start.weekday().to_monday_zero_offset())).to_string(),
+    );
+    SprintAnchorDto { date, ..anchor.clone() }
 }
 
 // ---------------------------------------------------------------------------
@@ -690,6 +807,11 @@ pub struct WorkdayPresetDto {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SprintsPreviewDto {
+    /// The sprint the others are counted from: the one the person set, or
+    /// the current one while they are calculated from the year.
+    pub anchor: SprintAnchorDto,
+    /// The person set no sprint: they are calculated from the year.
+    pub automatic: bool,
     pub weeks_label: String,
     pub year_note: String,
     pub rows: Vec<SprintRowDto>,
@@ -816,7 +938,7 @@ pub fn plan_preview(
             let next_year = sprint.year != current.year && kind != "current";
             SprintRowDto {
                 number: sprint.number,
-                label: sprint_label(sprint),
+                label: sprint_title(plan, sprint),
                 range: date_range(sprint.start, sprint.end),
                 badge_kind: if next_year { "next-year" } else { kind }.to_string(),
                 badge: if next_year { "Año siguiente" } else { badge }.to_string(),
@@ -824,9 +946,18 @@ pub fn plan_preview(
         })
         .collect();
     let weeks = plan.sprint_weeks;
+    let automatic = plan.anchored().is_none();
+    let starts_on = weekday_long(current.start.weekday().to_monday_zero_offset() as usize);
     let sprints = SprintsPreviewDto {
+        anchor: effective_sprint_anchor(plan, today),
+        automatic,
         weeks_label: if weeks == 1 { "semana".to_string() } else { "semanas".to_string() },
-        year_note: format!("{} sprints en el año · la numeración se reinicia con el año.", year_sprints.len()),
+        year_note: if automatic {
+            format!("{} sprints en el año · calculados desde el primer {starts_on} del año.", year_sprints.len())
+        } else {
+            let plural = if starts_on.ends_with('s') { "" } else { "s" };
+            format!("{} sprints en el año · empiezan los {starts_on}{plural}.", year_sprints.len())
+        },
         rows,
     };
 
@@ -851,7 +982,11 @@ pub fn plan_preview(
         unit: division_unit(plan.divisions_per_year).to_string(),
         year_label: format!("Año {}", fiscal_year_label(plan, year)),
         today_label: format!("Hoy: {}", division_label(plan, &current_division)),
-        sprint_label: format!(" · Sprint {} de {}", current.number, year_sprints.len()),
+        sprint_label: if automatic {
+            format!(" · {} de {}", sprint_label(&current), year_sprints.len())
+        } else {
+            format!(" · {}", sprint_label(&current))
+        },
         bars: divisions
             .iter()
             .map(|division| DivisionBarDto {
@@ -945,6 +1080,90 @@ mod tests {
         let current = sprint_at(&weekly, date(2026, 10, 19));
         assert_eq!((current.start, current.end), (date(2026, 10, 14), date(2026, 10, 20)));
         assert_eq!(next_sprint(&weekly, date(2026, 10, 19)).start, date(2026, 10, 21));
+    }
+
+    fn anchored(date: &str, number: u32, restart: SprintRestart) -> TaskBoardPlanDto {
+        TaskBoardPlanDto { sprint_anchor: Some(SprintAnchorDto { date: date.into(), number, restart }), ..plan() }
+    }
+
+    fn numbers(plan: &TaskBoardPlanDto, start: Date, end: Date) -> Vec<(u32, Date)> {
+        sprints_between(plan, start, end).into_iter().map(|sprint| (sprint.number, sprint.start)).collect()
+    }
+
+    #[test]
+    fn a_fixed_sprint_moves_the_others_and_crosses_the_year_whole() {
+        let fixed = anchored("2026-12-15", 26, SprintRestart::Year);
+        let current = sprint_at(&fixed, date(2026, 12, 22));
+        assert_eq!((current.number, current.start, current.end), (26, date(2026, 12, 15), date(2026, 12, 28)));
+        // The one that starts in December runs its two weeks into January.
+        let next = next_sprint(&fixed, date(2026, 12, 22));
+        assert_eq!((next.number, next.start, next.end), (27, date(2026, 12, 29), date(2027, 1, 11)));
+        assert_eq!(next_sprint(&fixed, next.start).number, 1);
+        // It also counts back, and every day belongs to one sprint.
+        assert_eq!(sprint_at(&fixed, date(2026, 12, 14)).number, 25);
+        let year = sprints_of_year(&fixed, 2026);
+        assert!(year.windows(2).all(|pair| add_days(pair[0].end, 1) == pair[1].start));
+        assert_eq!((year[0].start, year.last().unwrap().start), (date(2026, 1, 13), date(2026, 12, 29)));
+    }
+
+    #[test]
+    fn the_numbers_can_restart_each_division_or_never() {
+        let quarterly = anchored("2026-12-14", 6, SprintRestart::Division);
+        assert_eq!(
+            numbers(&quarterly, date(2026, 12, 1), date(2027, 1, 31)),
+            [
+                (5, date(2026, 11, 30)),
+                (6, date(2026, 12, 14)),
+                (7, date(2026, 12, 28)),
+                (1, date(2027, 1, 11)),
+                (2, date(2027, 1, 25)),
+            ]
+        );
+        assert_eq!(sprint_title(&quarterly, &sprint_at(&quarterly, date(2027, 1, 12))), "Sprint 1 · Q1");
+        let running = anchored("2026-12-14", 140, SprintRestart::Never);
+        assert_eq!(sprint_at(&running, date(2027, 1, 12)).number, 142);
+        assert_eq!(sprint_title(&running, &sprint_at(&running, date(2027, 1, 12))), "Sprint 142");
+        // Before the first one there is no number to give.
+        let first = anchored("2026-12-14", 1, SprintRestart::Never);
+        assert_eq!(sprint_label(&sprint_at(&first, date(2026, 12, 13))), "Sprint previo");
+    }
+
+    #[test]
+    fn a_fixed_sprint_needs_a_date_and_a_number_and_can_start_any_day() {
+        assert!(anchored("2026-12-19", 1, SprintRestart::Year).validate().is_ok());
+        assert!(anchored("", 1, SprintRestart::Year).validate().is_err());
+        assert!(anchored("0002-12-15", 1, SprintRestart::Year).validate().is_err());
+        assert!(anchored("2026-12-15", 0, SprintRestart::Year).validate().is_err());
+        assert!(anchored("2026-12-15", 1000, SprintRestart::Year).validate().is_err());
+        // Boards saved before keep their calculated sprints, and so does one
+        // whose file was left with a date that cannot be read.
+        let saved: TaskBoardPlanDto = serde_json::from_str(r#"{"sprintWeeks":2,"sprintStartWeekday":0}"#).unwrap();
+        assert_eq!(saved, plan());
+        let broken = anchored("ayer", 3, SprintRestart::Never);
+        assert_eq!(sprint_at(&broken, date(2026, 10, 19)), sprint_at(&plan(), date(2026, 10, 19)));
+    }
+
+    #[test]
+    fn the_preview_says_what_the_sprints_are_counted_from() {
+        let now = date(2026, 12, 22).at(10, 0, 0, 0);
+        let calculated = plan_preview("default", "#Laboral", &plan(), now).unwrap();
+        assert!(calculated.sprints.automatic);
+        assert_eq!(calculated.sprints.year_note, "26 sprints en el año · calculados desde el primer lunes del año.");
+        assert_eq!(
+            calculated.sprints.anchor,
+            SprintAnchorDto { date: "2026-12-21".into(), number: 26, restart: SprintRestart::Year }
+        );
+        // Saving what it shows changes nothing about the current sprint.
+        let kept = TaskBoardPlanDto { sprint_anchor: Some(calculated.sprints.anchor), ..plan() };
+        assert_eq!(sprint_at(&kept, date(2026, 12, 22)), sprint_at(&plan(), date(2026, 12, 22)));
+
+        let fixed = plan_preview("default", "#Laboral", &anchored("2026-12-15", 6, SprintRestart::Division), now).unwrap();
+        assert!(!fixed.sprints.automatic);
+        assert_eq!(fixed.sprints.anchor.date, "2026-12-15");
+        assert_eq!(fixed.sprints.rows[0].label, "Sprint 6 · Q4");
+        assert_eq!(fixed.sprints.rows[0].range, "15 dic – 28 dic");
+        assert_eq!(fixed.sprints.year_note, "26 sprints en el año · empiezan los martes.");
+        assert_eq!(fixed.divisions.sprint_label, " · Sprint 6");
     }
 
     #[test]

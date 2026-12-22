@@ -22,6 +22,7 @@ const PLAN: TaskBoardPlan = {
   workDays: [true, true, true, true, true, false, false],
   sprintWeeks: 2,
   sprintStartWeekday: 0,
+  sprintAnchor: null,
   divisionsPerYear: 4,
   divisionPrefix: 'Q',
   yearStartMonth: 1,
@@ -61,8 +62,10 @@ const PREVIEW: TaskBoardPlanPreview = {
     ],
   },
   sprints: {
+    anchor: { date: '2026-10-12', number: 21, restart: 'year' },
+    automatic: true,
     weeksLabel: 'semanas',
-    yearNote: '26 sprints en el año · la numeración se reinicia con el año.',
+    yearNote: '26 sprints en el año · calculados desde el primer lunes del año.',
     rows: [
       { number: 21, label: 'Sprint 21', range: '12 oct – 25 oct', badgeKind: 'current', badge: 'Actual' },
       { number: 22, label: 'Sprint 22', range: '26 oct – 8 nov', badgeKind: 'next', badge: 'Siguiente' },
@@ -139,12 +142,10 @@ describe('BoardEditDialog', () => {
     expect(screen.getByText('Q4: 1 oct – 31 dic')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: 'Alargar sprint' }))
-    fireEvent.click(screen.getByRole('radio', { name: 'Miércoles' }))
     fireEvent.click(screen.getByRole('button', { name: 'Meses' }))
     await waitFor(() => expect(lastPreviewRequest()?.plan).toEqual({
       ...PLAN,
       sprintWeeks: 3,
-      sprintStartWeekday: 2,
       divisionsPerYear: 12,
     }))
   })
@@ -195,6 +196,44 @@ describe('BoardEditDialog', () => {
     expect(onSave.mock.calls[0][0]).toEqual({ name: 'Oficina', color: '#A78BFA', contexto: '#Estudiantil', plan: PLAN })
     expect(await screen.findByText('Guardado')).toBeTruthy()
     expect(screen.queryByText('Cambios sin guardar')).toBeNull()
+  })
+
+  it('sets the day, the number and the restart of a sprint, and goes back to the calculated ones', async () => {
+    renderDialog()
+    const date = await screen.findByLabelText<HTMLInputElement>('Un sprint empieza el')
+    // Until the person changes something it shows what Rust calculated.
+    await waitFor(() => expect(date.value).toBe('2026-10-12'))
+    expect(lastPreviewRequest()?.plan.sprintAnchor).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Volver a calcularlos por el año' })).toBeNull()
+
+    fireEvent.change(date, { target: { value: '2026-10-14' } })
+    await waitFor(() => expect(lastPreviewRequest()?.plan.sprintAnchor).toEqual({ date: '2026-10-14', number: 21, restart: 'year' }))
+
+    const number = screen.getByRole<HTMLInputElement>('textbox', { name: 'Número del sprint' })
+    fireEvent.change(number, { target: { value: '' } })
+    expect(number.value).toBe('')
+    fireEvent.change(number, { target: { value: '6' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Subir el número del sprint' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Cada Q' }))
+    await waitFor(() => expect(lastPreviewRequest()?.plan.sprintAnchor).toEqual({ date: '2026-10-14', number: 7, restart: 'division' }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Volver a calcularlos por el año' }))
+    await waitFor(() => expect(lastPreviewRequest()?.plan).toEqual(PLAN))
+  })
+
+  it('closes once the board is created and stays open while it cannot be', async () => {
+    const onSave = vi.fn<(value: SaveValue) => Promise<void>>()
+      .mockRejectedValueOnce(new Error('Ya existe un tablero con ese nombre.'))
+      .mockResolvedValueOnce(undefined)
+    const { onClose } = renderDialog({ mode: 'create', board: null, onSave })
+    fireEvent.change(screen.getByRole('textbox', { name: 'Nombre del tablero' }), { target: { value: 'Casa' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Crear tablero' }))
+    expect(await screen.findByText('Ya existe un tablero con ese nombre.')).toBeTruthy()
+    expect(onClose).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Crear tablero' }))
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(onSave).toHaveBeenCalledTimes(2)
   })
 
   it('stays open with the error when saving fails', async () => {

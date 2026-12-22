@@ -75,7 +75,7 @@ describe('TaskKanbanView columns', () => {
   it('renders a column per state with its count and buttons', () => {
     const { column, cardOrder } = renderBoard()
     const regions = screen.getAllByRole('region').map((node) => node.getAttribute('aria-label'))
-    expect(regions).toEqual(['Pendiente', 'En progreso, plegada', 'Bloqueado', 'Completado', 'Cancelado, plegada'])
+    expect(regions).toEqual(['Pendiente', 'En progreso', 'Bloqueado', 'Completado', 'Cancelado'])
     const pending = column('Pendiente')
     expect(pending.getAttribute('data-state')).toBe('pending')
     expect(within(pending).getByText('3')).toBeTruthy()
@@ -86,8 +86,9 @@ describe('TaskKanbanView columns', () => {
     expect(within(column('Completado')).queryByRole('button', { name: /Agregar tarea/ })).toBeNull()
   })
 
-  it('starts empty columns collapsed and expands them', () => {
-    const { onToggleCollapsed } = renderBoard()
+  it('keeps the empty columns open and expands the ones the person folded', () => {
+    const { onToggleCollapsed, column } = renderBoard({ collapsed: { 'in-progress': true } })
+    expect(within(column('Cancelado')).getByText('Soltá una tarea acá')).toBeTruthy()
     const collapsed = screen.getByRole('region', { name: 'En progreso, plegada' })
     fireEvent.click(within(collapsed).getByRole('button', { name: 'Expandir En progreso' }))
     expect(onToggleCollapsed).toHaveBeenCalledWith('in-progress', false)
@@ -173,7 +174,7 @@ describe('TaskKanbanView drag and drop', () => {
   })
 
   it('expands a collapsed column a card is dropped on', () => {
-    const { onIntent, onToggleCollapsed } = renderBoard()
+    const { onIntent, onToggleCollapsed } = renderBoard({ collapsed: { 'in-progress': true } })
     fireEvent.dragStart(screen.getByRole('article', { name: 'B' }))
     const collapsed = screen.getByRole('region', { name: 'En progreso, plegada' })
     fireEvent.dragOver(collapsed)

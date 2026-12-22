@@ -5,6 +5,17 @@
  * values; it never computes dates, slack or work order.
  */
 
+/** When the numbers of the sprints go back to 1. */
+export type SprintRestart = 'never' | 'year' | 'division'
+
+/** A sprint the person knows; Rust counts the others from it. */
+export interface SprintAnchor {
+  /** `YYYY-MM-DD`. */
+  date: string
+  number: number
+  restart: SprintRestart
+}
+
 /** Workday, sprints and divisions of a board (`TaskBoardPlanDto`). */
 export interface TaskBoardPlan {
   /** Minutes since midnight, in steps of 30. */
@@ -13,8 +24,10 @@ export interface TaskBoardPlan {
   /** Monday first. */
   workDays: [boolean, boolean, boolean, boolean, boolean, boolean, boolean]
   sprintWeeks: number
-  /** 0 is Monday, 4 is Friday. */
+  /** 0 is Monday, 4 is Friday. Only used without `sprintAnchor`. */
   sprintStartWeekday: number
+  /** Null while the sprints are calculated from the start of the year. */
+  sprintAnchor: SprintAnchor | null
   divisionsPerYear: number
   divisionPrefix: string
   yearStartMonth: number
@@ -86,6 +99,9 @@ export interface TaskBoardPlanPreview {
     presets: WorkdayPreset[]
   }
   sprints: {
+    /** The sprint the person set, or the current one while they are calculated. */
+    anchor: SprintAnchor
+    automatic: boolean
     weeksLabel: string
     yearNote: string
     rows: Array<{

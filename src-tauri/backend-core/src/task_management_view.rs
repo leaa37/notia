@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::task_board_plan::{
     date_range, date_time_label, day_month, days_between, division_at, division_label, division_title,
     division_with_offset, divisions_of_year, fiscal_year_label, hours_label, month_long, next_sprint,
-    sprint_at, sprints_between, weekday_day_month, weekday_short, CalendarSpan,
+    sprint_at, sprint_label, sprint_title, sprints_between, weekday_day_month, weekday_short, CalendarSpan,
 };
 use crate::task_manager_tools::TaskState;
 use crate::task_planner::{
@@ -703,9 +703,12 @@ fn division_picker(context: &Context, offset: i32, current: &CalendarSpan) -> Di
 fn sprints_title(sprints: &[CalendarSpan]) -> String {
     match sprints {
         [] => String::new(),
-        [only] => format!("Sprint {}", only.number),
-        [first, .., last] if last.number > first.number => format!("Sprints {}–{}", first.number, last.number),
-        [first, .., last] => format!("Sprint {} → {}", first.number, last.number),
+        [only] => sprint_label(only),
+        [first, .., last] if first.number > 0 && last.number > first.number => {
+            format!("Sprints {}–{}", first.number, last.number)
+        }
+        [_, .., last] if last.number == 0 => "Sprints previos".to_string(),
+        [first, .., last] => format!("{} → {}", sprint_label(first), last.number),
     }
 }
 
@@ -911,7 +914,9 @@ fn gantt(
                     SprintBandKind::Next => " · siguiente",
                     SprintBandKind::Other => "",
                 };
-                format!("Sprint {}{suffix}", sprint.number)
+                format!("{}{suffix}", sprint_label(sprint))
+            } else if sprint.number == 0 {
+                "S–".to_string()
             } else {
                 format!("S{}", sprint.number)
             };
@@ -919,7 +924,7 @@ fn gantt(
                 x: timeline.day_x(from) + SPRINT_INSET_PX,
                 width,
                 label,
-                tooltip: format!("Sprint {} · {}", sprint.number, date_range(sprint.start, sprint.end)),
+                tooltip: format!("{} · {}", sprint_title(settings, sprint), date_range(sprint.start, sprint.end)),
                 kind,
             }
         })

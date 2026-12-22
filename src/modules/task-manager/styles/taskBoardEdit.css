@@ -264,6 +264,31 @@
   font-size: 14px;
 }
 
+.tbe-input--date {
+  font-variant-numeric: tabular-nums;
+  color-scheme: dark;
+}
+
+.notia-theme-light .tbe-input--date {
+  color-scheme: light;
+}
+
+.tbe-link {
+  align-self: flex-start;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--tm-teal);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+@media (hover: hover) {
+  .tbe-link:hover {
+    text-decoration: underline;
+  }
+}
+
 .tbe-input::placeholder {
   color: var(--tm-muted);
 }
@@ -492,7 +517,7 @@
   padding: 0 11px;
 }
 
-.tbe-chip--weekday {
+.tbe-chip--choice {
   flex: 1;
   height: 38px;
   border-radius: 9px;
@@ -711,6 +736,22 @@
   font-family: var(--tareas-font-display);
   font-size: 17px;
   font-weight: 600;
+}
+
+.tbe-stepper-input {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--tm-text);
+  text-align: center;
+}
+
+.tbe-stepper-box:focus-within {
+  border-color: var(--tm-teal);
 }
 
 .tbe-stepper-unit {
@@ -1114,7 +1155,7 @@
   .tbe-new-context,
   .tbe-chip--preset,
   .tbe-chip--quick,
-  .tbe-chip--weekday {
+  .tbe-chip--choice {
     min-height: 44px;
     height: 44px;
   }
@@ -1128,6 +1169,10 @@
   .tbe-chip--preset,
   .tbe-chip--quick {
     border-radius: 22px;
+  }
+
+  .tbe-link {
+    min-height: 44px;
   }
 
   .tbe-confirm {
