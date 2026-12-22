@@ -100,7 +100,7 @@ export function MeetingReadyPanel({
     {
       id: 'system' as const,
       name: 'Audio de la computadora',
-      device: systemAudioSupported ? 'Salida predeterminada · captura nativa' : 'Disponible solo en Windows',
+      device: systemAudioSupported ? 'Salida predeterminada · captura nativa' : 'Disponible solo en Windows y Linux',
       icon: MonitorSpeaker,
       available: systemAudioSupported,
       levels: levels.system,
@@ -178,8 +178,8 @@ export function MeetingReadyPanel({
 
         <div className="notia-meeting-setup-footer">
           <p>{systemAudioSupported
-            ? 'Notia mezcla ambas fuentes internamente. No requiere dispositivos virtuales ni cambiar la entrada de Windows; los dispositivos elegidos también se usan para el dictado.'
-            : 'En este dispositivo Notia graba el micrófono; el audio interno de otras aplicaciones solo se captura en Windows.'}</p>
+            ? 'Notia mezcla ambas fuentes internamente. No requiere dispositivos virtuales ni cambiar la entrada del sistema; los dispositivos elegidos también se usan para el dictado.'
+            : 'En este dispositivo Notia graba el micrófono; el audio interno de otras aplicaciones solo se captura en Windows y Linux.'}</p>
           <button type="button" className="notia-meeting-chip-button" aria-pressed={isChecking} onClick={onToggleCheck}>
             <Activity size={14} aria-hidden="true" />
             {isChecking ? 'Detener prueba' : 'Probar audio'}

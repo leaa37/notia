@@ -2,10 +2,13 @@ import { useCallback, useEffect, useState } from 'react'
 import { Workflow, Zap } from 'lucide-react'
 import type { NotiaLibrary } from '../../../types/notia'
 import { useAiTasks } from '../hooks/useAiTasks'
-import { useAiTaskThinking } from '../hooks/useAiTaskThinking'
-import { aiTasksErrorMessage, answerAiTask, cancelAiTask, deleteAiTask, resumeAiTask } from '../services/aiTasksService'
+import { useAppDispatch } from '../../../store/hooks'
+import { setRightChatPanelOpen } from '../../../features/ui/uiSlice'
+import { aiTasksErrorMessage, answerAiTask, cancelAiTask, deleteAiTask, pauseAiTask, resumeAiTask, setAiTaskStepPause } from '../services/aiTasksService'
+import { getAiTaskChatFocus, setAiTaskChatFocus } from '../services/aiTaskChatFocus'
 import type { AiTaskAnswer, AiTaskCard } from '../types/aiTasksTypes'
 import { AiTaskDetailPanel } from './AiTaskDetailPanel'
+import { AiTaskLiveThinking } from './AiTaskThinkingBlock'
 import '../styles/aiTasks.css'
 
 const TOAST_DURATION_MS = 6000
@@ -34,7 +37,14 @@ function TaskCardView({ task, selected, onOpen }: { task: AiTaskCard; selected: 
  * el agente; acá se siguen, se aprueban, se cancelan, se reanudan y se borran.
  */
 export function AiTasksView({ library }: { library: NotiaLibrary }) {
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const dispatch = useAppDispatch()
+  // Coming back to the tab reopens the task the side chat talks about.
+  const [selectedId, setSelectedId] = useState<string | null>(() => {
+    const chatFocus = getAiTaskChatFocus()
+    return chatFocus && chatFocus.libraryId === library.id ? chatFocus.taskId : null
+  })
+  // The part of the workflow the side chat talks about, within the open task.
+  const [focus, setFocus] = useState<{ taskId: string; node: string | null } | null>(null)
   const [busy, setBusy] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
   const { tasks, detail, status, loadError, reload } = useAiTasks(library, selectedId)
@@ -59,7 +69,19 @@ export function AiTasksView({ library }: { library: NotiaLibrary }) {
   }, [reload])
 
   const selected = detail && detail.id === selectedId ? detail : null
-  const thinking = useAiTaskThinking(library, selected)
+  const focusedNode = focus && focus.taskId === selected?.id && selected.nodes.some((node) => node.id === focus.node) ? focus.node : null
+  const focusedLabel = selected?.nodes.find((node) => node.id === focusedNode)?.label ?? 'Toda la tarea'
+
+  // The side chat follows the open task and the part tapped.
+  // Leaving the tab keeps it, so the chat and the selection survive the switch.
+  useEffect(() => {
+    if (!selected && selectedId) return
+    setAiTaskChatFocus(selected ? { libraryId: library.id, taskId: selected.id, taskTitle: selected.title, node: focusedNode, nodeLabel: focusedLabel } : null)
+  }, [library.id, selected, selectedId, focusedNode, focusedLabel])
+
+  const focusNode = useCallback((node: string | null) => {
+    if (selectedId) setFocus({ taskId: selectedId, node })
+  }, [selectedId])
 
   return (
     <main className="notia-main ai-tasks-view" data-has-selection={Boolean(selectedId)}>
@@ -88,11 +110,16 @@ export function AiTasksView({ library }: { library: NotiaLibrary }) {
           {selected ? (
             <AiTaskDetailPanel
               task={selected}
-              thinking={thinking}
+              thinking={<AiTaskLiveThinking library={library} task={selected} />}
               busy={busy}
+              focusedNode={focusedNode}
+              onFocusNode={focusNode}
+              onOpenChat={() => dispatch(setRightChatPanelOpen(true))}
               onBack={() => setSelectedId(null)}
               onAnswer={(approvalId: string, answer: AiTaskAnswer) => { void run(() => answerAiTask(library, selected.id, approvalId, answer)) }}
               onCancel={() => { void run(() => cancelAiTask(library, selected.id)) }}
+              onPause={() => { void run(() => pauseAiTask(library, selected.id)) }}
+              onStepPause={(stepId: string, pause: boolean) => { void run(() => setAiTaskStepPause(library, selected.id, stepId, pause)) }}
               onResume={() => { void run(() => resumeAiTask(library, selected.id)) }}
               onDelete={() => { void run(() => deleteAiTask(library, selected.id), () => setSelectedId(null)) }}
             />

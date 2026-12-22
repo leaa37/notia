@@ -7,6 +7,8 @@ use super::error::BackendError;
 pub const MAX_UNIQUE_WEB_SEARCHES: usize = 6;
 const MAX_QUERY_CHARS: usize = 240;
 const MAX_RESULTS: u32 = 10;
+/// SearXNG categories the agent may search; the first is the default.
+pub const WEB_SEARCH_CATEGORIES: [&str; 4] = ["general", "news", "science", "it"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -15,6 +17,8 @@ pub struct WebSearchRequest {
     pub max_results: u32,
     pub freshness: String,
     pub domains: Vec<String>,
+    /// SearXNG category: `general`, `news`, `science` or `it`.
+    pub category: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,7 +120,23 @@ pub fn sanitize_web_search_request(
             }
         },
         domains,
+        category: WEB_SEARCH_CATEGORIES[0].to_string(),
     })
+}
+
+impl WebSearchRequest {
+    /// The same search in a category of [`WEB_SEARCH_CATEGORIES`]; none
+    /// keeps `general`.
+    pub fn with_category(mut self, category: Option<&str>) -> Result<Self, BackendError> {
+        if let Some(category) = category.map(str::trim).filter(|category| !category.is_empty()) {
+            let category = category.to_ascii_lowercase();
+            if !WEB_SEARCH_CATEGORIES.contains(&category.as_str()) {
+                return Err(BackendError::invalid_input("La categoría de búsqueda web no es válida."));
+            }
+            self.category = category;
+        }
+        Ok(self)
+    }
 }
 
 fn valid_domain(domain: &str) -> bool {
@@ -135,11 +155,12 @@ fn valid_domain(domain: &str) -> bool {
 
 pub fn web_search_key(request: &WebSearchRequest) -> String {
     format!(
-        "{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}",
         request.query.to_lowercase(),
         request.max_results,
         request.freshness,
-        request.domains.join(",")
+        request.domains.join(","),
+        request.category
     )
 }
 
@@ -240,6 +261,12 @@ mod tests {
         let mut tracker = WebSearchTracker::default();
         assert_eq!(tracker.reserve(&request), WebSearchReservation::New);
         assert_eq!(tracker.reserve(&request), WebSearchReservation::Duplicate);
+        // The same query in another category is another search.
+        let news = request.clone().with_category(Some(" News ")).expect("category");
+        assert_eq!(news.category, "news");
+        assert_eq!(tracker.reserve(&news), WebSearchReservation::New);
+        assert_eq!(request.clone().with_category(None).unwrap().category, "general");
+        assert!(request.with_category(Some("images")).is_err());
     }
 
     #[test]

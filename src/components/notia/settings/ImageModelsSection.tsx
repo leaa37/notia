@@ -69,7 +69,7 @@ export function ImageModelsSection() {
     return (
       <SettingsCard>
         <div className="notia-settings-empty">
-          Las imágenes se generan en la PC con Windows. Desde el celular, conectate a ella como cliente y pedíselas al asistente.
+          Las imágenes se generan en una computadora con Windows o Linux. Desde el celular, conectate a ella como cliente y pedíselas al asistente.
         </div>
       </SettingsCard>
     )

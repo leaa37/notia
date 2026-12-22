@@ -13,6 +13,7 @@ En esta carpeta viven los scripts Python que el asistente usa como herramientas.
 """
 ---
 description: Convierte un CSV de la biblioteca en una tabla Markdown.
+readonly: true
 parameters:
   - path (string, requerido): ruta del CSV dentro de la biblioteca
   - delimiter (string): separador; por defecto ","
@@ -31,6 +32,8 @@ print(json.dumps({"tabla": "\n".join(tabla)}, ensure_ascii=False))
 ```
 
 Los tipos de parámetro son `string`, `number`, `integer`, `boolean`, `array` y `object`; `requerido` marca los obligatorios.
+
+`readonly: true` dice que el script solo lee (no cambia archivos, no manda mensajes ni toca servicios). Solo esos scripts los pueden correr el Planificador y el Review de las Tareas IA, que no cambian nada.
 
 ## Cómo corre
 

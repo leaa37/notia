@@ -27,6 +27,10 @@ pub const LEASE_TTL_MS: i64 = 90 * 1000;
 pub const FOREIGN_RUN_TIMEOUT_MS: i64 = 6 * 60 * 60 * 1000;
 
 pub const SKIP_OVERLAP: &str = "La ejecución anterior seguía en curso.";
+pub const SKIP_JUST_RAN: &str = "Ya había corrido hace unos minutos.";
+/// A recurring occurrence is skipped when the action finished a run this
+/// recently (a manual run, a retry): it would repeat the same work.
+pub const JUST_RAN_MS: i64 = 10 * 60 * 1000;
 pub const SKIP_MISSED_ONCE: &str = "Venció con Notia cerrada hace más de una hora.";
 pub const SKIP_MISSED_RECURRING: &str = "Notia no estaba abierta a esa hora.";
 pub const INTERRUPTED: &str = "Se interrumpió: Notia se cerró antes de terminar.";
@@ -51,6 +55,9 @@ pub fn plan_action(action: &AiAction, runs: &[AiActionRun], last_check_ms: Optio
         .map(|run| run.scheduled_for_ms)
         .collect::<HashSet<_>>();
     let busy = mine.iter().any(|run| run.status.is_active());
+    let just_ran = mine
+        .iter()
+        .any(|run| run.status == RunStatus::Success && run.finished_at_ms.is_some_and(|finished| (0..JUST_RAN_MS).contains(&(now_ms - finished))));
     match &action.schedule {
         AiSchedule::Once { at_ms } => {
             // Turned on again after its moment: it is not recovered.
@@ -66,7 +73,7 @@ pub fn plan_action(action: &AiAction, runs: &[AiActionRun], last_check_ms: Optio
             };
             vec![plan]
         }
-        AiSchedule::Recurring { .. } => plan_recurring(action, &zone, &planned, busy, last_check_ms, now_ms),
+        AiSchedule::Recurring { .. } => plan_recurring(action, &zone, &planned, busy, just_ran, last_check_ms, now_ms),
     }
 }
 
@@ -75,6 +82,7 @@ fn plan_recurring(
     zone: &TimeZone,
     planned: &HashSet<i64>,
     busy: bool,
+    just_ran: bool,
     last_check_ms: Option<i64>,
     now_ms: i64,
 ) -> Vec<Planned> {
@@ -93,6 +101,8 @@ fn plan_recurring(
     if let Some(scheduled_for_ms) = runnable {
         plans.push(if busy {
             Planned::Skip { scheduled_for_ms, reason: SKIP_OVERLAP }
+        } else if just_ran {
+            Planned::Skip { scheduled_for_ms, reason: SKIP_JUST_RAN }
         } else {
             Planned::Run { scheduled_for_ms }
         });

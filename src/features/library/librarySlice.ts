@@ -20,18 +20,16 @@ const librarySlice = createSlice({
   initialState,
   reducers: {
     hydrateLibraryCatalog(state, action: PayloadAction<{ libraries: NotiaLibrary[]; selectedLibraryId: string | null }>) {
+      const changed = state.catalogLoaded && state.selectedLibraryId !== action.payload.selectedLibraryId
       state.libraries = action.payload.libraries
       state.selectedLibraryId = action.payload.selectedLibraryId
       state.catalogLoaded = true
+      if (changed) {
+        invalidateMermaidCache()
+      }
     },
     addLibrary(state, action: PayloadAction<NotiaLibrary>) {
       state.libraries.push(action.payload)
-    },
-    updateLibraryAndroidTreeUri(state, action: PayloadAction<{ libraryId: string; androidTreeUri: string }>) {
-      const library = state.libraries.find((item) => item.id === action.payload.libraryId)
-      if (library) {
-        library.androidTreeUri = action.payload.androidTreeUri
-      }
     },
     removeLibraryById(state, action: PayloadAction<string>) {
       state.libraries = state.libraries.filter((item) => item.id !== action.payload)
@@ -61,7 +59,6 @@ const librarySlice = createSlice({
 export const {
   hydrateLibraryCatalog,
   addLibrary,
-  updateLibraryAndroidTreeUri,
   removeLibraryById,
   setSelectedLibraryId,
   setLibraryStatus,

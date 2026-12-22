@@ -26,7 +26,7 @@ Esta matriz es un artefacto de desarrollo. Describe la frontera vigente entre la
 | Edición Markdown y exportación | `markdown_editing`, `export` | filesystem desktop/SAF | Milkdown y diálogos | registro | hecho |
 | Task Manager | `task_manager_tools`, `task_manager_ui`, `pomodoro` | store Markdown y comandos del registro | Kanban, tabla y Pomodoro | registro | hecho |
 | Publicación Task Manager | protocolo de publicación | servidor compartido (`server/`), sesión, WebSocket y store | shell publicado | protocolo de la publicación sobre `dispatch_published` (principal restringido) | hecho |
-| Chat IA | agente, catálogo, interacción, protocolo, prompt y guía por scope | Ollama desktop nativo / `AiBridgePlugin` Android | compositores de chat | registro y eventos | hecho |
+| Chat IA | agente, catálogo, interacción, protocolo, prompt y guía por scope | OpenCode Go por HTTP de Rust en todas las plataformas | compositores de chat | registro y eventos | hecho |
 | Finanzas | SQLite, reconciliación, `finance_insights` y extracción nativa | comandos financieros y proveedores | dashboard y formularios | registro | hecho |
 | Graph View | índice, referencias y `wiki_links` | inventario SQLite | canvas React | registro | hecho |
 | Agentes del Chat IA | reglas de rondas (`chat_agents`), permisos (`ToolAccess`) y contexto permanente | motor del chat, un Run por agente | panel de contexto y hilo | registro y eventos (`ai-chat-agent`) | hecho |
@@ -94,7 +94,8 @@ Los nombres seleccionados por el cliente solo actúan como filtro: no pueden cam
 | Filesystem | raíz canónica | SAF tree/document | raíz canónica; alta con `--add-library` | `/api/file` para mostrar archivos | nunca expuesto |
 | SQLite | archivo en `.notia` | copia/adaptador SAF | archivo en `.notia` | por el servidor | host |
 | UI | Tauri/WebView | Tauri/WebView/touch | no aplica | navegador (`RemoteApp`) | navegador cliente |
-| Ollama | HTTP nativo con streaming | `AiBridgePlugin` con streaming por `Channel` IPC único enrutado por `requestId` | HTTP nativo | por el servidor | host autorizado |
+| OpenCode Go | HTTP de Rust con streaming SSE | HTTP de Rust con streaming SSE (raíces empaquetadas) | HTTP de Rust | por el servidor | host autorizado |
+| Búsqueda web | SearXNG por HTTP de Rust | SearXNG por HTTP de Rust (host de la red) | SearXNG por HTTP de Rust | por el servidor | host autorizado |
 | Voz y modelos | runtime nativo | runtime nativo | dictado remoto en Windows; Linux sin reconocedor | captura en el navegador | no expuesto |
 | Telegram | worker Rust | worker Rust | worker Rust (Linux sin transcripción de audios) | por el servidor | no aplica |
 

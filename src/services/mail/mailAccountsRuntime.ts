@@ -4,7 +4,7 @@ import { backendSupports, callBackend } from '../transport'
  * Gmail accounts connected to a library, each identified by its address and
  * marked as work, personal or school. Whoever installs Notia uses their own
  * Google Cloud project: its OAuth client (Client ID and Client secret) is
- * stored in the library configuration, like the Ollama API key. Rust runs
+ * stored in the library configuration, like the OpenCode Go API key. Rust runs
  * the OAuth flow in the browser and keeps the client and the tokens; the
  * interface only sees whether they are configured and the addresses.
  */

@@ -1,6 +1,6 @@
-// Popup: connects NotIA with the Owner's password and shows whether Notia is
-// recording and whether a Teams call is being followed. The password goes to
-// the background worker, which keeps only the session token.
+// Popup: shows whether Notia is recording and whether a Teams call is being
+// followed, and where Notia runs (this computer or another one of the same
+// local network). There is no sign-in.
 
 const $ = (id) => document.getElementById(id)
 
@@ -9,23 +9,43 @@ const SOURCES = {
   tiles: 'Hablantes por el contorno de los participantes. Activá los subtítulos para nombres exactos.',
 }
 
+let editing = false
+// The address panel opens by itself only the first time Notia is not reachable.
+let opened = false
+
 function setState(state, text) {
   $('state').dataset.state = state
   $('state').textContent = text
 }
 
+function showError(message) {
+  $('error').textContent = message || ''
+  $('error').hidden = !message
+}
+
+function problemOf({ host, port, unreachable, needsPermission, error }) {
+  if (needsPermission) return `Chrome todavía no permite a NotIA conectarse con ${host}. Tocá «Guardar» para permitirlo.`
+  if (unreachable) return `No se pudo conectar con Notia en ${host}:${port}. Revisá que esté abierto en modo Host en esa computadora y que estén en la misma red.`
+  return error || ''
+}
+
 function show(status) {
-  const { connected, unreachable, library, recording, call, port, username } = status
-  $('connect').hidden = Boolean(connected)
+  const { connected, library, recording, call, host, port } = status
+  $('where-label').textContent = host ? `${host}:${port}` : ''
+  if (!editing) {
+    $('host').value = host || ''
+    $('port').value = port || ''
+  }
   $('connected').hidden = !connected
   $('library').textContent = connected && library ? `Biblioteca: ${library}` : 'Hablantes de Teams en Meeting'
   if (!connected) {
-    setState(unreachable ? 'offline' : 'off', unreachable ? 'Sin conexión' : 'Desconectado')
-    if (!$('port').value) $('port').value = port || ''
-    if (!$('username').value) $('username').value = username || ''
-    ;($('username').value ? $('password') : $('username')).focus()
+    setState('offline', status.needsPermission ? 'Sin permiso' : 'Sin conexión')
+    showError(problemOf(status))
+    if (!opened) $('where').open = true
+    opened = true
     return
   }
+  showError('')
   const isRecording = Boolean(recording?.recording)
   setState(isRecording ? 'on' : 'idle', isRecording ? 'Marcando' : 'Conectado')
   $('recording-dot').dataset.on = String(isRecording)
@@ -40,42 +60,39 @@ function show(status) {
     : 'Abrí la reunión en Teams para la web, en Chrome.'
 }
 
-function showError(result) {
-  $('error').textContent = result?.unreachable
-    ? 'No se pudo conectar. Revisá que Notia esté abierto en esta computadora, en modo Host y con ese puerto.'
-    : result?.error || 'No se pudo conectar con Notia.'
-  $('error').hidden = false
-  setState(result?.unreachable ? 'offline' : 'off', result?.unreachable ? 'Sin conexión' : 'Desconectado')
-}
-
 async function refresh() {
   const result = await chrome.runtime.sendMessage({ type: 'status' })
   show(result?.data || {})
 }
 
-$('connect').addEventListener('submit', async (event) => {
-  event.preventDefault()
-  $('error').hidden = true
-  $('submit').disabled = true
-  $('submit').textContent = 'Conectando…'
-  const result = await chrome.runtime.sendMessage({
-    type: 'connect',
-    port: $('port').value,
-    username: $('username').value,
-    password: $('password').value,
-  })
-  $('password').value = ''
-  $('submit').disabled = false
-  $('submit').textContent = 'Conectar'
-  if (result?.data) await refresh()
-  else showError(result)
-})
+$('host').addEventListener('input', () => { editing = true })
+$('port').addEventListener('input', () => { editing = true })
 
-$('disconnect').addEventListener('click', async () => {
-  $('disconnect').disabled = true
-  await chrome.runtime.sendMessage({ type: 'disconnect' })
-  $('disconnect').disabled = false
-  await refresh()
+$('address').addEventListener('submit', async (event) => {
+  event.preventDefault()
+  const parsed = parseAddress($('host').value, $('port').value)
+  if (parsed.error) {
+    showError(parsed.error)
+    return
+  }
+  $('submit').disabled = true
+  try {
+    // Asked within the click: Chrome only shows its prompt then.
+    const allowed = await chrome.permissions.request({ origins: [originPattern(parsed.host)] })
+    if (!allowed) {
+      showError(`Sin el permiso de Chrome, NotIA no puede conectarse con ${parsed.host}.`)
+      return
+    }
+    const result = await chrome.runtime.sendMessage({ type: 'configure', ...parsed })
+    if (result?.error) {
+      showError(result.error)
+      return
+    }
+    editing = false
+    await refresh()
+  } finally {
+    $('submit').disabled = false
+  }
 })
 
 void refresh()

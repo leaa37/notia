@@ -167,7 +167,14 @@ fn stored_document(app: &AppHandle, library_id: &str, document: &StoredChatDocum
     let mut stored = document.clone();
     stored.selected_context_files = stored_paths(&document.selected_context_files);
     stored.selected_context_folders = stored_paths(&document.selected_context_folders);
+    stored.context_scope_key = document.context_scope_key.as_deref().map(|key| stored_scope_key(app, library_id, key));
     stored
+}
+
+/// A note's scope key with the note's path inside the library, the same on
+/// every device (see `chat_turn::stored_scope_key`).
+fn stored_scope_key(app: &AppHandle, library_id: &str, key: &str) -> String {
+    chat_turn::stored_scope_key(key, |identity| crate::library_session::resolve_logical_path(app, library_id, identity).ok())
 }
 
 fn is_library_relative(path: &str) -> bool {
@@ -192,6 +199,10 @@ pub(crate) fn visible_document(app: &AppHandle, library_id: &str, mut document: 
     };
     document.selected_context_files = visible_paths(&document.selected_context_files);
     document.selected_context_folders = visible_paths(&document.selected_context_folders);
+    document.context_scope_key = document
+        .context_scope_key
+        .as_deref()
+        .map(|key| chat_turn::visible_scope_key(key, |path| crate::library_session::visible_path(app, library_id, path)));
     document
 }
 
@@ -555,6 +566,8 @@ pub(crate) async fn backend_match_chat(app: AppHandle, payload: MatchChatPayload
     blocking(move || {
         let library_id = payload.library_id.as_str();
         let mut context = payload.context.clone();
+        // Keys compare as stored: a note's key by its path inside the library.
+        context.scope_key = context.scope_key.as_deref().map(|key| stored_scope_key(&app, library_id, key));
         context.files = context
             .files
             .iter()
@@ -565,7 +578,8 @@ pub(crate) async fn backend_match_chat(app: AppHandle, payload: MatchChatPayload
             .iter()
             .take(READ_CHATS_LIMIT)
             .filter_map(|file| {
-                let document = stored_chat(&app, library_id, &file.logical_path)?;
+                let mut document = stored_chat(&app, library_id, &file.logical_path)?;
+                document.context_scope_key = document.context_scope_key.as_deref().map(|key| stored_scope_key(&app, library_id, key));
                 Some((file.file_path.clone(), chat_turn::context_match_score(&document, &context, prefix.as_deref())))
             })
             .collect::<Vec<_>>();
@@ -644,5 +658,49 @@ mod tests {
         for path in ["chat/chats/sub/Chat.md", "chat/Chat.md", "chat/chats/Chat.txt", "chat/chats/../x.md"] {
             assert!(validate_chat_path(path).is_err(), "{path}");
         }
+    }
+
+    /// A chat created next to a note on the phone is found next to the same
+    /// note on a computer, and opening it there stores the portable key.
+    #[test]
+    fn a_note_finds_its_chat_from_another_device() {
+        use crate::host::{AppPaths, HostPorts};
+        use crate::library_catalog::{backend_add_library, CatalogLibrary};
+
+        let root = std::env::temp_dir().join(format!("notia-chat-scope-{}", uuid::Uuid::new_v4()));
+        let folder = root.join("gaia");
+        std::fs::create_dir_all(folder.join("chat/chats")).expect("chat folder");
+        std::fs::create_dir_all(folder.join("Cursos/Ingles")).expect("note folder");
+        std::fs::write(folder.join("Cursos/Ingles/anotaciones.md"), "# Notas\n").expect("note");
+        let android_key = "document:content://com.android.externalstorage.documents/tree/primary%3Anotia/Cursos/Ingles/anotaciones.md";
+        let chat = format!("---\ntitle: Del teléfono\ncontextScopeKey: \"{android_key}\"\nselectedContextMode: direct\n---\n\n# Del teléfono\n\n<!-- NOTIA_CHAT_MESSAGE role:user -->\nHola\n");
+        std::fs::write(folder.join("chat/chats/Chat-1.md"), chat).expect("chat");
+
+        let app = crate::create_app(AppPaths::new(Some(root.join("data")), None), HostPorts::default());
+        app.manage(AndroidDirectoryPickerState::empty());
+        let path = std::fs::canonicalize(&folder).expect("root").to_string_lossy().into_owned();
+        app.state::<LibraryBindingRegistry>().register_desktop_root("gaia", &folder).expect("binding");
+        let library = CatalogLibrary { id: "gaia".into(), name: "gaia".into(), path: path.clone(), android_tree_uri: None };
+        backend_add_library(app.clone(), library, app.state()).expect("library");
+
+        let visible_key = format!("document:{path}/Cursos/Ingles/anotaciones.md");
+        let context = ViewContext { scope_key: Some(visible_key.clone()), ..Default::default() };
+        let matched = crate::host::async_runtime::block_on(backend_match_chat(
+            app.clone(),
+            MatchChatPayload { library_id: "gaia".into(), context: context.clone(), selected: None },
+        ))
+        .expect("match");
+        let chat_path = matched.expect("the phone's chat is found");
+
+        let opened = crate::host::async_runtime::block_on(backend_set_chat_context(
+            app.clone(),
+            ViewContextPayload { library_id: "gaia".into(), logical_path: chat_path, context },
+        ))
+        .expect("context");
+        // The interface keeps seeing this device's key, so it does not ask again.
+        assert_eq!(opened.context_scope_key.as_deref(), Some(visible_key.as_str()));
+        let stored = std::fs::read_to_string(folder.join("chat/chats/Chat-1.md")).expect("stored chat");
+        assert!(stored.contains("contextScopeKey: \"document:Cursos/Ingles/anotaciones.md\""), "{stored}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

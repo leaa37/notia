@@ -645,6 +645,25 @@ pub fn board_plan_for_agent(view: &ManagementViewDto, snapshot: &TaskManagerLibr
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_summary_reads_the_only_or_the_default_board() {
+        let board = |id: &str, name: &str| crate::task_manager_tools::TaskBoardDto {
+            library_id: "library-a".into(),
+            board_id: id.into(),
+            name: name.into(),
+            color: "#4FD1C5".into(),
+            context: None,
+            revision: 1,
+            order: 0,
+        };
+        assert_eq!(super::summary_board_id(&[board("b1", "Trabajo")], None).expect("only"), "b1");
+        let boards = [board("default", "General"), board("b2", "Casa")];
+        assert_eq!(super::summary_board_id(&boards, None).expect("default"), "default");
+        assert_eq!(super::summary_board_id(&boards, Some("casa")).expect("by name"), "b2");
+        let error = super::summary_board_id(&[board("b1", "Trabajo"), board("b2", "Casa")], None).expect_err("ambiguous");
+        assert!(error.message.contains("Trabajo (b1)"));
+    }
     use super::*;
     use crate::task_manager_tools::{TaskManagerConfigDto, TaskPriority, TaskTicketSummaryDto, TaskWorkflowDto, TaskWorkflowStateDto};
 
@@ -831,4 +850,19 @@ mod tests {
         assert_eq!(settings["states"][2]["column"], "Bloqueado");
         assert_eq!(settings["states"][0]["tasks"], 2);
     }
+}
+
+/// The board `get_task_board_summary` reads: the one named (by id or name),
+/// or, with none, the only board or the `default` one.
+pub fn summary_board_id(boards: &[crate::task_manager_tools::TaskBoardDto], reference: Option<&str>) -> Result<String, BackendError> {
+    let reference = reference.map(str::trim).filter(|reference| !reference.is_empty());
+    let found = match reference {
+        Some(reference) => boards.iter().find(|board| board.board_id == reference || board.name.eq_ignore_ascii_case(reference)),
+        None if boards.len() == 1 => boards.first(),
+        None => boards.iter().find(|board| board.board_id == "default"),
+    };
+    found.map(|board| board.board_id.clone()).ok_or_else(|| {
+        let names = boards.iter().map(|board| format!("{} ({})", board.name, board.board_id)).collect::<Vec<_>>().join(", ");
+        invalid(format!("Decime qué tablero con boardId: {names}."))
+    })
 }

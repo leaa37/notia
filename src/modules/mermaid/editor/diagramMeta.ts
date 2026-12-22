@@ -167,5 +167,5 @@ export const THEMES = [
 /** The theme the render engine takes for an editor theme. */
 export function engineTheme(theme: string, appTheme: string): string {
   if (theme === 'dark' || theme === 'default' || theme === 'neutral' || theme === 'forest') return `mermaid-${theme}`
-  return appTheme === 'light' ? 'light' : 'dark'
+  return appTheme === 'light' || appTheme === 'cyberpunk' ? appTheme : 'dark'
 }

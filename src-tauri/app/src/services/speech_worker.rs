@@ -17,9 +17,28 @@ const DEFAULT_MAX_DURATION_SECONDS: u32 = 15 * 60;
 pub struct RecordedAudio {
     path: std::path::PathBuf,
     sample_count: usize,
+    /// The temporary recording goes away with it; a file of the library
+    /// (`open_kept`) stays.
+    owned: bool,
 }
 
 impl RecordedAudio {
+    /// A recording kept as a WAV file (16 kHz mono, 16 bit) that is not
+    /// removed when this is dropped: a meeting audio of the library.
+    pub fn open_kept(path: &std::path::Path) -> Result<Self, String> {
+        let reader = hound::WavReader::open(path).map_err(|error| format!("No se pudo leer el audio de la reunión: {error}"))?;
+        let spec = reader.spec();
+        if spec.channels != 1 || spec.sample_rate != SPEECH_SAMPLE_RATE || spec.bits_per_sample != 16 {
+            return Err("El audio de la reunión no tiene el formato de una grabación de Notia.".to_string());
+        }
+        Ok(Self { path: path.to_path_buf(), sample_count: reader.len() as usize, owned: false })
+    }
+
+    /// The WAV file of the recording.
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
     pub fn sample_count(&self) -> usize {
         self.sample_count
     }
@@ -64,7 +83,9 @@ impl RecordedAudio {
 
 impl Drop for RecordedAudio {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        if self.owned {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -135,6 +156,7 @@ impl AudioArchive {
             .map_err(|error| format!("No se pudo cerrar el audio temporal: {error}"))?;
         self.keep_file = true;
         Ok(RecordedAudio {
+            owned: true,
             path: self.path.clone(),
             sample_count: self.sample_count,
         })
@@ -251,6 +273,7 @@ impl SpeechWorker {
         let join_handle = thread::Builder::new()
             .name("notia-speech-asr".to_string())
             .spawn(move || {
+                crate::host::threads::lower_priority();
                 run_worker(
                     buffer,
                     max_duration_seconds,

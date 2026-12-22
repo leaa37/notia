@@ -43,7 +43,9 @@ pub struct ModelFile {
 
 /// Qwen-Image 2.1 Turbo AD-Q4_K, its encoder Qwen3-VL-8B AD-Q4_K (the
 /// abliterated one, which draws the same images), the encoder's vision
-/// projector and the Qwen-Image 2.1 VAE.
+/// projector and the Qwen-Image 2.1 VAE. The encoder's repository dropped
+/// «Abliterated» from its file names on 2026-10-13 (same bytes and SHA-256):
+/// the URLs follow it and the local names stay, so a downloaded copy counts.
 pub const MODEL_FILES: [ModelFile; 4] = [
     ModelFile {
         name: "Qwen-Image-2.1-Turbo-AD-Q4_K.gguf",
@@ -54,14 +56,14 @@ pub const MODEL_FILES: [ModelFile; 4] = [
     },
     ModelFile {
         name: "Qwen-Image-2.1-Turbo-Abliterated-Uncensored-AD-Q4_K.gguf",
-        url: "https://huggingface.co/AtomicChat/Qwen-Image-2.1-Turbo-Uncensored-GGUF/resolve/main/Qwen-Image-2.1-Turbo-Abliterated-Uncensored-AD-Q4_K.gguf",
+        url: "https://huggingface.co/AtomicChat/Qwen-Image-2.1-Turbo-Uncensored-GGUF/resolve/main/Qwen-Image-2.1-Turbo-Uncensored-AD-Q4_K.gguf",
         size: 5_287_517_120,
         sha256: "8123f36d2b3e562deef164dffdae33bdb1d152797ad10bb630827eaa7bce795d",
         role: ModelRole::TextEncoder,
     },
     ModelFile {
         name: "mmproj-Qwen-Image-2.1-Turbo-Abliterated-Uncensored-F16.gguf",
-        url: "https://huggingface.co/AtomicChat/Qwen-Image-2.1-Turbo-Uncensored-GGUF/resolve/main/mmproj-Qwen-Image-2.1-Turbo-Abliterated-Uncensored-F16.gguf",
+        url: "https://huggingface.co/AtomicChat/Qwen-Image-2.1-Turbo-Uncensored-GGUF/resolve/main/mmproj-Qwen-Image-2.1-Turbo-Uncensored-F16.gguf",
         size: 1_159_029_984,
         sha256: "d9870a1f168db3d814596216aaf35702154147b443572c7939acca1802621ac6",
         role: ModelRole::Vision,
@@ -110,6 +112,11 @@ const ASPECTS: [(&str, u32, u32); 7] = [
     ("3:2", 1248, 832),
     ("2:3", 832, 1248),
 ];
+
+/// The aspects the tools accept, for the editors that offer them.
+pub fn aspect_names() -> Vec<&'static str> {
+    ASPECTS.iter().map(|(name, _, _)| *name).collect()
+}
 
 /// One run of `sd-cli`: what to draw (or how to change the image
 /// `reference`), its size and its seed.
@@ -507,7 +514,9 @@ mod tests {
         assert_eq!(MODEL_FILES.len(), 4);
         assert_eq!(total_model_bytes(), 11_323_751_736);
         for file in MODEL_FILES {
-            assert!(file.url.starts_with("https://huggingface.co/") && file.url.ends_with(file.name));
+            // A repository may rename its file (same bytes): only the kind must match.
+            let extension = file.name.rsplit('.').next().unwrap_or_default();
+            assert!(file.url.starts_with("https://huggingface.co/") && file.url.ends_with(&format!(".{extension}")));
             assert_eq!(file.sha256.len(), 64);
         }
         assert_eq!(model_file(ModelRole::Vision).name, "mmproj-Qwen-Image-2.1-Turbo-Abliterated-Uncensored-F16.gguf");

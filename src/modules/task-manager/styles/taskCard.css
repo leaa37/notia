@@ -1845,3 +1845,12 @@
     transform: none;
   }
 }
+
+/* Long columns: the cards out of view are not laid out or painted until they
+   scroll in (the browser keeps their last size). A card with something open
+   or being dragged is always drawn: the containment would clip its popovers
+   and make its fixed menus position against the card. */
+.tm-card:not(.is-open):not(.is-dragging) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+}

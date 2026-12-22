@@ -32,9 +32,11 @@ import { readChatFileAsAttachment } from './chatImageAttachment'
 import { subscribeToChatPanelRequests, type ChatPanelRequest } from '../../../../services/chat/chatComposerRequests'
 import { useChatState } from './useChatState'
 import { useChatSubmitMessage } from './useChatSubmitMessage'
+import { ChatImageEditModal } from './ChatImageEditModal'
 import { useChatAgentSettings } from './useChatAgentSettings'
 import { ChatAgentPanelSections } from './ChatAgentPanel'
 import type { ChatAgentSpeaker, ChatTerminalRun } from '../../../../services/chat/aiChatRuntime'
+import type { StoredChatAttachment } from '../../../../services/chat/chatDocumentStorage'
 import { useChatAttachmentMenu } from './useChatAttachmentMenu'
 import { beginPhantomClickSuppression } from '../../../../utils/interactions/phantomClickSuppression'
 import { notiaTimer } from '../../../../services/runtime/notiaLogger'
@@ -163,6 +165,8 @@ export function ChatWorkspaceViewComponent({
   const [lastAppliedOperationId, setLastAppliedOperationId] = useState<string | null>(null)
   const [aiOperationHistory, setAiOperationHistory] = useState<AiOperationHistoryEntry[]>([])
   const [aiOperationDiff, setAiOperationDiff] = useState<AiOperationHistoryDiff | null>(null)
+  /** Image of the chat whose edit the modal asks for. */
+  const [editingImage, setEditingImage] = useState<StoredChatAttachment | null>(null)
   const clarificationResolverRef = useRef<((answer: string) => void) | null>(null)
   const rehydratedClarificationRef = useRef(false)
   const confirmationResolverRef = useRef<((decision: AgentConfirmationDecision) => void) | null>(null)
@@ -913,6 +917,7 @@ export function ChatWorkspaceViewComponent({
 
   const thread = (
     <ChatThread
+      onEditImage={setEditingImage}
       messages={displayedMessages}
       isSubmitting={isSubmitting}
       onRetryLastReply={selectedChatFilePath ? () => { void retryLastReply() } : undefined}
@@ -1390,6 +1395,18 @@ export function ChatWorkspaceViewComponent({
           ) : null}
         </div>
         {phoneOverlay}
+
+        <ChatImageEditModal
+          image={editingImage}
+          onCancel={() => setEditingImage(null)}
+          onSubmit={(message) => {
+            const image = editingImage
+            setEditingImage(null)
+            // The edit goes as a `/image` message with the image attached;
+            // the composer keeps its own text and files.
+            if (image) void submitMessage(message, undefined, true, [image])
+          }}
+        />
 
         <ChatLibraryFilesModal
           open={isLibraryFilesModalOpen}

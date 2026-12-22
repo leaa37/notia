@@ -492,6 +492,15 @@ fn the_tools_resolve_names_and_change_routines_sessions_and_workouts() {
     let mut new_id = || "x".to_string();
     let refused = plan_change(&data, &catalog, &future, &mut Clock { now_ms: 0, today: today_text.into(), new_id: &mut new_id }).expect_err("future");
     assert_eq!(refused.message, "La fecha no puede ser futura.");
+    // A saved workout is corrected without logging it again.
+    let updated = run(&mut data, "update_gym_workout", json!({ "workout": "2026-09-29", "minutes": 55 }));
+    assert!(updated.contains("queda del 2026-09-29, 55 min: Curl con mancuernas (3 × 12 reps con 14 kg)"), "{updated}");
+    let corrected = data.workouts.iter().find(|item| item.date == "2026-09-29").expect("workout");
+    assert_eq!((corrected.id.as_str(), corrected.minutes, corrected.sets, corrected.ended_ms), (workout.id.as_str(), 55.0, 3, workout.ended_ms));
+    run(&mut data, "update_gym_workout", json!({ "workout": workout.id, "exercises": [{ "exercise": "Curl con mancuernas", "sets": 4, "reps": 10, "weight": 16 }] }));
+    let corrected = data.workouts.iter().find(|item| item.id == workout.id).expect("workout");
+    assert_eq!((corrected.minutes, corrected.sets, corrected.volume), (55.0, 4, 640.0));
+    assert_eq!(data.workouts.len(), 2, "the same workout, not a new one");
     run(&mut data, "delete_gym_workout", json!({ "workout": "2026-09-29" }));
     assert_eq!(data.workouts.len(), 1);
 
@@ -504,6 +513,17 @@ fn the_tools_resolve_names_and_change_routines_sessions_and_workouts() {
     assert_eq!(summary["routines"][0]["days"], json!(["lunes", "jueves"]));
     let detail = read_tool("get_gym_routine", &json!({ "routine": "Pecho en casa" }), &data, &catalog, today, 0).expect("routine");
     assert_eq!(detail["exercises"][1]["sets"][1]["done"], json!(true));
+    // A summary of what is left and the routine as text.
+    assert!(detail["summary"]["setsDone"].as_u64().is_some_and(|done| done >= 1));
+    assert!(detail["summary"]["setsPending"].as_u64().is_some());
+    assert!(detail["text"].as_str().expect("text").starts_with("**Pecho en casa**"), "{}", detail["text"]);
+    assert!(detail["text"].as_str().expect("text").contains("\n1. "));
+    assert!(summary["todayStatus"]["status"].is_string());
+    // The week names each day and whether it was missed.
+    let week = summary["weekPlan"].as_array().expect("week plan");
+    assert_eq!(week.len(), 7);
+    assert!(week.iter().all(|day| ["hecho", "libre", "faltó", "pendiente"].contains(&day["state"].as_str().unwrap_or_default())));
+    assert!(summary["todayStatus"]["plannedDetail"].is_array());
 
     // Catálogo: crear con nombre y validar referencias.
     let created = tool_action("save_gym_exercise", &json!({ "name": "Remo con banda", "group": "espalda", "primaryMuscles": ["Dorsales"], "equipment": [] }), &data, &catalog, today).expect("create");
@@ -513,6 +533,22 @@ fn the_tools_resolve_names_and_change_routines_sessions_and_workouts() {
     assert!(missing.is_some());
     let unknown = read_tool("get_gym_exercise", &json!({ "exercise": "press" }), &data, &catalog, today, 0).expect_err("ambiguous");
     assert!(unknown.message.contains("Press de banca con barra"), "{}", unknown.message);
+    // «Torso B» (2026-12-03) and «ab_wheel» (2026-11-26): a short routine
+    // name or exercise id is the only one that holds it; a deletion still
+    // needs the whole name.
+    let short = read_tool("get_gym_routine", &json!({ "routine": "pecho" }), &data, &catalog, today, 0).expect("short name");
+    assert!(short["text"].as_str().expect("text").starts_with("**Pecho en casa**"));
+    assert!(tool_action("delete_gym_routine", &json!({ "routine": "pecho" }), &data, &catalog, today).is_err());
+    let first = &catalog.exercises[0];
+    let mut prefix = first.id.clone();
+    while prefix.len() > 1 && catalog.exercises.iter().filter(|exercise| exercise.id.starts_with(prefix.as_str())).count() == 1 {
+        prefix.pop();
+    }
+    let unique = format!("{prefix}{}", &first.id[prefix.len()..first.id.len().min(prefix.len() + 1)]);
+    if unique != first.id {
+        let found = read_tool("get_gym_exercise", &json!({ "exercise": unique }), &data, &catalog, today, 0).expect("id prefix");
+        assert_eq!(found["id"], json!(first.id));
+    }
 }
 
 #[test]
@@ -551,6 +587,9 @@ fn a_routine_change_shows_only_what_changes_and_the_search_reads_every_word() {
         summary,
         "Cambiar la rutina «Piernas»: reemplazar «Press de banca con barra» (3 × 7 reps con 100 kg) por «Flexiones de brazos» (3 × 10 reps)."
     );
+    // A weighted exercise new to a routine says where it already is.
+    let brazos = save(&mut data, json!({ "name": "Brazos", "exercises": [{ "exercise": "dumbbell_curl", "sets": 3, "reps": 10 }] }));
+    assert!(brazos.ends_with("Referencias de peso de los ejercicios nuevos: «Curl con mancuernas»: en «Piernas» 3 × 10 reps con 20 kg."), "{brazos}");
     let summary = save(
         &mut data,
         json!({ "routine": "Piernas", "exercises": [

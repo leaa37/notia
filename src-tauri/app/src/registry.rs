@@ -81,6 +81,7 @@ fn route(command: &str) -> Option<Route> {
         "backend_chat_image_previews" => backend_chat_image_previews,
         "backend_classify_chat_file" => backend_classify_chat_file,
         "backend_save_library_catalog" => backend_save_library_catalog,
+        "backend_add_library" => backend_add_library,
         "backend_backup_status" => backend_backup_status,
         "backend_pick_backup_directory" => backend_pick_backup_directory,
         "backend_disable_backups" => backend_disable_backups,
@@ -88,6 +89,7 @@ fn route(command: &str) -> Option<Route> {
         "backend_sync_page_link" => backend_sync_page_link,
         "markdown_blocks_resolve" => markdown_blocks_resolve,
         "markdown_set_page_mode" => markdown_set_page_mode,
+        "markdown_svg_prepare" => markdown_svg_prepare,
         "backend_preview_editor_preferences" => backend_preview_editor_preferences,
         "markdown_ink_load" => markdown_ink_load,
         "markdown_ink_add" => markdown_ink_add,
@@ -120,6 +122,7 @@ fn route(command: &str) -> Option<Route> {
         "whatsapp_set_chat" => whatsapp_set_chat,
         "coldpass_unlock" => coldpass_unlock,
         "coldpass_status" => coldpass_status,
+        "coldpass_refresh" => coldpass_refresh,
         "coldpass_generate_password" => coldpass_generate_password,
         "coldpass_rate_password" => coldpass_rate_password,
         "mermaid_document" => mermaid_document,
@@ -168,7 +171,25 @@ fn route(command: &str) -> Option<Route> {
         "ai_task_answer" => ai_task_answer,
         "ai_task_cancel" => ai_task_cancel,
         "ai_task_resume" => ai_task_resume,
+        "ai_task_pause" => ai_task_pause,
+        "ai_task_step_pause" => ai_task_step_pause,
         "ai_task_delete" => ai_task_delete,
+        "workflow_list" => workflow_list,
+        "workflow_get" => workflow_get,
+        "workflow_palette" => workflow_palette,
+        "validate_workflow" => validate_workflow,
+        "workflow_save" => workflow_save,
+        "workflow_edit" => workflow_edit,
+        "workflow_create" => workflow_create,
+        "workflow_duplicate" => workflow_duplicate,
+        "workflow_delete" => workflow_delete,
+        "workflow_run" => workflow_run,
+        "workflow_cancel" => workflow_cancel,
+        "workflow_runs" => workflow_runs,
+        "workflow_run_get" => workflow_run_get,
+        "workflow_approvals" => workflow_approvals,
+        "workflow_answer" => workflow_answer,
+        "workflow_image" => workflow_image,
         "recipes_grid" => recipes_grid,
         "recipes_detail" => recipes_detail,
         "recipes_photo" => recipes_photo,
@@ -305,7 +326,10 @@ fn route(command: &str) -> Option<Route> {
         "ai_chat_interject" => ai_chat_interject,
         "ai_check_health" => ai_check_health,
         "ai_list_models" => ai_list_models,
+        "ai_opencode_usage" => ai_opencode_usage,
         "ai_resolve_model" => ai_resolve_model,
+        "web_search_check" => web_search_check,
+        "ai_confirmation_operations" => ai_confirmation_operations,
         "ai_recognize_inkmath" => ai_recognize_inkmath,
         "chat_agents_catalog" => chat_agents_catalog,
         "library_open" => library_open,
@@ -319,6 +343,7 @@ fn route(command: &str) -> Option<Route> {
         "public_spaces_save" => public_spaces_save,
         "public_space_candidates" => public_space_candidates,
         "public_space_open" => public_space_open,
+        "public_space_rules" => public_space_rules,
         "library_pick_directory" => library_pick_directory,
         "library_list_files" => library_list_files,
         "library_list_folders" => library_list_folders,
@@ -337,17 +362,33 @@ fn route(command: &str) -> Option<Route> {
         "task_manager_task_detail" => task_manager_task_detail,
         "task_manager_write_ticket_source" => task_manager_write_ticket_source,
         "connection_settings" => connection_settings,
+        "app_bootstrap" => app_bootstrap,
         "save_connection_settings" => save_connection_settings,
         "test_host_connection" => test_host_connection,
         "client_open" => client_open,
         "sync_copy_now" => sync_copy_now,
+        "diagnostics_report" => diagnostics_report,
+        "client_status" => client_status,
+        "device_capabilities" => device_capabilities,
+        "device_location_report" => device_location_report,
+        "device_locations" => device_locations,
+        "device_location_forget" => device_location_forget,
+        "device_location_request" => device_location_request,
+        "location_sharing_status" => location_sharing_status,
+        "location_sharing_set" => location_sharing_set,
+        "location_sharing_allow_always" => location_sharing_allow_always,
+        "location_sharing_send_now" => location_sharing_send_now,
+        "sync_conflicts" => sync_conflicts,
+        "sync_conflict_dismiss" => sync_conflict_dismiss,
+        "diagnostics_save" => diagnostics_save,
         "pick_copy_folder" => pick_copy_folder,
         "host_sync_manifest" => host_sync_manifest,
-        "host_sync_database" => host_sync_database,
+        "host_sync_database_snapshot" => host_sync_database_snapshot,
         "host_sync_database_changes" => host_sync_database_changes,
         "host_sync_database_push" => host_sync_database_push,
         "host_sync_write" => host_sync_write,
         "host_sync_delete" => host_sync_delete,
+        "host_sync_move" => host_sync_move,
         _ => return None,
     };
     Some(route)
@@ -398,6 +439,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "backend_chat_image_previews",
     "backend_classify_chat_file",
     "backend_save_library_catalog",
+    "backend_add_library",
     "backend_backup_status",
     "backend_pick_backup_directory",
     "backend_disable_backups",
@@ -405,6 +447,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "backend_sync_page_link",
     "markdown_blocks_resolve",
     "markdown_set_page_mode",
+    "markdown_svg_prepare",
     "backend_preview_editor_preferences",
     "markdown_ink_load",
     "markdown_ink_add",
@@ -436,6 +479,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "whatsapp_disconnect",
     "whatsapp_set_chat",
     "coldpass_unlock",
+    "coldpass_refresh",
     "coldpass_status",
     "coldpass_generate_password",
     "coldpass_rate_password",
@@ -485,7 +529,25 @@ pub const COMMAND_NAMES: &[&str] = &[
     "ai_task_answer",
     "ai_task_cancel",
     "ai_task_resume",
+    "ai_task_pause",
+    "ai_task_step_pause",
     "ai_task_delete",
+    "workflow_list",
+    "workflow_get",
+    "workflow_palette",
+    "validate_workflow",
+    "workflow_save",
+    "workflow_edit",
+    "workflow_create",
+    "workflow_duplicate",
+    "workflow_delete",
+    "workflow_run",
+    "workflow_cancel",
+    "workflow_runs",
+    "workflow_run_get",
+    "workflow_approvals",
+    "workflow_answer",
+    "workflow_image",
     "recipes_grid",
     "recipes_detail",
     "recipes_photo",
@@ -604,7 +666,10 @@ pub const COMMAND_NAMES: &[&str] = &[
     "ai_chat_interject",
     "ai_check_health",
     "ai_list_models",
+    "ai_opencode_usage",
     "ai_resolve_model",
+    "web_search_check",
+    "ai_confirmation_operations",
     "ai_recognize_inkmath",
     "chat_agents_catalog",
     "library_open",
@@ -618,6 +683,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "public_spaces_save",
     "public_space_candidates",
     "public_space_open",
+    "public_space_rules",
     "library_pick_directory",
     "library_list_files",
     "library_list_folders",
@@ -635,18 +701,34 @@ pub const COMMAND_NAMES: &[&str] = &[
     "task_manager_read_ticket_source",
     "task_manager_task_detail",
     "task_manager_write_ticket_source",
+    "app_bootstrap",
     "connection_settings",
     "save_connection_settings",
     "test_host_connection",
     "client_open",
     "sync_copy_now",
+    "sync_conflicts",
+    "sync_conflict_dismiss",
+    "device_capabilities",
+    "device_location_report",
+    "device_locations",
+    "device_location_forget",
+    "device_location_request",
+    "location_sharing_status",
+    "location_sharing_set",
+    "location_sharing_allow_always",
+    "location_sharing_send_now",
+    "client_status",
+    "diagnostics_report",
+    "diagnostics_save",
     "pick_copy_folder",
     "host_sync_manifest",
-    "host_sync_database",
+    "host_sync_database_snapshot",
     "host_sync_database_changes",
     "host_sync_database_push",
     "host_sync_write",
     "host_sync_delete",
+    "host_sync_move",
 ];
 
 /// Commands that act on devices of the computer running Notia (microphone,
@@ -722,12 +804,23 @@ pub const LOCAL_ONLY_COMMANDS: &[&str] = &[
     "backend_cancel_mail_account_connection",
     "backend_import_google_cloud_json",
     // The mode of this device: a client must not change its host's.
+    "app_bootstrap",
     "connection_settings",
     "save_connection_settings",
     "test_host_connection",
     "client_open",
     "sync_copy_now",
     "pick_copy_folder",
+    // The sync of this device with its host.
+    "client_status",
+    // The location of this device (a host receives it with `device_location_report`).
+    "location_sharing_status",
+    "location_sharing_set",
+    "location_sharing_allow_always",
+    "location_sharing_send_now",
+    // The log of the process running on this device.
+    "diagnostics_report",
+    "diagnostics_save",
 ];
 
 /// Whether a remote client (headless server) may call `command`.
@@ -767,6 +860,7 @@ pub const PUBLISHED_COMMANDS: &[&str] = &[
     // page mode and the strokes over the ticket.
     "backend_preview_editor_preferences",
     "markdown_set_page_mode",
+    "markdown_svg_prepare",
     "markdown_ink_load",
     "markdown_ink_add",
     "markdown_ink_remove",
@@ -806,6 +900,60 @@ pub fn dispatch_published(
         command,
         args,
     ))
+}
+
+/// Lane of the window's command queue (`host::command_lanes`). Commands of
+/// one module share a lane and keep their order; different modules run at
+/// the same time. Anything not listed shares the `general` lane.
+pub fn command_lane(command: &str) -> &'static str {
+    let name = command.strip_prefix("backend_").unwrap_or(command);
+    let starts = |prefixes: &[&str]| prefixes.iter().any(|prefix| name.starts_with(prefix));
+    let has = |parts: &[&str]| parts.iter().any(|part| name.contains(part));
+    if starts(&["meeting_", "start_speech", "pause_speech", "resume_speech", "consume_speech", "stop_speech", "cancel_speech", "skip_speech", "speech_", "start_audio_monitor", "stop_audio_monitor", "probe_", "get_speech", "prepare_speech", "prepare_device_speech"])
+        || has(&["qwen3_tts"])
+    {
+        "voice"
+    } else if starts(&["finance_"]) {
+        "finance"
+    } else if starts(&["gym_"]) {
+        "gym"
+    } else if starts(&["health_"]) {
+        "health"
+    } else if starts(&["routine_"]) {
+        "routine"
+    } else if starts(&["agenda_"]) {
+        "agenda"
+    } else if starts(&["recipes_"]) {
+        "recipes"
+    } else if starts(&["home_", "weather_"]) {
+        "home"
+    } else if starts(&["coldpass_"]) {
+        "coldpass"
+    } else if starts(&["ai_action"]) {
+        "ai_actions"
+    } else if starts(&["ai_task"]) {
+        "ai_tasks"
+    } else if starts(&["workflow_", "validate_workflow"]) {
+        "workflows"
+    } else if starts(&["ai_", "chat_agents"]) || has(&["_chat", "chat_"]) {
+        "ai"
+    } else if starts(&["image_models", "download_image_models", "cancel_image_models", "delete_image_models"]) {
+        "images"
+    } else if has(&["library_user", "library_role", "library_telegram"]) {
+        "users"
+    } else if starts(&["host_sync_"]) {
+        "host_sync"
+    } else if starts(&["app_bootstrap", "connection_settings", "save_connection_settings", "test_host_connection", "client_open", "sync_copy_now", "pick_copy_folder", "client_status", "sync_conflict"]) {
+        "connection"
+    } else if starts(&["app_auth_"]) {
+        "auth"
+    } else if starts(&["library_", "markdown_", "mermaid_", "task_manager_", "sync_page_link", "read_library_config", "write_library_config", "ensure_library_config", "export_", "public_space", "stop_library_tree_watch", "preview_editor", "save_library_catalog", "add_library", "publish_task_manager"])
+        || has(&["task_manager_publication", "_publication_batch"])
+    {
+        "library"
+    } else {
+        "general"
+    }
 }
 
 /// Single command a host exposes to its clients.
@@ -1090,6 +1238,13 @@ fn backend_save_library_catalog(app: &AppHandle, window_label: &str, command: &s
     Ok(Dispatch::Ready(reply_result(crate::library_catalog::backend_save_library_catalog(app.clone(), arg(command, args, "catalog")?, app.state()))))
 }
 
+fn backend_add_library(app: &AppHandle, window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    if let Some(refused) = refuse_host_libraries_change(window_label) {
+        return Ok(refused);
+    }
+    Ok(Dispatch::Ready(reply_result(crate::library_catalog::backend_add_library(app.clone(), arg(command, args, "library")?, app.state()))))
+}
+
 fn backend_backup_status(app: &AppHandle, _window_label: &str, _command: &str, _args: &Value) -> Result<Dispatch, Value> {
     Ok(Dispatch::Ready(reply_value(crate::backup::service::backend_backup_status(app.clone()))))
 }
@@ -1147,6 +1302,12 @@ fn coldpass_status(app: &AppHandle, _window_label: &str, command: &str, args: &V
     let arg0 = app.clone();
     let arg1 = arg(command, args, "payload")?;
     Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::coldpass::coldpass_status(arg0, arg1).await) })))
+}
+
+fn coldpass_refresh(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let arg0 = app.clone();
+    let arg1 = arg(command, args, "payload")?;
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::coldpass::coldpass_refresh(arg0, arg1).await) })))
 }
 
 fn coldpass_generate_password(_app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
@@ -1321,6 +1482,86 @@ fn ai_action_test(app: &AppHandle, _window_label: &str, command: &str, args: &Va
     Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::ai_actions::ai_action_test(arg0, arg1, arg2).await) })))
 }
 
+fn workflow_list(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let (arg0, arg1) = (app.clone(), arg(command, args, "context")?);
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::workflows::workflow_list(arg0, arg1).await) })))
+}
+
+fn workflow_get(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let (arg0, arg1, arg2) = (app.clone(), arg(command, args, "context")?, arg(command, args, "name")?);
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::workflows::workflow_get(arg0, arg1, arg2).await) })))
+}
+
+fn workflow_palette(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let (arg0, arg1) = (app.clone(), arg(command, args, "context")?);
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::workflows::workflow_palette(arg0, arg1).await) })))
+}
+
+fn validate_workflow(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let (arg0, arg1, arg2) = (app.clone(), arg(command, args, "context")?, arg(command, args, "definition")?);
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::workflows::validate_workflow(arg0, arg1, arg2).await) })))
+}
+
+fn workflow_edit(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let (arg0, arg1, arg2, arg3) = (app.clone(), arg(command, args, "context")?, arg(command, args, "definition")?, arg(command, args, "operation")?);
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::workflows::workflow_edit(arg0, arg1, arg2, arg3).await) })))
+}
+
+fn workflow_save(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let (arg0, arg1, arg2) = (app.clone(), arg(command, args, "context")?, arg(command, args, "definition")?);
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::workflows::workflow_save(arg0, arg1, arg2).await) })))
+}
+
+fn workflow_create(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let (arg0, arg1, arg2) = (app.clone(), arg(command, args, "context")?, arg(command, args, "name")?);
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::workflows::workflow_create(arg0, arg1, arg2).await) })))
+}
+
+fn workflow_duplicate(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let (arg0, arg1, arg2, arg3) = (app.clone(), arg(command, args, "context")?, arg(command, args, "name")?, arg(command, args, "newName")?);
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::workflows::workflow_duplicate(arg0, arg1, arg2, arg3).await) })))
+}
+
+fn workflow_delete(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let (arg0, arg1, arg2) = (app.clone(), arg(command, args, "context")?, arg(command, args, "name")?);
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::workflows::workflow_delete(arg0, arg1, arg2).await) })))
+}
+
+fn workflow_run(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let (arg0, arg1, arg2, arg3) = (app.clone(), arg(command, args, "context")?, arg(command, args, "name")?, arg(command, args, "inputs")?);
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::workflows::workflow_run(arg0, arg1, arg2, arg3).await) })))
+}
+
+fn workflow_cancel(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let (arg0, arg1, arg2) = (app.clone(), arg(command, args, "context")?, arg(command, args, "runId")?);
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::workflows::workflow_cancel(arg0, arg1, arg2).await) })))
+}
+
+fn workflow_runs(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let (arg0, arg1, arg2) = (app.clone(), arg(command, args, "context")?, arg(command, args, "name")?);
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::workflows::workflow_runs(arg0, arg1, arg2).await) })))
+}
+
+fn workflow_run_get(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let (arg0, arg1, arg2) = (app.clone(), arg(command, args, "context")?, arg(command, args, "runId")?);
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::workflows::workflow_run_get(arg0, arg1, arg2).await) })))
+}
+
+fn workflow_approvals(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let (arg0, arg1) = (app.clone(), arg(command, args, "context")?);
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::workflows::workflow_approvals(arg0, arg1).await) })))
+}
+
+fn workflow_answer(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let (arg0, arg1, arg2, arg3, arg4) = (app.clone(), arg(command, args, "context")?, arg(command, args, "runId")?, arg(command, args, "approvalId")?, arg(command, args, "answer")?);
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::workflows::workflow_answer(arg0, arg1, arg2, arg3, arg4).await) })))
+}
+
+fn workflow_image(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let (arg0, arg1, arg2, arg3) = (app.clone(), arg(command, args, "context")?, arg(command, args, "runId")?, arg(command, args, "imageId")?);
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::workflows::workflow_image(arg0, arg1, arg2, arg3).await) })))
+}
+
 fn ai_tasks_list(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
     let (arg0, arg1) = (app.clone(), arg(command, args, "context")?);
     Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::ai_task_runner::ai_tasks_list(arg0, arg1).await) })))
@@ -1350,6 +1591,17 @@ fn ai_task_cancel(app: &AppHandle, _window_label: &str, command: &str, args: &Va
 fn ai_task_resume(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
     let (arg0, arg1, arg2) = (app.clone(), arg(command, args, "context")?, arg(command, args, "taskId")?);
     Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::ai_task_runner::ai_task_resume(arg0, arg1, arg2).await) })))
+}
+
+fn ai_task_pause(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let (arg0, arg1, arg2) = (app.clone(), arg(command, args, "context")?, arg(command, args, "taskId")?);
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::ai_task_runner::ai_task_pause(arg0, arg1, arg2).await) })))
+}
+
+fn ai_task_step_pause(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let (arg0, arg1, arg2, arg3, arg4) =
+        (app.clone(), arg(command, args, "context")?, arg(command, args, "taskId")?, arg(command, args, "stepId")?, arg(command, args, "pause")?);
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::ai_task_runner::ai_task_step_pause(arg0, arg1, arg2, arg3, arg4).await) })))
 }
 
 fn ai_task_delete(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
@@ -1959,10 +2211,27 @@ fn ai_check_health(app: &AppHandle, _window_label: &str, command: &str, args: &V
     Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::ai_tasks::ai_check_health(arg0, arg1).await) })))
 }
 
+fn ai_opencode_usage(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let arg0 = app.clone();
+    let arg1 = arg(command, args, "payload")?;
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::ai_tasks::ai_opencode_usage(arg0, arg1).await) })))
+}
+
+fn web_search_check(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let arg0 = app.clone();
+    let arg1 = arg(command, args, "payload")?;
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::ai_tasks::web_search_check(arg0, arg1).await) })))
+}
+
 fn ai_list_models(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
     let arg0 = app.clone();
     let arg1 = arg(command, args, "payload")?;
     Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::ai_tasks::ai_list_models(arg0, arg1).await) })))
+}
+
+/// The operations that ask for confirmation, grouped for Configuración → IA.
+fn ai_confirmation_operations(_app: &AppHandle, _window_label: &str, _command: &str, _args: &Value) -> Result<Dispatch, Value> {
+    Ok(Dispatch::Ready(reply_value(notia_backend_core::tool_confirmations::confirmation_groups())))
 }
 
 fn ai_resolve_model(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
@@ -2041,6 +2310,10 @@ fn markdown_export_diagram(app: &AppHandle, _window_label: &str, command: &str, 
 fn markdown_note_preview(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
     let (app, payload) = (app.clone(), arg(command, args, "payload")?);
     Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::note_preview::markdown_note_preview(app, payload).await) })))
+}
+
+fn markdown_svg_prepare(_app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    Ok(Dispatch::Ready(reply_result(crate::markdown_svg::markdown_svg_prepare(arg(command, args, "payload")?))))
 }
 
 fn markdown_set_page_mode(_app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
@@ -2228,6 +2501,17 @@ fn public_space_open(app: &AppHandle, _window_label: &str, command: &str, args: 
     Ok(Dispatch::Ready(reply_result(crate::public_spaces::public_space_open(app.clone(), arg(command, args, "payload")?))))
 }
 
+fn public_space_rules(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let (app, payload) = (app.clone(), arg(command, args, "payload")?);
+    Ok(Dispatch::Pending(Box::pin(async move {
+        reply_result(
+            crate::host::async_runtime::spawn_blocking(move || crate::public_spaces::public_space_rules(app, payload))
+                .await
+                .unwrap_or_else(|_| Err(crate::backend::BackendError::new(crate::backend::BackendErrorCode::Internal, "No se pudieron abrir las reglas de la wiki.", true))),
+        )
+    })))
+}
+
 fn library_pick_directory(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
     let arg0 = app.clone();
     let arg1 = arg(command, args, "payload")?;
@@ -2313,6 +2597,32 @@ fn task_manager_write_ticket_source(app: &AppHandle, _window_label: &str, comman
     Ok(Dispatch::Ready(reply_result(crate::task_manager_commands::task_manager_write_ticket_source(app.clone(), arg(command, args, "payload")?, app.state(), app.state()))))
 }
 
+/// What the window needs to show its first screen, in one answer instead
+/// of three in a row: the device's mode, the library catalog and the
+/// sign-in state of the selected library (only in Host mode; a client's
+/// window opens its copy first). A part that fails is `null` and the
+/// interface asks for it on its own.
+fn app_bootstrap(app: &AppHandle, _window_label: &str, _command: &str, _args: &Value) -> Result<Dispatch, Value> {
+    let app = app.clone();
+    Ok(Dispatch::Pending(Box::pin(async move {
+        let connection = serde_json::to_value(crate::connection::connection_settings(&app)).unwrap_or(Value::Null);
+        let client = connection.get("mode").and_then(Value::as_str) == Some("client");
+        let catalog = crate::library_catalog::backend_library_catalog(app.clone(), app.state())
+            .ok()
+            .and_then(|catalog| serde_json::to_value(catalog).ok())
+            .unwrap_or(Value::Null);
+        let auth = if client {
+            Value::Null
+        } else {
+            match serde_json::from_value::<crate::app_auth::AuthLibraryPayload>(serde_json::json!({})) {
+                Ok(payload) => crate::app_auth::backend_app_auth_status(app.clone(), payload).await.unwrap_or(Value::Null),
+                Err(_) => Value::Null,
+            }
+        };
+        Ok(serde_json::json!({ "connection": connection, "catalog": catalog, "auth": auth }))
+    })))
+}
+
 fn connection_settings(app: &AppHandle, _window_label: &str, _command: &str, _args: &Value) -> Result<Dispatch, Value> {
     Ok(Dispatch::Ready(reply_value(crate::connection::connection_settings(app))))
 }
@@ -2337,6 +2647,70 @@ fn sync_copy_now(app: &AppHandle, _window_label: &str, _command: &str, _args: &V
     Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::host_mirror::sync(&app).await) })))
 }
 
+fn sync_conflicts(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    Ok(Dispatch::Ready(reply_result(crate::sync_conflicts::sync_conflicts(app, arg(command, args, "payload")?))))
+}
+
+fn sync_conflict_dismiss(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    Ok(Dispatch::Ready(reply_result(crate::sync_conflicts::sync_conflict_dismiss(app, arg(command, args, "payload")?))))
+}
+
+fn device_capabilities(app: &AppHandle, _window_label: &str, _command: &str, _args: &Value) -> Result<Dispatch, Value> {
+    Ok(Dispatch::Ready(reply_value(crate::device_capabilities::device_capabilities(app))))
+}
+
+fn device_location_report(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    Ok(Dispatch::Ready(reply_result(crate::device_location::device_location_report(app, arg(command, args, "payload")?))))
+}
+
+fn device_locations(app: &AppHandle, _window_label: &str, _command: &str, _args: &Value) -> Result<Dispatch, Value> {
+    Ok(Dispatch::Ready(reply_value(crate::device_location::device_locations(app))))
+}
+
+fn device_location_forget(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let device_id: String = arg(command, args, "deviceId")?;
+    Ok(Dispatch::Ready(reply_result(crate::device_location::device_location_forget(app, &device_id))))
+}
+
+fn device_location_request(app: &AppHandle, _window_label: &str, _command: &str, _args: &Value) -> Result<Dispatch, Value> {
+    let app = app.clone();
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::device_location::device_location_request(app).await) })))
+}
+
+fn location_sharing_status(app: &AppHandle, _window_label: &str, _command: &str, _args: &Value) -> Result<Dispatch, Value> {
+    let app = app.clone();
+    Ok(Dispatch::Pending(Box::pin(async move { reply_value(crate::device_location::location_sharing_status(app).await) })))
+}
+
+fn location_sharing_set(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let enabled: bool = arg(command, args, "enabled")?;
+    let app = app.clone();
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::device_location::location_sharing_set(app, enabled).await) })))
+}
+
+fn location_sharing_allow_always(app: &AppHandle, _window_label: &str, _command: &str, _args: &Value) -> Result<Dispatch, Value> {
+    let app = app.clone();
+    Ok(Dispatch::Pending(Box::pin(async move { reply_value(crate::device_location::location_sharing_allow_always(app).await) })))
+}
+
+fn location_sharing_send_now(app: &AppHandle, _window_label: &str, _command: &str, _args: &Value) -> Result<Dispatch, Value> {
+    let app = app.clone();
+    Ok(Dispatch::Pending(Box::pin(async move { reply_result(crate::device_location::location_sharing_send_now(app).await) })))
+}
+
+fn client_status(app: &AppHandle, _window_label: &str, _command: &str, _args: &Value) -> Result<Dispatch, Value> {
+    Ok(Dispatch::Ready(reply_value(crate::client_status::current(app))))
+}
+
+fn diagnostics_report(app: &AppHandle, _window_label: &str, _command: &str, args: &Value) -> Result<Dispatch, Value> {
+    let payload = args.get("payload").cloned().and_then(|payload| serde_json::from_value(payload).ok()).unwrap_or_default();
+    Ok(Dispatch::Ready(reply_value(crate::diagnostics::diagnostics_report(app, payload))))
+}
+
+fn diagnostics_save(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    Ok(Dispatch::Ready(reply_result(crate::diagnostics::diagnostics_save(app, arg(command, args, "payload")?))))
+}
+
 fn pick_copy_folder(app: &AppHandle, _window_label: &str, _command: &str, _args: &Value) -> Result<Dispatch, Value> {
     let app = app.clone();
     Ok(Dispatch::Pending(Box::pin(async move {
@@ -2349,8 +2723,8 @@ fn host_sync_manifest(app: &AppHandle, _window_label: &str, command: &str, args:
     Ok(Dispatch::Ready(reply_result(crate::host_sync::host_sync_manifest(app, arg(command, args, "payload")?))))
 }
 
-fn host_sync_database(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
-    Ok(Dispatch::Ready(reply_result(crate::host_sync::host_sync_database(app, arg(command, args, "payload")?))))
+fn host_sync_database_snapshot(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    Ok(Dispatch::Ready(reply_result(crate::host_sync::host_sync_database_snapshot(app, arg(command, args, "payload")?))))
 }
 
 fn host_sync_database_changes(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
@@ -2365,12 +2739,29 @@ fn host_sync_write(app: &AppHandle, _window_label: &str, command: &str, args: &V
     Ok(Dispatch::Ready(reply_result(crate::host_sync::host_sync_write(app, arg(command, args, "payload")?))))
 }
 
+fn host_sync_move(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
+    Ok(Dispatch::Ready(reply_result(crate::host_sync::host_sync_move(app, arg(command, args, "payload")?))))
+}
+
 fn host_sync_delete(app: &AppHandle, _window_label: &str, command: &str, args: &Value) -> Result<Dispatch, Value> {
     Ok(Dispatch::Ready(reply_result(crate::host_sync::host_sync_delete(app, arg(command, args, "payload")?))))
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn commands_of_one_module_share_a_lane() {
+        use super::command_lane;
+        assert_eq!(command_lane("meeting_media_chunk"), command_lane("start_speech_session"));
+        assert_eq!(command_lane("library_write_document"), command_lane("markdown_ink_add"));
+        assert_eq!(command_lane("library_write_document"), command_lane("task_manager_board_execute"));
+        assert_eq!(command_lane("list_library_users"), command_lane("create_library_user"));
+        assert_eq!(command_lane("backend_create_chat"), command_lane("backend_save_chat"));
+        assert_ne!(command_lane("gym_view"), command_lane("library_read_directory"));
+        assert_ne!(command_lane("finance_overview"), command_lane("library_list_files"));
+        assert_ne!(command_lane("agenda_get_view"), command_lane("meeting_media_chunk"));
+    }
+
     use super::*;
     use crate::host::{AppPaths, HostPorts};
 

@@ -12,6 +12,7 @@ pub const THOUGHTS_FILE: &str = "thoughts.md";
 pub const BIOGRAPHY_FILE: &str = "biography.md";
 pub const TALK_FILE: &str = "talk.md";
 pub const PEOPLE_FILE: &str = "people.md";
+pub const WORDS_FILE: &str = "words.md";
 pub const IMPROVE_FILE: &str = "improve.md";
 
 const MAX_LOGICAL_PATH_CHARS: usize = 4096;
@@ -43,6 +44,9 @@ pub enum AgentPathKind {
     Talk,
     /// Who is who among the people the person mentions: as private as the memory.
     People,
+    /// Words the transcription mishears and how they are written: only the
+    /// Owner's, in the turns that keep memory and in the Meeting chat.
+    Words,
     /// Errors, missing tools and improvements the agent noted: as private as
     /// the memory, and never read into a prompt.
     Improvements,
@@ -149,6 +153,7 @@ pub fn validate_agent_path(path: &str) -> Result<AgentPath, BackendError> {
         [AGENT_DIRECTORY, MEMORY_DIRECTORY, BIOGRAPHY_FILE] => (AgentPathKind::Biography, true),
         [AGENT_DIRECTORY, MEMORY_DIRECTORY, TALK_FILE] => (AgentPathKind::Talk, true),
         [AGENT_DIRECTORY, MEMORY_DIRECTORY, PEOPLE_FILE] => (AgentPathKind::People, true),
+        [AGENT_DIRECTORY, MEMORY_DIRECTORY, WORDS_FILE] => (AgentPathKind::Words, true),
         [AGENT_DIRECTORY, MEMORY_DIRECTORY, IMPROVE_FILE] => (AgentPathKind::Improvements, true),
         [AGENT_DIRECTORY, SKILLS_DIRECTORY, skill, rest @ ..]
             if !skill.is_empty()
@@ -219,18 +224,19 @@ pub fn authorize_agent_path_for(
         ));
     }
     let path = validate_agent_path(path)?;
-    if matches!(
-        path.kind,
+    let allowed = match path.kind {
+        AgentPathKind::Words => context.allows_transcription_words(),
         AgentPathKind::Memory
-            | AgentPathKind::Thoughts
-            | AgentPathKind::Biography
-            | AgentPathKind::Talk
-            | AgentPathKind::People
-            | AgentPathKind::Improvements
-    )
-        && (!context.persistence_policy.allows_memory()
-            || !context.actor.is_library_owner())
-    {
+        | AgentPathKind::Thoughts
+        | AgentPathKind::Biography
+        | AgentPathKind::Talk
+        | AgentPathKind::People
+        | AgentPathKind::Improvements => {
+            context.persistence_policy.allows_memory() && context.actor.is_library_owner()
+        }
+        AgentPathKind::Prompt | AgentPathKind::Rules | AgentPathKind::Skill => true,
+    };
+    if !allowed {
         return Err(BackendError::new(
             BackendErrorCode::Forbidden,
             "La memoria del agente no está disponible para esta operación.",
@@ -368,6 +374,7 @@ mod tests {
             (".agent/memory/biography.md", AgentPathKind::Biography),
             (".agent/memory/talk.md", AgentPathKind::Talk),
             (".agent/memory/people.md", AgentPathKind::People),
+            (".agent/memory/words.md", AgentPathKind::Words),
             (".agent/memory/improve.md", AgentPathKind::Improvements),
         ] {
             assert_eq!(validate_agent_path(path).ok().map(|path| path.kind()), Some(kind));
@@ -376,6 +383,16 @@ mod tests {
             assert!(authorize_agent_path(&context(PersistencePolicy::PublishedNoMemory, "user-owner"), path).is_err());
             assert!(authorize_agent_path(&context(PersistencePolicy::Persistent, "user-other"), path).is_err());
         }
+        // The Meeting chat keeps no memory but corrects transcripts: it
+        // reaches the Owner's words and nothing else of the memory.
+        let mut meeting = context(PersistencePolicy::EphemeralNoMemory, "user-owner");
+        meeting.channel = BackendChannel::Meeting;
+        assert!(authorize_agent_path(&meeting, ".agent/memory/words.md").is_ok());
+        assert!(authorize_agent_path(&meeting, ".agent/memory/memory.md").is_err());
+        assert!(authorize_agent_path(&meeting, ".agent/memory/people.md").is_err());
+        let mut guest_meeting = context(PersistencePolicy::EphemeralNoMemory, "user-other");
+        guest_meeting.channel = BackendChannel::Meeting;
+        assert!(authorize_agent_path(&guest_meeting, ".agent/memory/words.md").is_err());
         assert!(authorize_agent_path(
             &context(PersistencePolicy::PublishedNoMemory, "user-owner"),
             ".agent/memory/rules.md"

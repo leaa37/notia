@@ -22,6 +22,7 @@ export interface OpenWorkspaceSpecialTabs {
   routine: boolean
   aiActions: boolean
   aiTasks: boolean
+  workflows: boolean
   recipes: boolean
   health: boolean
   gym: boolean

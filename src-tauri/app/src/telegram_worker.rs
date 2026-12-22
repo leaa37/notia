@@ -144,6 +144,17 @@ pub(crate) fn send_task_message(app: &AppHandle, library_id: &str, chat_id: i64,
     worker.send_parts(chat_id, bot::telegram_html_parts(markdown), buttons).map(|(id, _)| id)
 }
 
+/// Sends images (name and PNG) as photos to `chat_id`, the Owner's chat
+/// of `library_id`: the images of a workflow's output.
+pub(crate) fn send_photos(app: &AppHandle, library_id: &str, chat_id: i64, images: Vec<(String, Vec<u8>)>) {
+    let Some(worker) = running_worker(app, library_id) else { return };
+    for (name, png) in images {
+        if !worker.send_photo(chat_id, &name, png) {
+            log::error!("[notia:telegram] no se pudo enviar una imagen de un workflow");
+        }
+    }
+}
+
 /// Rewrites a message of an AI task (HTML), which loses its buttons.
 pub(crate) fn mark_task_message(app: &AppHandle, library_id: &str, chat_id: i64, message_id: i64, html: &str) {
     if let Some(worker) = running_worker(app, library_id) {
@@ -172,10 +183,7 @@ pub(crate) fn init() -> crate::host::plugin::TauriPlugin<crate::host::Wry> {
     crate::host::plugin::Builder::new("telegram-worker")
         .setup(|app, _api| {
             let app = app.clone();
-            let _ = std::thread::Builder::new().name("notia-telegram-supervisor".into()).spawn(move || loop {
-                std::thread::sleep(SUPERVISOR_INTERVAL);
-                reconcile(&app);
-            });
+            crate::host::async_runtime::every("telegram-supervisor", SUPERVISOR_INTERVAL, SUPERVISOR_INTERVAL, move || reconcile(&app));
             Ok(())
         })
         .build()
@@ -518,7 +526,8 @@ pub(crate) fn enqueue_action(app: &AppHandle, library_id: &str, job: ActionJob) 
 #[derive(Debug, Clone)]
 #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
 pub(crate) struct WebhookJob {
-    pub(crate) call_id: String,
+    /// The calls the run answers: one, or the calls of a burst.
+    pub(crate) call_ids: Vec<String>,
     pub(crate) prompt: crate::backend::webhooks::WebhookCallPrompt,
     pub(crate) request: String,
 }
@@ -957,8 +966,8 @@ impl Worker {
         let mut sent = Vec::new();
         for image in crate::image_generation::take_generated(request_id) {
             let Ok(png) = base64::engine::general_purpose::STANDARD.decode(&image.base64) else { continue };
-            match block_on(telegram::send_photo(&self.token, chat_id, &image.name, png)) {
-                Ok(_) => sent.push(MessageAttachment {
+            match self.send_photo(chat_id, &image.name, png) {
+                true => sent.push(MessageAttachment {
                     name: image.name,
                     media_type: image.media_type.to_string(),
                     kind: MessageAttachmentKind::Image,
@@ -967,13 +976,18 @@ impl Worker {
                     extracted_text: None,
                     page_count: None,
                 }),
-                Err(_) => {
+                false => {
                     log::error!("[notia:telegram] no se pudo enviar una imagen generada");
                     self.send(chat_id, "No pude enviar la imagen que generé; pedímela de nuevo.");
                 }
             }
         }
         sent
+    }
+
+    /// Sends a PNG as a photo of the chat; whether it arrived.
+    fn send_photo(&self, chat_id: i64, name: &str, png: Vec<u8>) -> bool {
+        block_on(telegram::send_photo(&self.token, chat_id, name, png)).is_ok()
     }
 
     /// Sends a Markdown text as one or more messages, split between
@@ -1181,6 +1195,13 @@ impl Worker {
                 }
                 return;
             }
+            // The confirmation of a workflow's AI node: only the Owner answers it.
+            if data.starts_with(crate::workflows::TELEGRAM_CALLBACK_PREFIX) {
+                if library_user_id == OWNER {
+                    crate::workflows::answer_from_telegram(data);
+                }
+                return;
+            }
             self.handle_callback(update.chat_id, data);
             return;
         }
@@ -1190,6 +1211,10 @@ impl Worker {
         if let (OWNER, Some(reply_to)) = (library_user_id.as_str(), update.reply_to_message_id) {
             if crate::ai_task_runner::answer_reply_from_telegram(update.chat_id, reply_to, &text) {
                 self.send(update.chat_id, "Le pasé tu respuesta a la tarea.");
+                return;
+            }
+            if crate::workflows::answer_reply_from_telegram(update.chat_id, reply_to, &text) {
+                self.send(update.chat_id, "Le pasé tu respuesta al workflow.");
                 return;
             }
         }
@@ -1977,7 +2002,7 @@ impl Worker {
         if attachments.is_empty() {
             return Err(unread.into_iter().next().unwrap_or_else(|| "No se pudo leer el archivo.".to_string()));
         }
-        let request = if text.is_empty() { bot::DOCUMENT_PROMPT.to_string() } else { text };
+        let request = if text.is_empty() { bot::document_prompt(attachments.len()) } else { text };
         let mut prompt = format!("{request}\n\n{}", origins.join("\n"));
         if !unread.is_empty() {
             prompt.push_str(&format!("\n[No se pudieron leer: {}]", unread.join(" ")));
@@ -2190,7 +2215,7 @@ impl Worker {
         let done = Arc::new(AtomicBool::new(false));
         let cancelled = Arc::clone(&run.cancelled);
         crate::image_generation::cancel_when(&control, Arc::clone(&done), move || cancelled.load(Ordering::SeqCst));
-        let result = crate::image_generation::run_command(&self.app, &self.library.id, &control, &run.context.request_id, &command, reference);
+        let result = crate::image_generation::run_command(&self.app, &run.context.library_id, &control, &run.context.request_id, &command, reference);
         done.store(true, Ordering::SeqCst);
         if let Some(id) = notice {
             let _ = block_on(telegram::delete_message(&self.token, chat_id, id));
@@ -2280,9 +2305,9 @@ impl Worker {
     /// Runs a webhook call as a turn of the Owner's chat and tells
     /// `webhooks` how it went, as `run_action` does for an AI action.
     fn run_webhook(&self, job: &Job, webhook: &WebhookJob) {
-        crate::webhooks::mark_running(&self.app, &webhook.call_id);
+        crate::webhooks::mark_running(&self.app, &webhook.call_ids);
         let outcome = self.drive_webhook(job, webhook);
-        crate::webhooks::finish_call(&self.app, &webhook.call_id, outcome);
+        crate::webhooks::finish_call(&self.app, &webhook.call_ids, outcome);
     }
 
     /// The summary of the run, or the error the history of calls shows.
@@ -2423,7 +2448,11 @@ impl Worker {
             tool_areas: None,
             thinking: None,
             conversational: false,
+            prompt_contexts: None,
+            origin_chat: None,
+            fixed_prompt: false,
             ai_task: None,
+            workflow_node: None,
         });
         (ActiveRun { context, idempotency_key, cancelled }, request)
     }
@@ -2654,6 +2683,7 @@ impl Worker {
                         hunk_ids: Vec::new(),
                         approve_all,
                         suggestion: proposal,
+                        expired: reply.is_none(),
                     }),
                     acknowledgement: acknowledgement.map(str::to_string),
                     message,
@@ -3038,7 +3068,7 @@ fn audio_file_id(audio: &telegram::TelegramAudio) -> String {
         .unwrap_or_default()
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn transcribe(app: &AppHandle, token: &str, audio: &telegram::TelegramAudio) -> Result<String, String> {
     let state = app.state::<crate::services::speech_service::SpeechRuntimeState>();
     if state.phase.lock().map_err(|_| "No se pudo consultar el estado de voz.".to_string())?.is_active() {
@@ -3050,7 +3080,7 @@ fn transcribe(app: &AppHandle, token: &str, audio: &telegram::TelegramAudio) -> 
     crate::services::speech_service::transcribe_external_audio(app, &recognizer, &samples)
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "android")))]
+#[cfg(not(any(target_os = "windows", target_os = "android", target_os = "linux")))]
 fn transcribe(_app: &AppHandle, _token: &str, _audio: &telegram::TelegramAudio) -> Result<String, String> {
     Err("La transcripción de audios de Telegram no está disponible en esta plataforma.".to_string())
 }

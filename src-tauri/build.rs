@@ -10,9 +10,10 @@ fn main() {
         prepare_android_speech_runtime();
         prepare_android_directory_picker_plugin();
         prepare_android_database_plugin();
-        prepare_android_ai_plugin();
         prepare_android_continuity_plugin();
         prepare_android_biometric_plugin();
+        prepare_android_location_plugin();
+        prepare_android_backend_process();
         tauri_build::build()
     }
 }
@@ -37,36 +38,6 @@ fn prepare_android_directory_picker_plugin() {
         .expect("Android directory picker destination has a parent");
     std::fs::create_dir_all(parent).expect("failed to create Android directory picker directory");
     std::fs::copy(source, destination).expect("failed to install Android directory picker source");
-}
-
-fn prepare_android_ai_plugin() {
-    if std::env::var_os("CARGO_CFG_TARGET_OS").as_deref() != Some(std::ffi::OsStr::new("android")) {
-        return;
-    }
-    let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
-        .map(std::path::PathBuf::from)
-        .expect("CARGO_MANIFEST_DIR is required");
-    let source = manifest_dir
-        .join("resources")
-        .join("ai")
-        .join("android")
-        .join("AiBridgePlugin.kt");
-    let destination = manifest_dir
-        .join("gen")
-        .join("android")
-        .join("app")
-        .join("src")
-        .join("main")
-        .join("java")
-        .join("com")
-        .join("gabriel")
-        .join("notia")
-        .join("AiBridgePlugin.kt");
-    println!("cargo:rerun-if-changed={}", source.display());
-    if let Some(parent) = destination.parent() {
-        std::fs::create_dir_all(parent).expect("failed to create Android AI plugin directory");
-    }
-    std::fs::copy(source, destination).expect("failed to install Android AI plugin source");
 }
 
 fn prepare_android_database_plugin() {
@@ -152,6 +123,119 @@ fn prepare_android_biometric_plugin() {
     std::fs::copy(source, destination).expect("failed to install Android biometric plugin source");
 }
 
+/// «Compartir la ubicación de este dispositivo»: the plugin that reads the
+/// position and the permissions it needs (in use and «todo el tiempo»).
+fn prepare_android_location_plugin() {
+    if std::env::var_os("CARGO_CFG_TARGET_OS").as_deref() != Some(std::ffi::OsStr::new("android")) {
+        return;
+    }
+    let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
+        .map(std::path::PathBuf::from)
+        .expect("CARGO_MANIFEST_DIR is required");
+    let source = manifest_dir.join("resources/location/android/LocationPlugin.kt");
+    let app = manifest_dir.join("gen/android/app");
+    let destination = app.join("src/main/java/com/gabriel/notia/LocationPlugin.kt");
+    println!("cargo:rerun-if-changed={}", source.display());
+    if let Some(parent) = destination.parent() {
+        std::fs::create_dir_all(parent).expect("failed to create Android location plugin directory");
+    }
+    std::fs::copy(source, destination).expect("failed to install Android location plugin source");
+
+    let manifest_path = app.join("src/main/AndroidManifest.xml");
+    if let Ok(contents) = std::fs::read_to_string(&manifest_path) {
+        let mut updated = contents.clone();
+        for permission in [
+            "android.permission.ACCESS_COARSE_LOCATION",
+            "android.permission.ACCESS_FINE_LOCATION",
+            "android.permission.ACCESS_BACKGROUND_LOCATION",
+        ] {
+            let quoted = format!("\"{permission}\"");
+            if updated.contains(&quoted) {
+                continue;
+            }
+            if let Some(start) = updated.find("<manifest") {
+                if let Some(relative_end) = updated[start..].find('>') {
+                    updated.insert_str(start + relative_end + 1, &format!("\n    <uses-permission android:name={quoted} />"));
+                }
+            }
+        }
+        if updated != contents {
+            std::fs::write(&manifest_path, updated).expect("failed to add the location permissions to the Android manifest");
+        }
+    }
+}
+
+/// «Backend en un proceso aparte»: the service of the process
+/// `:notia_backend`, the activity that binds it, the network configuration
+/// that lets the WebView reach it on 127.0.0.1 in release, the ProGuard
+/// rules of its JNI entry points and Jackson to compile its bridge (Tauri
+/// ships it at runtime).
+fn prepare_android_backend_process() {
+    if std::env::var_os("CARGO_CFG_TARGET_OS").as_deref() != Some(std::ffi::OsStr::new("android")) {
+        return;
+    }
+    let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
+        .map(std::path::PathBuf::from)
+        .expect("CARGO_MANIFEST_DIR is required");
+    let source = manifest_dir.join("resources/backend-process/android");
+    let app = manifest_dir.join("gen/android/app");
+    let copies = [
+        ("NotiaBackendProcess.kt", "src/main/java/com/gabriel/notia/NotiaBackendProcess.kt"),
+        ("MainActivity.kt", "src/main/java/com/gabriel/notia/MainActivity.kt"),
+        ("network_security_config.xml", "src/main/res/xml/network_security_config.xml"),
+        ("network_security_config_debug.xml", "src/debug/res/xml/network_security_config.xml"),
+        ("proguard-notia-backend.pro", "proguard-notia-backend.pro"),
+    ];
+    for (from, to) in copies {
+        let from = source.join(from);
+        let to = app.join(to);
+        println!("cargo:rerun-if-changed={}", from.display());
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent).expect("failed to create an Android backend process directory");
+        }
+        std::fs::copy(&from, &to).expect("failed to install an Android backend process file");
+    }
+
+    let manifest_path = app.join("src/main/AndroidManifest.xml");
+    if let Ok(contents) = std::fs::read_to_string(&manifest_path) {
+        let mut updated = contents.clone();
+        if !updated.contains("android:networkSecurityConfig") {
+            if let Some(start) = updated.find("<application") {
+                updated.insert_str(start + "<application".len(), "\n        android:networkSecurityConfig=\"@xml/network_security_config\"");
+            }
+        }
+        if !updated.contains("NotiaBackendService") {
+            let service = "\n        <service\n            android:name=\".NotiaBackendService\"\n            android:process=\":notia_backend\"\n            android:exported=\"false\"\n            android:foregroundServiceType=\"microphone|dataSync\" />";
+            if let Some(end) = updated.find("</application>") {
+                updated.insert_str(end, service);
+            }
+        }
+        if updated != contents {
+            std::fs::write(&manifest_path, updated).expect("failed to declare the Android backend process");
+        }
+    }
+
+    // Jackson to compile the bridge (Tauri ships it); WorkManager for the
+    // periodic sync of the backend's process.
+    let gradle_path = app.join("build.gradle.kts");
+    if let Ok(contents) = std::fs::read_to_string(&gradle_path) {
+        let mut updated = contents.clone();
+        for dependency in [
+            "compileOnly(\"com.fasterxml.jackson.core:jackson-databind:2.15.3\")",
+            "implementation(\"androidx.work:work-runtime-ktx:2.10.0\")",
+        ] {
+            if !updated.contains(dependency) {
+                if let Some(start) = updated.find("dependencies {") {
+                    updated.insert_str(start + "dependencies {".len(), &format!("\n    {dependency}"));
+                }
+            }
+        }
+        if updated != contents {
+            std::fs::write(&gradle_path, updated).expect("failed to add the backend process dependencies to the Android build");
+        }
+    }
+}
+
 /// Los modelos base se distribuyen dentro del bundle de la aplicación. Fallar
 /// durante el build evita generar un APK/EXE que luego pida una instalación
 /// manual en AppData.
@@ -227,6 +311,8 @@ fn prepare_android_speech_runtime() {
             "\n    <uses-permission android:name=\"android.permission.POST_NOTIFICATIONS\" />",
             // ColdPass unlocks with the fingerprint (BiometricPlugin).
             "\n    <uses-permission android:name=\"android.permission.USE_BIOMETRIC\" />",
+            // The continuity plugin learns when the network comes and goes.
+            "\n    <uses-permission android:name=\"android.permission.ACCESS_NETWORK_STATE\" />",
         ];
         for permission_tag in permissions {
             let permission_name = permission_tag

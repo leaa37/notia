@@ -1,11 +1,18 @@
 import type { MarkdownNode } from '@milkdown/transformer'
+import { parseIdeProjects, writeIde, type IdeFile, type IdeProject } from './codeIde'
+import { parseChoiceOptions, writeChoice, type ChoiceOption } from './quiz'
 
 /*
  * GitBook blocks as the editor reads and writes them. Files keep GitBook's
  * own syntax, so a library synced with GitBook stays valid both ways:
  * `{% hint %}`-style tags, `<details>`, `<table data-view="cards">`,
  * `class="gitbook-drawing"` images and, inside text, buttons, icons,
- * expressions and line-size images. What depends on the library (variables,
+ * expressions and line-size images. `{% spoiler %}`, `{% multicode %}` and
+ * `{% ide %}` are Notia's own: a block that starts blurred until the reader
+ * reveals it, the same code in several languages, one shown at a time, and
+ * an example in several files with their tree (`codeIde.ts`), as are
+ * `{% choice %}` and `{% exam %}`, questions to answer (`quiz.ts`). What depends
+ * on the library (variables,
  * conditions, relative paths, reusable content) is resolved in Rust.
  */
 
@@ -23,6 +30,15 @@ export const GITBOOK_NODE = {
   prompt: 'gitbookPrompt',
   condition: 'gitbookCondition',
   details: 'gitbookDetails',
+  spoiler: 'gitbookSpoiler',
+  multicode: 'gitbookMulticode',
+  ide: 'gitbookIde',
+  /** Only inside an IDE: anywhere else it goes back to its text. */
+  ideVariant: 'gitbookIdeVariant',
+  choice: 'gitbookChoice',
+  exam: 'gitbookExam',
+  /** A part of an exam: a title, its statement and its questions. */
+  exercise: 'gitbookExercise',
   embed: 'gitbookEmbed',
   file: 'gitbookFile',
   contentRef: 'gitbookContentRef',
@@ -72,6 +88,13 @@ const CONTAINER_NODES: Record<string, string> = {
   prompt: GITBOOK_NODE.prompt,
   if: GITBOOK_NODE.condition,
   details: GITBOOK_NODE.details,
+  spoiler: GITBOOK_NODE.spoiler,
+  multicode: GITBOOK_NODE.multicode,
+  ide: GITBOOK_NODE.ide,
+  variant: GITBOOK_NODE.ideVariant,
+  choice: GITBOOK_NODE.choice,
+  exam: GITBOOK_NODE.exam,
+  exercise: GITBOOK_NODE.exercise,
 }
 /** Tags that close optionally, around a caption. */
 const CAPTIONED_TAGS = new Set(['embed', 'file', 'content-ref'])
@@ -337,8 +360,48 @@ function summaryText(node: MarkdownNode | undefined): string | null {
   return match ? stripTags(match[1] ?? '') : null
 }
 
-function buildContainer(tag: BlockTag, children: MarkdownNode[]): MarkdownNode | null {
+/** The files of an IDE's code frames, or `null` when something else is there. */
+function ideFiles(children: MarkdownNode[]): IdeFile[] | null {
+  const frames = children.filter((child) => !isEmptyParagraph(child))
+  if (frames.length === 0 || frames.some((child) => child.type !== GITBOOK_NODE.code)) return null
+  return frames.map((frame) => {
+    const code = frame.children?.[0]
+    return { path: text(frame.title), language: text(code?.lang), code: text(code?.value) }
+  })
+}
+
+const TASK_CHECK = /^\[[ xX]\]\s*/
+
+/** The text of the blocks as the note writes them, or as plain text when they were built here. */
+function blocksSource(blocks: MarkdownNode[], source: string, separator: string): string {
+  return blocks.map((block) => sourceOf(block, source) ?? plainText(block).trim()).filter(Boolean).join(separator)
+}
+
+/** A question: its text, and its options when it ends with a task list. */
+function choiceNode(attributes: Record<string, string>, children: MarkdownNode[], source: string): MarkdownNode {
+  const blocks = children.filter((child) => !isEmptyParagraph(child))
+  const last = blocks[blocks.length - 1]
+  const items = last?.type === 'list' ? last.children ?? [] : []
+  const isOptions = items.length > 0 && items.every((item) => typeof item.checked === 'boolean')
+  const options: ChoiceOption[] = isOptions
+    ? items.map((item) => ({ text: blocksSource(item.children ?? [], source, ' ').replace(TASK_CHECK, ''), correct: item.checked === true }))
+    : []
+  return {
+    type: GITBOOK_NODE.choice,
+    question: blocksSource(isOptions ? blocks.slice(0, -1) : blocks, source, '\n\n'),
+    options: JSON.stringify(options),
+    feedback: attributes.feedback !== 'false',
+  }
+}
+
+/** Variants outside an IDE, back to the blocks they were written with. */
+function unwrapVariants(nodes: MarkdownNode[]): MarkdownNode[] {
+  return nodes.flatMap((node) => (node.type === GITBOOK_NODE.ideVariant ? (node.notiaSource as MarkdownNode[] | undefined) ?? [] : [node]))
+}
+
+function buildContainer(tag: BlockTag, nodes: MarkdownNode[], source: string): MarkdownNode | null {
   const { attributes } = tag
+  const children = tag.name === 'ide' ? nodes : unwrapVariants(nodes)
   switch (tag.name) {
     case 'hint':
       return { type: GITBOOK_NODE.hint, style: isHintStyle(attributes.style) ? attributes.style : 'info', icon: attributes.icon ?? '', children: blocksOrEmpty(children) }
@@ -386,6 +449,37 @@ function buildContainer(tag: BlockTag, children: MarkdownNode[]): MarkdownNode |
         visibility: attributes.defaultexpanded ?? '',
         children: blocksOrEmpty(children),
       }
+    case 'spoiler':
+      return { type: GITBOOK_NODE.spoiler, children: blocksOrEmpty(children) }
+    case 'multicode': {
+      // Only code blocks: anything else keeps the tags as text.
+      const blocks = children.filter((child) => !isEmptyParagraph(child))
+      if (blocks.length === 0 || blocks.some((child) => child.type !== 'code')) return null
+      return { type: GITBOOK_NODE.multicode, children: blocks }
+    }
+    case 'variant': {
+      const files = ideFiles(children)
+      return files ? { type: GITBOOK_NODE.ideVariant, title: attributes.title ?? '', files } : null
+    }
+    case 'ide': {
+      // Code frames (one variant) or variants of code frames: anything else
+      // keeps the tags as text.
+      const blocks = children.filter((child) => !isEmptyParagraph(child))
+      let projects: IdeProject[] | null = null
+      if (blocks.length > 0 && blocks.every((child) => child.type === GITBOOK_NODE.ideVariant)) {
+        projects = blocks.map((variant) => ({ name: text(variant.title), files: variant.files as IdeFile[] }))
+      } else {
+        const files = ideFiles(blocks)
+        projects = files ? [{ name: '', files }] : null
+      }
+      return projects ? { type: GITBOOK_NODE.ide, title: attributes.title ?? '', projects: JSON.stringify(projects) } : null
+    }
+    case 'choice':
+      return choiceNode(attributes, children, source)
+    case 'exam':
+      return { type: GITBOOK_NODE.exam, title: attributes.title ?? '', reveal: attributes.reveal !== 'false', children: blocksOrEmpty(children) }
+    case 'exercise':
+      return { type: GITBOOK_NODE.exercise, title: attributes.title ?? '', children: blocksOrEmpty(children) }
     case 'if':
       return { type: GITBOOK_NODE.condition, expression: tag.args.trim(), children: blocksOrEmpty(children) }
     case 'details': {
@@ -547,8 +641,10 @@ function groupBlocks(children: MarkdownNode[], source: string): MarkdownNode[] {
     }
     while (stack.length - 1 > depth) unwind()
     const frame = stack.pop() as Frame
-    const built = buildContainer(frame.tag, wrapOrphans(frame.children, CONTAINER_NODES[frame.tag.name] ?? ''))
+    const built = buildContainer(frame.tag, wrapOrphans(frame.children, CONTAINER_NODES[frame.tag.name] ?? ''), source)
     if (built) {
+      // A variant keeps what it was written with, for when no IDE takes it.
+      if (built.type === GITBOOK_NODE.ideVariant) built.notiaSource = [frame.opener, ...frame.children, child]
       emit(built)
     } else {
       emit(frame.opener)
@@ -557,7 +653,7 @@ function groupBlocks(children: MarkdownNode[], source: string): MarkdownNode[] {
     }
   }
   while (stack.length > 0) unwind()
-  return result
+  return unwrapVariants(result)
 }
 
 /** Tabs, steps, columns and updates outside their parent get one. */
@@ -752,6 +848,12 @@ export const gitbookMarkdownHandlers: Record<string, Handler> = {
     `{% prompt${tagAttribute('description', node.description)}${tagAttribute('icon', node.icon)}${tagAttribute('openInAIProviders', node.openInProviders)}${tagAttribute('defaultExpanded', node.visibility)} %}`
   ), '{% endprompt %}'),
   [GITBOOK_NODE.condition]: container((node) => `{% if ${text(node.expression).replace(/%\}/g, '% }')} %}`, '{% endif %}'),
+  [GITBOOK_NODE.spoiler]: container(() => '{% spoiler %}', '{% endspoiler %}'),
+  [GITBOOK_NODE.multicode]: container(() => '{% multicode %}', '{% endmulticode %}'),
+  [GITBOOK_NODE.ide]: (node) => writeIde(text(node.title), parseIdeProjects(node.projects)),
+  [GITBOOK_NODE.choice]: (node) => writeChoice(text(node.question), parseChoiceOptions(node.options), node.feedback !== false),
+  [GITBOOK_NODE.exercise]: container((node) => `{% exercise${tagAttribute('title', node.title)} %}`, '{% endexercise %}'),
+  [GITBOOK_NODE.exam]: container((node) => `{% exam${tagAttribute('title', node.title)}${node.reveal === false ? ' reveal="false"' : ''} %}`, '{% endexam %}'),
   [GITBOOK_NODE.details]: (node, _parent, state, info) => {
     const inner = state.containerFlow(node, state.createTracker(info).current())
     return `<details${node.open ? ' open' : ''}>\n<summary>${escapeHtmlText(text(node.summary))}</summary>\n\n${inner}\n\n</details>`

@@ -3,10 +3,11 @@ import type { AiPreferences } from '../preferences/aiSettingsStorage'
 import { resolveAiPreferencesForTransport } from '../preferences/aiSettingsStorage'
 
 /**
- * AI provider client. The backend normalizes the preferences, talks to the
- * provider over the platform's transport, reads model capabilities, keeps
- * short caches and builds the prompts of the one-shot tasks; this module
- * only sends the preferences being used and the task input.
+ * Client of the AI provider (Ollama or OpenCode Go). The backend normalizes
+ * the preferences, talks to the provider they choose from Rust on every
+ * platform, reads model capabilities, keeps short caches and builds the
+ * prompts of the one-shot tasks; this module only sends the preferences
+ * being used and the task input.
  */
 
 export interface AiHealthCheckResult {
@@ -77,9 +78,43 @@ export function listAiModels(preferences: AiPreferences): Promise<AiModelOption[
   return call('ai_list_models', { settings: settingsOf(preferences) }, 'No se pudo listar los modelos de IA.')
 }
 
+/** One limit of the OpenCode Go plan, as Rust reads it. */
+export interface OpenCodeUsageMeter {
+  /** `rolling` (5 hours), `weekly` or `monthly`. */
+  id: string
+  label: string
+  usedPercent: number
+  remainingPercent: number
+  /** Used up: Go refuses the calls until `resetsAt`. */
+  exhausted: boolean
+  resetsAt?: string
+}
+
+/** How much of each limit of the OpenCode Go plan is used and left. */
+export function getOpenCodeUsage(preferences: AiPreferences): Promise<OpenCodeUsageMeter[]> {
+  return call('ai_opencode_usage', { settings: settingsOf(preferences) }, 'No se pudo leer el uso de OpenCode Go.')
+}
+
+/** An operation of the agent that asks for confirmation. */
+export interface ConfirmableOperation {
+  name: string
+  label: string
+}
+
+export interface ConfirmationGroup {
+  id: string
+  label: string
+  tools: ConfirmableOperation[]
+}
+
+/** The operations that ask for confirmation, grouped as the settings show them. */
+export function listConfirmationOperations(): Promise<ConfirmationGroup[]> {
+  return callBackend<ConfirmationGroup[]>('ai_confirmation_operations')
+}
+
 /** Model a chat uses with these preferences. */
 export function resolveActiveModel(preferences: AiPreferences): Promise<string> {
-  return call('ai_resolve_model', { settings: settingsOf(preferences) }, 'No hay modelos disponibles en Ollama.')
+  return call('ai_resolve_model', { settings: settingsOf(preferences) }, 'No hay modelos de IA disponibles.')
 }
 
 /** Handwritten formula (PNG) to LaTeX. */

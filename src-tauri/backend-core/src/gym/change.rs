@@ -71,6 +71,9 @@ pub enum GymMutation {
     /// Un entrenamiento hecho sin la sesión de la pantalla.
     LogWorkout { routine_id: Option<String>, date: String, minutes: f64, exercises: Vec<WorkoutExercise> },
     DeleteWorkout { workout_id: String },
+    /// Un entrenamiento del historial con otros minutos, fecha, rutina o
+    /// series: se recalcula entero y conserva su id.
+    UpdateWorkout { workout_id: String, routine_id: Option<String>, date: String, minutes: f64, exercises: Vec<WorkoutExercise> },
     /// Marca y desmarca equipamiento con el que cuenta.
     SetEquipment { add: Vec<String>, remove: Vec<String> },
     /// Los entrenamientos que registró el reloj (Health Connect).
@@ -568,6 +571,19 @@ pub fn plan_change(data: &GymData, catalog: &Catalog, mutation: &GymMutation, cl
         GymMutation::LogWorkout { routine_id, date, minutes, exercises } => {
             let workout = logged_workout(data, catalog, routine_id.as_deref(), date, *minutes, exercises, clock)?;
             Change { ops: vec![StoreOp::PutWorkout(workout)], routine_id: None }
+        }
+        GymMutation::UpdateWorkout { workout_id, routine_id, date, minutes, exercises } => {
+            let before = data
+                .workouts
+                .iter()
+                .find(|workout| &workout.id == workout_id)
+                .ok_or_else(|| GymError::not_found("El entrenamiento ya no está en el historial."))?;
+            let mut workout = logged_workout(data, catalog, routine_id.as_deref(), date, *minutes, exercises, clock)?;
+            workout.id = before.id.clone();
+            if workout.date == before.date {
+                workout.ended_ms = before.ended_ms;
+            }
+            Change { ops: vec![StoreOp::DeleteWorkout(before.id.clone()), StoreOp::PutWorkout(workout)], routine_id: None }
         }
         GymMutation::DeleteWorkout { workout_id } => {
             if !data.workouts.iter().any(|workout| &workout.id == workout_id) {

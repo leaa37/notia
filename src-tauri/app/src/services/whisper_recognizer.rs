@@ -1,4 +1,4 @@
-#![cfg(any(target_os = "windows", target_os = "android"))]
+#![cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 
 //! Whisper large-v3-turbo (whisper.cpp) streamed by local agreement. Silero
 //! VAD delimits utterances. While one is spoken, its audio so far is decoded
@@ -83,7 +83,7 @@ const FINAL_BLOCK_MAX_GAP_SAMPLES: usize = SAMPLE_RATE * 3;
 /// first and last words are whole.
 const FINAL_BLOCK_MARGIN_SAMPLES: usize = SAMPLE_RATE / 5;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WhisperAsrConfig {
     pub model: PathBuf,
     pub vad: PathBuf,
@@ -143,7 +143,7 @@ impl WhisperVadRecognizer {
         }
         let language = CString::new(whisper_language(&config.language))
             .map_err(|_| "El idioma del reconocimiento de voz no es valido.".to_string())?;
-        let engine = WhisperEngine::load(runtime, &config.model, cfg!(target_os = "windows"), config.num_threads)?;
+        let engine = WhisperEngine::load(runtime, &config.model, cfg!(any(target_os = "windows", target_os = "linux")), config.num_threads)?;
         if !engine.supports_language(&language)? {
             return Err(format!("Whisper no reconoce el idioma «{}».", config.language));
         }
@@ -794,18 +794,29 @@ mod tests {
     }
 }
 
-#[cfg(all(test, target_os = "windows"))]
+#[cfg(all(test, any(target_os = "windows", target_os = "linux")))]
 mod native_smoke_tests {
     use super::{WhisperAsrConfig, WhisperVadRecognizer};
     use crate::services::speech_worker::{RecognitionUpdate, StreamingRecognizer};
     use std::path::PathBuf;
 
+    #[cfg(target_os = "windows")]
+    const RUNTIMES: (&str, &str) = (
+        "resources/whisper/runtime/windows-x86_64/notia_whisper.dll",
+        "resources/speech/runtime/windows-x86_64/sherpa-onnx-c-api.dll",
+    );
+    #[cfg(target_os = "linux")]
+    const RUNTIMES: (&str, &str) = (
+        "resources/whisper/runtime/linux-x86_64/libnotia_whisper.so",
+        "resources/speech/runtime/linux-x86_64/libsherpa-onnx-c-api.so",
+    );
+
     fn load(live_partials: bool) -> WhisperVadRecognizer {
         let root = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/.."));
         let models = root.join("resources/speech/models/whisper-large-v3-turbo");
         let mut recognizer = WhisperVadRecognizer::load(
-            &root.join("resources/whisper/runtime/windows-x86_64/notia_whisper.dll"),
-            &root.join("resources/speech/runtime/windows-x86_64/sherpa-onnx-c-api.dll"),
+            &root.join(RUNTIMES.0),
+            &root.join(RUNTIMES.1),
             &WhisperAsrConfig {
                 model: std::env::var("NOTIA_ASR_MODEL").map_or(models.join("ggml-large-v3-turbo-q8_0.bin"), PathBuf::from),
                 vad: models.join("silero_vad.onnx"),

@@ -111,8 +111,8 @@ function MeetingViewComponent() {
   const [phoneHistoryOpen, setPhoneHistoryOpen] = useState(false)
 
   const meetingOptions = useMemo(
-    () => ({ liveAnswers, aiNotes, settings: meetingAiSettings(aiPreferences), aiContext }),
-    [aiContext, aiNotes, aiPreferences, liveAnswers],
+    () => ({ liveAnswers, aiNotes, settings: meetingAiSettings(aiPreferences), aiContext, libraryId: library?.id ?? null }),
+    [aiContext, aiNotes, aiPreferences, library?.id, liveAnswers],
   )
   const voice = useVoiceTranscription({
     draft: NO_DRAFT,
@@ -290,6 +290,7 @@ function MeetingViewComponent() {
         language: speechRecognition.language,
         expectedSpeakers,
         settings: meetingAiSettings(aiPreferences),
+        libraryId: library?.id ?? null,
       })
       // The session owns the file now; the view follows it as a meeting.
       readyMediaIdRef.current = null

@@ -1,42 +1,31 @@
 // Notia ColdPass: the only part of the extension that talks to Notia, the
-// Host mode server on this computer (plain HTTP on 127.0.0.1: the traffic
-// never leaves the machine, and Notia serves these routes that way only to
-// this same computer).
-// The session token lives in chrome.storage.session (only the extension's
-// own pages and this worker can read it; Chrome clears it when it closes),
-// so web pages and their content scripts never see it. Notia decides which
-// credentials belong to a page from the address Chrome reports for the
-// frame that asks (`sender.url`), never from what the page says.
+// Host mode server of this computer or of another one of the same local
+// network (plain HTTP). There is no sign-in: Notia serves these routes only
+// to this computer and the local network, and uses the vault while the
+// Owner is signed in to Notia on that computer (otherwise it answers
+// `423 Locked`). Web pages and their content scripts never reach Notia
+// directly. Notia decides which credentials belong to a page from the
+// address Chrome reports for the frame that asks (`sender.url`), never from
+// what the page says.
 
-const DEFAULT_PORT = 52480
-const KEEPALIVE_ALARM = 'notia-coldpass-keepalive'
-// Notia ends a session after 12 h without use; this renews it while Chrome is open.
-const KEEPALIVE_MINUTES = 30
+importScripts('address.js')
+
 const OFFER_TTL_MS = 3 * 60 * 1000
 const IDENTIFIER_TTL_MS = 5 * 60 * 1000
 
-async function hostPort() {
-  const { port } = await chrome.storage.local.get('port')
-  return Number(port) || DEFAULT_PORT
-}
-
-function validPort(value) {
-  const port = Number(String(value || '').trim())
-  return Number.isInteger(port) && port > 0 && port < 65536 ? port : null
+async function address() {
+  const { host, port } = await chrome.storage.local.get(['host', 'port'])
+  const parsed = parseAddress(host, port)
+  return parsed.error ? { host: DEFAULT_HOST, port: DEFAULT_PORT } : parsed
 }
 
 /** POSTs to Notia's extension routes: `{ data }`, `{ locked }`, `{ unreachable }` or `{ error }`. */
 async function call(path, body = {}) {
-  const isLogin = path === '/api/browser/login'
-  const { token } = await chrome.storage.session.get('token')
-  if (!token && !isLogin) return { locked: true }
-  const headers = { 'Content-Type': 'application/json' }
-  if (token && !isLogin) headers.Authorization = `Bearer ${token}`
   let response
   try {
-    response = await fetch(`http://127.0.0.1:${await hostPort()}${path}`, {
+    response = await fetch(`${baseUrl(await address())}${path}`, {
       method: 'POST',
-      headers,
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
       cache: 'no-store',
       credentials: 'omit',
@@ -45,44 +34,28 @@ async function call(path, body = {}) {
     return { unreachable: true }
   }
   const data = await response.json().catch(() => ({}))
-  if (response.status === 401 && !isLogin) {
-    await endSession()
-    return { locked: true }
-  }
+  if (response.status === 423) return { locked: true, error: data.error }
   if (!response.ok) return { error: data.error || 'Notia no pudo completar la operación.' }
   return { data }
 }
 
-async function endSession() {
-  await chrome.storage.session.remove(['token', 'library'])
-  await chrome.alarms.clear(KEEPALIVE_ALARM)
+/** Keeps the address of Notia; the popup already asked Chrome to allow it. */
+async function configure({ host, port }) {
+  const parsed = parseAddress(host, port)
+  if (parsed.error) return { error: parsed.error }
+  await chrome.storage.local.set(parsed)
+  return { data: parsed }
 }
 
-async function unlock({ port, username, password }) {
-  const chosen = validPort(port)
-  if (!chosen) return { error: 'El puerto tiene que ser un número entre 1 y 65535.' }
-  await chrome.storage.local.set({ port: chosen, username: String(username || '').trim() })
-  const result = await call('/api/browser/login', { username: String(username || '').trim(), password: String(password || '') })
-  if (!result.data) return result
-  await chrome.storage.session.set({ token: result.data.token, library: result.data.library })
-  await chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: KEEPALIVE_MINUTES })
-  return { data: { library: result.data.library } }
-}
-
-async function lock() {
-  await call('/api/browser/logout')
-  await endSession()
-  return { data: { ok: true } }
-}
-
+/** What the popup shows: the address, the library and whether its vault is open. */
 async function popupStatus() {
-  const { username } = await chrome.storage.local.get('username')
-  const { token, library } = await chrome.storage.session.get(['token', 'library'])
-  const base = { port: await hostPort(), username: username || '' }
-  if (!token) return { data: { ...base, unlocked: false } }
+  const where = await address()
+  if (!(await chrome.permissions.contains({ origins: [originPattern(where.host)] }))) {
+    return { data: { ...where, connected: false, needsPermission: true } }
+  }
   const result = await call('/api/browser/status')
-  if (result.data) return { data: { ...base, unlocked: true, library } }
-  return { ...result, data: { ...base, unlocked: false } }
+  if (!result.data) return { data: { ...where, connected: false, unreachable: Boolean(result.unreachable), error: result.error || '' } }
+  return { data: { ...where, connected: true, library: result.data.library || '', unlocked: Boolean(result.data.unlocked) } }
 }
 
 const offerKey = (tabId) => `offer:${tabId}`
@@ -137,8 +110,7 @@ async function answerOffer(sender, { save }) {
 
 const fromPopup = {
   status: () => popupStatus(),
-  unlock: (message) => unlock(message),
-  lock: () => lock(),
+  configure: (message) => configure(message),
 }
 
 const fromPage = {
@@ -166,8 +138,10 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   return true
 })
 
-chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === KEEPALIVE_ALARM) void call('/api/browser/status')
+chrome.runtime.onInstalled.addListener(() => {
+  // Versions with a sign-in kept the Owner's user name and a session token.
+  void chrome.storage.local.remove('username')
+  void chrome.storage.session.remove(['token', 'library'])
 })
 
 chrome.tabs.onRemoved.addListener((tabId) => {

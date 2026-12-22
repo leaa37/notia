@@ -24,6 +24,11 @@
 //! It gets its arguments as a JSON object on stdin, runs in the library's
 //! folder (also in `NOTIA_LIBRARY`) and prints its result on stdout, as
 //! JSON when it can; a non-zero exit code is a failure explained on stderr.
+//!
+//! A header may also declare `outputs:`, with the same form as
+//! `parameters:`: the keys of the JSON object the script prints. A
+//! workflow (`crate::workflows`) wires them into the next node, and a run
+//! that leaves one out fails, so a wire never gets `null` silently.
 
 use std::time::Duration;
 
@@ -52,6 +57,7 @@ pub const MAX_SCRIPT_BYTES: usize = 200 * 1024;
 const MAX_NAME_CHARS: usize = 64;
 const MAX_DESCRIPTION_CHARS: usize = 500;
 const MAX_PARAMETERS: usize = 20;
+const MAX_OUTPUTS: usize = 20;
 const MAX_PARAMETER_DESCRIPTION_CHARS: usize = 300;
 const MAX_ARGUMENTS_BYTES: usize = 100 * 1024;
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -72,10 +78,23 @@ pub enum ParameterKind {
     Boolean,
     Array,
     Object,
+    /// An image: a script gets `{ "path": "<absolute PNG path>", … }` and
+    /// returns one by writing it in the run's folder (`NOTIA_WORKFLOW_RUN`)
+    /// and printing `{ "path": … }`.
+    Image,
+}
+
+impl<'de> serde::Deserialize<'de> for ParameterKind {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Self::parse(&text).ok_or_else(|| serde::de::Error::custom(format!("el tipo «{text}» no existe: usá string, number, integer, boolean, array, object o image")))
+    }
 }
 
 impl ParameterKind {
-    fn parse(value: &str) -> Option<Self> {
+    pub const ALL: [Self; 7] = [Self::String, Self::Number, Self::Integer, Self::Boolean, Self::Array, Self::Object, Self::Image];
+
+    pub fn parse(value: &str) -> Option<Self> {
         Some(match value.trim().to_lowercase().as_str() {
             "string" | "str" | "texto" | "text" => Self::String,
             "number" | "float" | "numero" | "número" => Self::Number,
@@ -83,11 +102,12 @@ impl ParameterKind {
             "boolean" | "bool" | "booleano" => Self::Boolean,
             "array" | "list" | "lista" => Self::Array,
             "object" | "dict" | "objeto" => Self::Object,
+            "image" | "imagen" => Self::Image,
             _ => return None,
         })
     }
 
-    fn id(self) -> &'static str {
+    pub fn id(self) -> &'static str {
         match self {
             Self::String => "string",
             Self::Number => "number",
@@ -95,10 +115,19 @@ impl ParameterKind {
             Self::Boolean => "boolean",
             Self::Array => "array",
             Self::Object => "object",
+            Self::Image => "image",
         }
     }
 
-    fn accepts(self, value: &Value) -> bool {
+    /// The JSON schema type: an image travels as an object.
+    fn schema_type(self) -> &'static str {
+        match self {
+            Self::Image => "object",
+            other => other.id(),
+        }
+    }
+
+    pub fn accepts(self, value: &Value) -> bool {
         match self {
             Self::String => value.is_string(),
             Self::Number => value.is_number(),
@@ -106,6 +135,7 @@ impl ParameterKind {
             Self::Boolean => value.is_boolean(),
             Self::Array => value.is_array(),
             Self::Object => value.is_object(),
+            Self::Image => value.get("path").or_else(|| value.get("image")).is_some_and(Value::is_string),
         }
     }
 }
@@ -127,6 +157,13 @@ pub struct AgentScript {
     pub file: String,
     pub description: String,
     pub parameters: Vec<ScriptParameter>,
+    /// The keys of the JSON object it prints (`outputs:` in its header);
+    /// empty for a script that declares none.
+    pub outputs: Vec<ScriptParameter>,
+    /// Its header says `readonly: true`: it only reads, so the runs that
+    /// may not change anything (the planner and the review of an AI task)
+    /// can run it.
+    pub read_only: bool,
 }
 
 /// A script name: lower case letters, digits and `_`, starting with a
@@ -210,34 +247,63 @@ pub fn parse_script(file: &str, content: &str) -> Option<AgentScript> {
     let docstring = leading_docstring(content).map(|(docstring, _)| docstring.replace("\r\n", "\n")).unwrap_or_default();
     let mut description = String::new();
     let mut parameters = Vec::new();
+    let mut outputs = Vec::new();
+    let mut read_only = false;
     let trimmed = docstring.trim_start();
     match trimmed.strip_prefix("---\n").and_then(|header| header.find("\n---").map(|end| &header[..end])) {
         Some(header) => {
-            let mut in_parameters = false;
+            #[derive(PartialEq)]
+            enum Section {
+                None,
+                Parameters,
+                Outputs,
+            }
+            let mut section = Section::None;
             for line in header.lines() {
                 if let Some(value) = line.strip_prefix("description:") {
                     description = one_line(value.trim().trim_matches(['"', '\'']), MAX_DESCRIPTION_CHARS);
-                    in_parameters = false;
+                    section = Section::None;
+                } else if let Some(value) = line.strip_prefix("readonly:").or_else(|| line.strip_prefix("solo_lectura:")) {
+                    read_only = matches!(value.trim().trim_matches(['"', '\'']).to_lowercase().as_str(), "true" | "si" | "sí" | "yes");
+                    section = Section::None;
                 } else if line.trim_end() == "parameters:" {
-                    in_parameters = true;
-                } else if in_parameters && line.trim_start().starts_with('-') {
+                    section = Section::Parameters;
+                } else if matches!(line.trim_end(), "outputs:" | "salidas:") {
+                    section = Section::Outputs;
+                } else if section != Section::None && line.trim_start().starts_with('-') {
+                    let (list, max) = if section == Section::Parameters { (&mut parameters, MAX_PARAMETERS) } else { (&mut outputs, MAX_OUTPUTS) };
                     if let Some(parameter) = parse_parameter(line) {
-                        if parameters.len() < MAX_PARAMETERS && !parameters.iter().any(|known: &ScriptParameter| known.name == parameter.name) {
-                            parameters.push(parameter);
+                        if list.len() < max && !list.iter().any(|known: &ScriptParameter| known.name == parameter.name) {
+                            list.push(parameter);
                         }
                     }
                 } else if !line.starts_with(' ') && !line.trim().is_empty() {
-                    in_parameters = false;
+                    section = Section::None;
                 }
             }
         }
         None => description = one_line(trimmed.lines().find(|line| !line.trim().is_empty()).unwrap_or_default(), MAX_DESCRIPTION_CHARS),
     }
-    Some(AgentScript { name, file: file.to_string(), description, parameters })
+    // An output is never required: the flag means nothing there.
+    outputs.iter_mut().for_each(|output: &mut ScriptParameter| output.required = false);
+    Some(AgentScript { name, file: file.to_string(), description, parameters, outputs, read_only })
+}
+
+/// A run that may not change anything runs only scripts whose header says
+/// `readonly: true`.
+pub fn check_read_only_run(script: &AgentScript) -> Result<(), BackendError> {
+    if script.read_only {
+        return Ok(());
+    }
+    Err(BackendError::invalid_input(format!(
+        "Esta corrida solo lee: puede correr solo los scripts con readonly: true en su encabezado, y {} no lo tiene. Si el script solo lee, la persona (o el Ejecutor, con save_agent_script) puede agregarle esa línea.",
+        script.name
+    )))
 }
 
 impl AgentScript {
-    /// `csv_a_tabla(path*, delimiter)`, for the list in a description.
+    /// `csv_a_tabla(path*, delimiter) -> tabla: string`, for the list in a
+    /// description.
     fn signature(&self) -> String {
         let parameters = self
             .parameters
@@ -245,7 +311,36 @@ impl AgentScript {
             .map(|parameter| format!("{}{}: {}", parameter.name, if parameter.required { "*" } else { "" }, parameter.kind.id()))
             .collect::<Vec<_>>()
             .join(", ");
-        format!("{}({parameters})", self.name)
+        if self.outputs.is_empty() {
+            return format!("{}({parameters})", self.name);
+        }
+        let outputs = self.outputs.iter().map(|output| format!("{}: {}", output.name, output.kind.id())).collect::<Vec<_>>().join(", ");
+        format!("{}({parameters}) -> {outputs}", self.name)
+    }
+
+    /// The declared outputs a run's JSON left out (or gave another type);
+    /// empty when it has them all, or when the script declares none.
+    pub fn missing_outputs(&self, result: Option<&Value>) -> Vec<String> {
+        if self.outputs.is_empty() {
+            return Vec::new();
+        }
+        let object = result.and_then(Value::as_object);
+        self.outputs
+            .iter()
+            .filter_map(|output| match object.and_then(|object| object.get(&output.name)) {
+                None | Some(Value::Null) => Some(output.name.clone()),
+                Some(value) if !output.kind.accepts(value) => Some(format!("{} (no es {})", output.name, output.kind.id())),
+                Some(_) => None,
+            })
+            .collect()
+    }
+
+    /// The JSON schema of what it prints, when it declares outputs.
+    pub fn outputs_schema(&self) -> Option<Value> {
+        (!self.outputs.is_empty()).then(|| {
+            let properties = self.outputs.iter().map(|output| (output.name.clone(), json!({ "type": output.kind.schema_type(), "description": output.description }))).collect::<Map<_, _>>();
+            json!({ "type": "object", "properties": properties })
+        })
     }
 
     /// The JSON schema of its arguments.
@@ -253,7 +348,7 @@ impl AgentScript {
         let properties = self
             .parameters
             .iter()
-            .map(|parameter| (parameter.name.clone(), json!({ "type": parameter.kind.id(), "description": parameter.description })))
+            .map(|parameter| (parameter.name.clone(), json!({ "type": parameter.kind.schema_type(), "description": parameter.description })))
             .collect::<Map<_, _>>();
         let required = self.parameters.iter().filter(|parameter| parameter.required).map(|parameter| parameter.name.clone()).collect::<Vec<_>>();
         json!({ "type": "object", "properties": properties, "required": required })
@@ -292,7 +387,8 @@ pub fn run_tool_description(base: &str, scripts: &[AgentScript]) -> String {
         .take(MAX_DESCRIBED_SCRIPTS)
         .map(|script| {
             let description = if script.description.is_empty() { "(sin descripción)" } else { script.description.as_str() };
-            format!("- {}: {description}", script.signature())
+            let read_only = if script.read_only { " (solo lectura)" } else { "" };
+            format!("- {}{read_only}: {description}", script.signature())
         })
         .collect::<Vec<_>>();
     if scripts.len() > MAX_DESCRIBED_SCRIPTS {
@@ -304,7 +400,13 @@ pub fn run_tool_description(base: &str, scripts: &[AgentScript]) -> String {
 pub fn list_result(scripts: &[AgentScript], unreadable: &[String]) -> Value {
     let scripts = scripts
         .iter()
-        .map(|script| json!({ "name": script.name, "file": script_path(&script.name), "description": script.description, "parameters": script.parameters_schema() }))
+        .map(|script| {
+            let mut entry = json!({ "name": script.name, "file": script_path(&script.name), "description": script.description, "readOnly": script.read_only, "parameters": script.parameters_schema() });
+            if let (Some(object), Some(outputs)) = (entry.as_object_mut(), script.outputs_schema()) {
+                object.insert("outputs".into(), outputs);
+            }
+            entry
+        })
         .collect::<Vec<_>>();
     let mut result = json!({
         "scripts": scripts,
@@ -365,12 +467,16 @@ fn tail(text: &str, max: usize) -> (String, bool) {
 }
 
 /// What the model reads after a run: the result when stdout is JSON, else
-/// the output (its end), and stderr, the exit code and the time.
-pub fn run_result(script: &str, end: RunEnd, elapsed: Duration, stdout: &str, stderr: &str) -> Value {
+/// the output (its end), and stderr, the exit code and the time. A run
+/// that ended well but left out a declared output fails, naming it.
+pub fn run_result(script: &AgentScript, end: RunEnd, elapsed: Duration, stdout: &str, stderr: &str) -> Value {
     let stdout = stdout.trim();
     let mut result = Map::new();
-    result.insert("script".into(), json!(script));
+    result.insert("script".into(), json!(script.name));
+    let parsed = serde_json::from_str::<Value>(stdout).ok();
+    let missing = if end == RunEnd::Exited(Some(0)) { script.missing_outputs(parsed.as_ref()) } else { Vec::new() };
     let (ok, status) = match end {
+        RunEnd::Exited(Some(0)) if !missing.is_empty() => (false, format!("terminó bien pero le faltan salidas declaradas: {}", missing.join(", "))),
         RunEnd::Exited(Some(0)) => (true, "ok".to_string()),
         RunEnd::Exited(Some(code)) => (false, format!("terminó con el código {code}")),
         RunEnd::Exited(None) => (false, "terminó sin código de salida".to_string()),
@@ -382,7 +488,7 @@ pub fn run_result(script: &str, end: RunEnd, elapsed: Duration, stdout: &str, st
         result.insert("exitCode".into(), json!(code));
     }
     result.insert("seconds".into(), json!((elapsed.as_secs_f64() * 10.0).round() / 10.0));
-    match serde_json::from_str::<Value>(stdout).ok().filter(|_| stdout.len() <= MAX_OUTPUT_CHARS * 4) {
+    match parsed.filter(|_| stdout.len() <= MAX_OUTPUT_CHARS * 4) {
         Some(value) => {
             result.insert("result".into(), value);
         }
@@ -414,7 +520,40 @@ pub struct SaveRequest {
     pub name: String,
     pub description: String,
     pub parameters: Vec<ScriptParameter>,
+    /// The keys of the JSON object it prints (`outputs:` in its header).
+    pub outputs: Vec<ScriptParameter>,
     pub code: String,
+    /// The script only reads (`readonly: true` in its header).
+    pub read_only: bool,
+}
+
+/// `parameters` or `outputs` of `save_agent_script`.
+fn parse_declared(arguments: &Value, key: &str, max: usize, what: &str) -> Result<Vec<ScriptParameter>, BackendError> {
+    let mut declared = Vec::new();
+    for parameter in arguments.get(key).and_then(Value::as_array).into_iter().flatten() {
+        let field = |key: &str| parameter.get(key).and_then(Value::as_str).unwrap_or_default().trim().to_string();
+        let name = field("name");
+        if name.is_empty() || !name.chars().all(|character| character.is_ascii_alphanumeric() || character == '_') {
+            return Err(BackendError::invalid_input(format!("Cada {what} necesita name con letras, números o _.")));
+        }
+        let kind = match field("type") {
+            kind if kind.is_empty() => ParameterKind::String,
+            kind => ParameterKind::parse(&kind).ok_or_else(|| BackendError::invalid_input(format!("El tipo «{kind}» no existe: usá string, number, integer, boolean, array, object o image.")))?,
+        };
+        if declared.iter().any(|known: &ScriptParameter| known.name == name) {
+            return Err(BackendError::invalid_input(format!("El {what} {name} está repetido.")));
+        }
+        declared.push(ScriptParameter {
+            name,
+            kind,
+            required: key == "parameters" && parameter.get("required").and_then(Value::as_bool).unwrap_or(false),
+            description: one_line(&field("description"), MAX_PARAMETER_DESCRIPTION_CHARS),
+        });
+    }
+    if declared.len() > max {
+        return Err(BackendError::invalid_input(format!("Un script tiene hasta {max} {what}s.")));
+    }
+    Ok(declared)
 }
 
 impl SaveRequest {
@@ -424,35 +563,14 @@ impl SaveRequest {
         if description.is_empty() {
             return Err(BackendError::invalid_input("Falta description: qué hace el script, en una frase."));
         }
-        let mut parameters = Vec::new();
-        for parameter in arguments.get("parameters").and_then(Value::as_array).into_iter().flatten() {
-            let field = |key: &str| parameter.get(key).and_then(Value::as_str).unwrap_or_default().trim().to_string();
-            let name = field("name");
-            if name.is_empty() || !name.chars().all(|character| character.is_ascii_alphanumeric() || character == '_') {
-                return Err(BackendError::invalid_input("Cada parámetro necesita name con letras, números o _."));
-            }
-            let kind = match field("type") {
-                kind if kind.is_empty() => ParameterKind::String,
-                kind => ParameterKind::parse(&kind).ok_or_else(|| BackendError::invalid_input(format!("El tipo «{kind}» no existe: usá string, number, integer, boolean, array u object.")))?,
-            };
-            if parameters.iter().any(|known: &ScriptParameter| known.name == name) {
-                return Err(BackendError::invalid_input(format!("El parámetro {name} está repetido.")));
-            }
-            parameters.push(ScriptParameter {
-                name,
-                kind,
-                required: parameter.get("required").and_then(Value::as_bool).unwrap_or(false),
-                description: one_line(&field("description"), MAX_PARAMETER_DESCRIPTION_CHARS),
-            });
-        }
-        if parameters.len() > MAX_PARAMETERS {
-            return Err(BackendError::invalid_input(format!("Un script tiene hasta {MAX_PARAMETERS} parámetros.")));
-        }
+        let parameters = parse_declared(arguments, "parameters", MAX_PARAMETERS, "parámetro")?;
+        let outputs = parse_declared(arguments, "outputs", MAX_OUTPUTS, "salida")?;
         let code = arguments.get("code").and_then(Value::as_str).unwrap_or_default().replace("\r\n", "\n");
         if code.trim().is_empty() {
             return Err(BackendError::invalid_input("Falta code: el código Python del script."));
         }
-        let request = Self { name, description, parameters, code };
+        let read_only = arguments.get("readOnly").and_then(Value::as_bool).unwrap_or(false);
+        let request = Self { name, description, parameters, outputs, code, read_only };
         if request.source().len() > MAX_SCRIPT_BYTES {
             return Err(BackendError::invalid_input("El script es demasiado largo: partilo en scripts más chicos."));
         }
@@ -464,12 +582,22 @@ impl SaveRequest {
     pub fn source(&self) -> String {
         let clean = |text: &str| text.replace("\"\"\"", "'''");
         let mut header = format!("\"\"\"\n---\ndescription: {}\n", clean(&self.description));
+        if self.read_only {
+            header.push_str("readonly: true\n");
+        }
         if !self.parameters.is_empty() {
             header.push_str("parameters:\n");
             for parameter in &self.parameters {
                 let required = if parameter.required { ", requerido" } else { "" };
                 let description = if parameter.description.is_empty() { String::new() } else { format!(": {}", clean(&parameter.description)) };
                 header.push_str(&format!("  - {} ({}{required}){description}\n", parameter.name, parameter.kind.id()));
+            }
+        }
+        if !self.outputs.is_empty() {
+            header.push_str("outputs:\n");
+            for output in &self.outputs {
+                let description = if output.description.is_empty() { String::new() } else { format!(": {}", clean(&output.description)) };
+                header.push_str(&format!("  - {} ({}){description}\n", output.name, output.kind.id()));
             }
         }
         header.push_str("---\nScript de soporte de Notia: recibe los argumentos como un objeto JSON por la entrada\nestándar, corre en la carpeta de la biblioteca y escribe el resultado en la salida estándar.\n\"\"\"\n");
@@ -510,6 +638,47 @@ mod tests {
     use super::*;
 
     const CSV: &str = "#!/usr/bin/env python3\n# -*- coding: utf-8 -*-\n\"\"\"\n---\ndescription: Convierte un CSV en una tabla Markdown.\nparameters:\n  - path (string, requerido): ruta del CSV\n  - delimiter (texto): separador; por defecto \",\"\n  - max_rows (entero)\n---\nTexto libre.\n\"\"\"\nimport json, sys\nprint(json.dumps({\"ok\": True}))\n";
+
+    #[test]
+    fn a_script_can_say_it_only_reads() {
+        let reader = parse_script("netmon_consultar.py", "\"\"\"\n---\ndescription: Lee alertas\nreadonly: true\nparameters:\n  - que (string)\n---\n\"\"\"\nprint(1)\n").expect("script");
+        assert!(reader.read_only);
+        assert_eq!(reader.parameters.len(), 1);
+        assert!(check_read_only_run(&reader).is_ok());
+        let writer = parse_script("netmon_accion.py", "\"\"\"\n---\ndescription: Bloquea\n---\n\"\"\"\n").expect("script");
+        assert!(!writer.read_only);
+        assert!(check_read_only_run(&writer).unwrap_err().message.contains("readonly: true"));
+        assert!(run_tool_description("Corre.", &[reader, writer]).contains("netmon_consultar(que: string) (solo lectura): Lee alertas"));
+        let saved = SaveRequest::from_arguments(&json!({ "name": "lee", "description": "Lee", "code": "print(1)", "readOnly": true })).expect("save");
+        assert!(parse_script("lee.py", &saved.source()).expect("parsed").read_only);
+    }
+
+    #[test]
+    fn a_script_declares_its_outputs_and_a_run_must_print_them() {
+        let source = "\"\"\"\n---\ndescription: Lee gastos\nreadonly: true\nparameters:\n  - path (string, requerido): CSV\noutputs:\n  - gastos (array): lista\n  - total (number, requerido): suma\n  - portada (imagen)\n---\n\"\"\"\n";
+        let script = parse_script("leer_gastos.py", source).expect("script");
+        assert_eq!(script.parameters.len(), 1);
+        assert_eq!(
+            script.outputs.iter().map(|output| (output.name.as_str(), output.kind, output.required)).collect::<Vec<_>>(),
+            [("gastos", ParameterKind::Array, false), ("total", ParameterKind::Number, false), ("portada", ParameterKind::Image, false)]
+        );
+        assert_eq!(script.signature(), "leer_gastos(path*: string) -> gastos: array, total: number, portada: image");
+        let image = json!({ "path": "/tmp/run/a.png" });
+        assert!(script.missing_outputs(Some(&json!({ "gastos": [], "total": 2, "portada": image }))).is_empty());
+        assert_eq!(script.missing_outputs(Some(&json!({ "gastos": [], "total": "dos", "portada": image }))), ["total (no es number)"]);
+        let failed = run_result(&script, RunEnd::Exited(Some(0)), Duration::ZERO, "{\"gastos\": []}", "");
+        assert_eq!(failed["ok"], false);
+        assert!(failed["status"].as_str().expect("status").contains("total, portada"), "{failed}");
+        // A script without outputs is chained by its whole result, as before.
+        let old = parse_script("viejo.py", "print(1)\n").expect("old");
+        assert!(old.missing_outputs(None).is_empty());
+        assert_eq!(run_result(&old, RunEnd::Exited(Some(0)), Duration::ZERO, "hola", "")["ok"], true);
+        // Saving writes them back in the header.
+        let saved = SaveRequest::from_arguments(&json!({ "name": "leer_gastos", "description": "Lee gastos", "code": "pass", "outputs": [{ "name": "total", "type": "number", "description": "suma" }] })).expect("save");
+        assert!(saved.source().contains("outputs:\n  - total (number): suma\n"), "{}", saved.source());
+        assert_eq!(parse_script("leer_gastos.py", &saved.source()).expect("parsed").outputs, saved.outputs);
+        assert!(list_result(&[script], &[])["scripts"][0]["outputs"]["properties"]["portada"]["type"] == "object");
+    }
 
     #[test]
     fn a_script_header_gives_its_description_and_parameters() {
@@ -559,12 +728,13 @@ mod tests {
 
     #[test]
     fn the_result_reads_json_or_the_end_of_the_output() {
-        let json_result = run_result("x", RunEnd::Exited(Some(0)), Duration::from_millis(1234), "{\"filas\": 3}\n", "");
+        let x = parse_script("x.py", "print(1)\n").expect("script");
+        let json_result = run_result(&x, RunEnd::Exited(Some(0)), Duration::from_millis(1234), "{\"filas\": 3}\n", "");
         assert_eq!((json_result["ok"].clone(), json_result["result"]["filas"].clone(), json_result["seconds"].clone()), (json!(true), json!(3), json!(1.2)));
-        let text = run_result("x", RunEnd::Exited(Some(2)), Duration::ZERO, &"a".repeat(MAX_OUTPUT_CHARS + 10), "Traceback: boom");
+        let text = run_result(&x, RunEnd::Exited(Some(2)), Duration::ZERO, &"a".repeat(MAX_OUTPUT_CHARS + 10), "Traceback: boom");
         assert_eq!((text["ok"].clone(), text["exitCode"].clone(), text["stderr"].clone()), (json!(false), json!(2), json!("Traceback: boom")));
         assert!(text["output"].as_str().expect("output").starts_with('…') && text.get("outputCut").is_some() && text.get("note").is_some());
-        assert_eq!(run_result("x", RunEnd::TimedOut, Duration::ZERO, "", "")["status"], "se cortó por tiempo");
+        assert_eq!(run_result(&x, RunEnd::TimedOut, Duration::ZERO, "", "")["status"], "se cortó por tiempo");
     }
 
     #[test]

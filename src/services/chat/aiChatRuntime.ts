@@ -21,6 +21,7 @@ const BACKEND_EVENT = 'notia:backend-event'
 const INTERACTION_EVENT = 'ai-chat-interaction'
 const TITLE_EVENT = 'ai-chat-title'
 const AGENT_EVENT = 'ai-chat-agent'
+const MESSAGE_EVENT = 'ai-chat-message'
 
 export type ChatTurnTarget =
   | { kind: 'saved'; path: string }
@@ -28,7 +29,8 @@ export type ChatTurnTarget =
 
 export interface ChatTurnInput {
   libraryId: string
-  mode: 'chat' | 'meeting' | 'published'
+  /** `wiki`: the Owner's chat on a wiki's site, which its server runs (see `wikiOwnerTransport`). */
+  mode: 'chat' | 'meeting' | 'published' | 'ai-task' | 'workflow' | 'wiki'
   /** Preferences in use; the backend prefers the library's saved AI settings. */
   preferences?: AiPreferences
   scope?: string
@@ -46,6 +48,10 @@ export interface ChatTurnInput {
     keepChatContext: boolean
   }
   libraryUserId?: string
+  /** La tarea y la parte de su flujo de la que habla el chat de Tareas IA (`mode: 'ai-task'`). */
+  aiTask?: { taskId: string; node: string | null }
+  /** El workflow abierto en el editor del que habla «Pedirle a la IA» (`mode: 'workflow'`). */
+  workflow?: string
   chat: ChatTurnTarget
   /**
    * Answer the saved chat's last request again: the backend takes it (with
@@ -303,6 +309,13 @@ export function startChatTurn(input: ChatTurnInput, handlers: ChatTurnHandlers =
     },
     promise: run(),
   }
+}
+
+/** Messages the backend writes in a saved chat outside a turn: how an AI task asked there ended. */
+export function subscribeChatMessages(
+  handler: (event: { libraryId: string; path: string; message: StoredChatMessage }) => void,
+): Promise<Unsubscribe> {
+  return subscribeBackend<{ libraryId: string; path: string; message: StoredChatMessage }>(MESSAGE_EVENT, handler)
 }
 
 /** AI titles the backend saves for new chats. */

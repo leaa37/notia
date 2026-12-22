@@ -2,7 +2,10 @@
 //! each step in order, each review (and the steps a rework added) and the
 //! end. Every node carries the class of its state (`done`, `running`,
 //! `waiting`, `pending`, `failed`, `rework`); the panel colors them with
-//! the theme's tokens.
+//! the theme's tokens. A paused task marks where it stopped (`paused`),
+//! and a step marked to pause before it starts its label with «⏸».
+//! The node ids (`start`, `plan`, `s1`…, `r1`…, `fin`) are the ones the
+//! panel reads when a node is tapped.
 
 use super::{AiTask, AiTaskPhase, AiTaskStatus, StepStatus};
 
@@ -28,11 +31,14 @@ fn step_class(status: StepStatus) -> &'static str {
 /// The Mermaid source of the task's workflow.
 pub fn workflow_mermaid(task: &AiTask) -> String {
     let waiting = task.status == AiTaskStatus::AwaitingApproval;
+    let paused_at = (task.status == AiTaskStatus::Paused).then(|| task.next_work());
     let active = |phase: AiTaskPhase| task.status.is_active() && task.phase == Some(phase);
     let mut lines = vec!["flowchart TD".to_string(), "  start([\"Pedido\"])".to_string()];
     let mut classes: Vec<(String, &str)> = vec![("start".into(), "done")];
 
-    let plan_class = if !task.steps.is_empty() {
+    let plan_class = if paused_at == Some(super::NextWork::Plan) {
+        "paused"
+    } else if !task.steps.is_empty() {
         "done"
     } else if active(AiTaskPhase::Planner) {
         if waiting { "waiting" } else { "running" }
@@ -50,16 +56,25 @@ pub fn workflow_mermaid(task: &AiTask) -> String {
     for round in 0..rounds {
         for (index, step) in task.steps.iter().enumerate().filter(|(_, step)| step.round == round) {
             let node = step.id.clone();
-            lines.push(format!("  {node}[\"{}. {}\"]", index + 1, label(&step.title)));
+            let mark = if step.pause_before { "⏸ " } else { "" };
+            lines.push(format!("  {node}[\"{mark}{}. {}\"]", index + 1, label(&step.title)));
             let edge = if previous.starts_with('r') { format!("  {previous} -->|rehacer| {node}") } else { format!("  {previous} --> {node}") };
             lines.push(edge);
-            let class = if step.status == StepStatus::Running && waiting { "waiting" } else { step_class(step.status) };
+            let class = if step.status == StepStatus::Running && waiting {
+                "waiting"
+            } else if paused_at == Some(super::NextWork::Execute(index)) {
+                "paused"
+            } else {
+                step_class(step.status)
+            };
             classes.push((node.clone(), class));
             previous = node;
         }
         let review = task.reviews.iter().find(|review| review.round == round);
-        let reviewing = review.is_none() && round + 1 == rounds && active(AiTaskPhase::Review);
-        if review.is_none() && !reviewing {
+        let last = round + 1 == rounds;
+        let reviewing = review.is_none() && last && active(AiTaskPhase::Review);
+        let paused_review = review.is_none() && last && paused_at == Some(super::NextWork::Review);
+        if review.is_none() && !reviewing && !paused_review {
             continue;
         }
         let node = format!("r{}", round + 1);
@@ -68,6 +83,7 @@ pub fn workflow_mermaid(task: &AiTask) -> String {
         let class = match review {
             Some(review) if review.approved => "done",
             Some(_) => "rework",
+            None if paused_review => "paused",
             None if waiting => "waiting",
             None => "running",
         };
@@ -88,7 +104,7 @@ pub fn workflow_mermaid(task: &AiTask) -> String {
         classes.push(("fin".into(), class));
     }
 
-    for class in ["done", "running", "waiting", "pending", "failed", "rework"] {
+    for class in ["done", "running", "waiting", "pending", "failed", "rework", "paused"] {
         lines.push(format!("  classDef {class} stroke-width:2px"));
         let nodes = classes.iter().filter(|(_, node_class)| *node_class == class).map(|(node, _)| node.as_str()).collect::<Vec<_>>();
         if !nodes.is_empty() {

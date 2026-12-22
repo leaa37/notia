@@ -11,6 +11,7 @@ import {
   lockColdPassSession,
   pickColdPassCsvImport,
   getColdPassStatus,
+  refreshColdPassSession,
   saveColdPassEntry,
   unlockColdPassSession,
   unlockColdPassWithBiometric,
@@ -18,9 +19,12 @@ import {
   type ColdPassSessionData,
 } from '../../../services/coldpass/coldpassStorage'
 import { useConfirmationEngine } from '../../../context/confirmation/useConfirmationEngine'
-import { backendSupports } from '../../../services/transport'
+import { backendSupports, subscribeBackend } from '../../../services/transport'
 
 const EMPTY_COLDPASS_ENTRIES: ColdPassEntryView[] = []
+
+/** The backend's tree event: files of the library changed (also by the sync). */
+const LIBRARY_FILES_ARRIVED_EVENT = 'notia-library-tree-changed'
 
 interface ColdPassPromptState {
   open: boolean
@@ -205,6 +209,28 @@ export function useColdPassSession(deps: UseColdPassSessionDeps): UseColdPassSes
       cancelled = true
     }
   }, [activeLibrary, activeWorkspaceView, coldPassSession])
+
+  // Files that arrive with the sync may bring a vault another device
+  // changed: the open session reads it again (Rust decides if it changed).
+  const hasSession = coldPassSession !== null
+  useEffect(() => {
+    if (!hasSession || !activeLibrary) return
+    const libraryId = activeLibrary.id
+    let active = true
+    let stop: (() => void) | undefined
+    void subscribeBackend(LIBRARY_FILES_ARRIVED_EVENT, () => {
+      void refreshColdPassSession(libraryId)
+        .then((session) => { if (active) setColdPassSession(session) })
+        .catch(() => undefined)
+    }).then((unsubscribe) => {
+      if (active) stop = unsubscribe
+      else unsubscribe()
+    })
+    return () => {
+      active = false
+      stop?.()
+    }
+  }, [activeLibrary, hasSession])
 
   const handleSubmitColdPassUnlock = useCallback(({ password, legacyPasskey }: ColdPassUnlockValues) => {
     if (!activeLibrary) {

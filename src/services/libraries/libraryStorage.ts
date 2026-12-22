@@ -1,3 +1,4 @@
+import { takeBootstrapPart, takeBootstrapSnapshot } from '../runtime/windowBootstrap'
 import { callBackend } from '../transport'
 import type { NotiaLibrary } from '../../types/notia'
 
@@ -63,12 +64,41 @@ export async function saveLibraryCatalog(snapshot: LibraryCatalogSnapshot): Prom
   return toSnapshot(saved)
 }
 
+export interface AddedLibrary {
+  /** The library now selected: the one added or the one that already had that folder. */
+  library: NotiaLibrary
+  catalog: LibraryCatalogSnapshot
+}
+
+/**
+ * Adds the folder the picker bound to `library.id` and selects it. The backend
+ * stores it before answering, so the library can be opened right away.
+ */
+export async function addLibraryToCatalog(library: NotiaLibrary): Promise<AddedLibrary> {
+  const added = await callBackend<{ library: NotiaLibrary; catalog: BackendLibraryCatalog }>('backend_add_library', {
+    library: {
+      id: library.id,
+      name: library.name,
+      path: library.path,
+      ...(library.androidTreeUri ? { androidTreeUri: library.androidTreeUri } : {}),
+    },
+  })
+  return { library: added.library, catalog: toSnapshot(added.catalog) }
+}
+
+/** The catalog the last start showed, to paint before the backend answers. */
+export function lastShownLibraryCatalog(): LibraryCatalogSnapshot | null {
+  const catalog = takeBootstrapSnapshot<BackendLibraryCatalog>('catalog')
+  return catalog?.initialized ? toSnapshot(catalog) : null
+}
+
 /**
  * Loads the library catalog from the backend. The first time, the catalog
  * kept by older versions in WebView storage is migrated and then removed.
  */
 export async function loadLibraryCatalog(): Promise<LibraryCatalogSnapshot> {
-  const catalog = await callBackend<BackendLibraryCatalog>('backend_library_catalog')
+  // The window's first load comes with the bootstrap answer.
+  const catalog = (await takeBootstrapPart<BackendLibraryCatalog>('catalog')) ?? await callBackend<BackendLibraryCatalog>('backend_library_catalog')
   if (catalog.initialized) {
     return toSnapshot(catalog)
   }

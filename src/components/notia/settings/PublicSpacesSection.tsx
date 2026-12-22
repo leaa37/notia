@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { FileText, Folder, Plus, X } from 'lucide-react'
+import { FileText, Folder, Plus, ScrollText, X } from 'lucide-react'
 import { NotiaButton } from '../../common/NotiaButton'
 import { SettingsBadge, SettingsCard, SettingsFooter, SettingsNotice, SettingsRow, SettingsSwitch, type SettingsTone } from './SettingsControls'
 import { useAppSelector } from '../../../store/hooks'
 import { selectLibraries } from '../../../features/library/librarySelectors'
 import {
   openPublicSpace,
+  openPublicSpaceRules,
   readPublicSpaceCandidates,
   readPublicSpaces,
   savePublicSpaces,
@@ -96,6 +97,8 @@ function CandidatePicker({ candidates, error, onPick, onClose }: PickerProps) {
 interface PublicSpacesSectionProps {
   /** Library a new space publishes. */
   libraryId: string | null
+  /** Opens a note of the open library in a tab. */
+  onOpenFile?: (path: string) => void
 }
 
 /**
@@ -103,7 +106,7 @@ interface PublicSpacesSectionProps {
  * port, with folders and notes of context `#Publico`. Rust checks the
  * ports and contexts when saving, and starts or stops each server.
  */
-export function PublicSpacesSection({ libraryId }: PublicSpacesSectionProps) {
+export function PublicSpacesSection({ libraryId, onOpenFile }: PublicSpacesSectionProps) {
   const libraries = useAppSelector(selectLibraries)
   const [view, setView] = useState<PublicSpacesView | null>(null)
   const [drafts, setDrafts] = useState<PublicSpaceDraft[]>([])
@@ -187,6 +190,17 @@ export function PublicSpacesSection({ libraryId }: PublicSpacesSectionProps) {
       setStatus({ tone: 'error', message: messageOf(error, 'No se pudieron guardar los espacios públicos.') })
     } finally {
       setSaving(false)
+    }
+  }
+
+  /** Rust creates the note the first time; it opens in a tab. */
+  const openRules = async (spaceId: string) => {
+    if (!onOpenFile) return
+    try {
+      const note = await openPublicSpaceRules(spaceId)
+      onOpenFile(note.path)
+    } catch (error) {
+      setStatus({ tone: 'error', message: messageOf(error, 'No se pudieron abrir las reglas de la wiki.') })
     }
   }
 
@@ -304,6 +318,18 @@ export function PublicSpacesSection({ libraryId }: PublicSpacesSectionProps) {
                   </NotiaButton>
                 </div>
               )}
+            </div>
+            <div className="notia-settings-block">
+              <div className="notia-settings-row-label"><span>Reglas de la IA</span></div>
+              <div className="notia-settings-row-description">
+                El chat de IA de la wiki las sigue en cada turno, en lugar de las reglas de la biblioteca. Son una nota oculta de la biblioteca: no se publican ni se pueden ver desde la wiki.
+                {!served ? ' Guardá el espacio para escribirlas.' : draft.libraryId !== libraryId ? ` Se editan con la biblioteca ${libraryName(draft.libraryId)} abierta.` : ''}
+              </div>
+              <div className="notia-public-space-actions">
+                <NotiaButton onClick={() => void openRules(draft.id)} disabled={!served || !onOpenFile || draft.libraryId !== libraryId}>
+                  <ScrollText size={16} aria-hidden="true" /> Abrir reglas de la IA
+                </NotiaButton>
+              </div>
             </div>
             <SettingsFooter tone={footerTone} message={footer}>
               <NotiaButton onClick={() => void openPublicSpace(draft.id).catch((error: unknown) => setStatus({ tone: 'error', message: messageOf(error, 'No se pudo abrir el navegador.') }))} disabled={!served?.listening || dirty}>

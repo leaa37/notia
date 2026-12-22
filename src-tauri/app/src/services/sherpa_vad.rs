@@ -1,4 +1,4 @@
-#![cfg(any(target_os = "windows", target_os = "android"))]
+#![cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 
 //! Silero VAD through the sherpa-onnx C API. It tells when someone is
 //! speaking and closes each utterance after a pause.

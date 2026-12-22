@@ -38,6 +38,7 @@ const AgendaView = lazy(async () => ({ default: (await import('./views/AgendaVie
 const RoutineView = lazy(async () => ({ default: (await import('./views/RoutineView')).RoutineView }))
 const AiActionsView = lazy(async () => ({ default: (await import('./views/AiActionsView')).AiActionsView }))
 const AiTasksView = lazy(async () => ({ default: (await import('./views/AiTasksView')).AiTasksView }))
+const WorkflowsView = lazy(async () => ({ default: (await import('./views/WorkflowsView')).WorkflowsView }))
 const RecipesView = lazy(async () => ({ default: (await import('./views/RecipesView')).RecipesView }))
 const HealthView = lazy(async () => ({ default: (await import('./views/HealthView')).HealthView }))
 const GymView = lazy(async () => ({ default: (await import('./views/GymView')).GymView }))
@@ -267,6 +268,9 @@ function NotiaWorkspaceComponent({
   }
   if (activeWorkspaceView === 'ai-tasks') {
     return <ModuleView><AiTasksView library={activeLibrary} /></ModuleView>
+  }
+  if (activeWorkspaceView === 'workflows') {
+    return <ModuleView><WorkflowsView library={activeLibrary} onOpenFile={handleOpenFile} /></ModuleView>
   }
   if (activeWorkspaceView === 'recipes') {
     return <ModuleView><RecipesView library={activeLibrary} /></ModuleView>

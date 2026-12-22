@@ -109,6 +109,14 @@ fn add_directory(zip: &mut ZipWriter<File>, root: &Path, current: &Path) -> Resu
             .map_err(|_| "No se pudo inspeccionar la biblioteca.")?
             .is_file()
         {
+            match database_entry(&name) {
+                DatabaseEntry::Skip => continue,
+                DatabaseEntry::Snapshot => {
+                    add_database_snapshot(zip, &path, &name)?;
+                    continue;
+                }
+                DatabaseEntry::File => {}
+            }
             let mut input =
                 File::open(&path).map_err(|_| "No se pudo leer un archivo de la biblioteca.")?;
             zip.start_file(name, SimpleFileOptions::default())
@@ -118,6 +126,44 @@ fn add_directory(zip: &mut ZipWriter<File>, root: &Path, current: &Path) -> Resu
         }
     }
     Ok(())
+}
+
+/// How a file of the library enters a backup.
+#[derive(Debug, PartialEq, Eq)]
+enum DatabaseEntry {
+    File,
+    /// The database: a consistent snapshot, not the file as it is (with
+    /// WAL, recent commits may still be in `notia.db-wal`).
+    Snapshot,
+    /// The database's WAL files and a copy's database being built: the
+    /// snapshot already holds what they had.
+    Skip,
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn database_entry(name: &str) -> DatabaseEntry {
+    match name {
+        ".notia/notia.db" => DatabaseEntry::Snapshot,
+        ".notia/notia.db-wal" | ".notia/notia.db-shm" | ".notia/notia.db.building" => DatabaseEntry::Skip,
+        _ => DatabaseEntry::File,
+    }
+}
+
+/// Adds a consistent snapshot of the database at `path` (`VACUUM INTO`,
+/// which reads while the app keeps writing) as `name`.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn add_database_snapshot<W: io::Write + io::Seek>(zip: &mut ZipWriter<W>, path: &Path, name: &str) -> Result<(), String> {
+    let snapshot = std::env::temp_dir().join(format!("notia-backup-db-{}.db", uuid::Uuid::new_v4()));
+    let result = (|| {
+        crate::database::snapshot_database_file(path, &snapshot)?;
+        let mut input = File::open(&snapshot).map_err(|_| "No se pudo leer la copia de la base de datos.".to_string())?;
+        zip.start_file(name, SimpleFileOptions::default())
+            .map_err(|_| "No se pudo comprimir la biblioteca.".to_string())?;
+        io::copy(&mut input, zip).map_err(|_| "No se pudo comprimir la base de datos.".to_string())?;
+        Ok(())
+    })();
+    let _ = fs::remove_file(&snapshot);
+    result
 }
 
 #[cfg(target_os = "windows")]
@@ -421,8 +467,7 @@ pub(crate) mod service {
                 #[cfg(target_os = "windows")]
                 {
                     let app = app.clone();
-                    std::thread::spawn(move || loop {
-                        std::thread::sleep(SCHEDULER_TICK);
+                    crate::host::async_runtime::every("library-backups", SCHEDULER_TICK, SCHEDULER_TICK, move || {
                         // Only the computer that runs the library's services backs it up.
                         if crate::device_role::runs_services(&app) {
                             run_due_backup(&app);
@@ -434,6 +479,49 @@ pub(crate) mod service {
                 Ok(())
             })
             .build()
+    }
+}
+
+#[cfg(test)]
+mod database_tests {
+    use super::{add_database_snapshot, database_entry, DatabaseEntry};
+    use std::io::Read;
+
+    #[test]
+    fn the_database_enters_a_backup_as_a_snapshot_without_its_wal() {
+        assert_eq!(database_entry(".notia/notia.db"), DatabaseEntry::Snapshot);
+        for skipped in [".notia/notia.db-wal", ".notia/notia.db-shm", ".notia/notia.db.building"] {
+            assert_eq!(database_entry(skipped), DatabaseEntry::Skip, "{skipped}");
+        }
+        for kept in [".notia/notiaConfig.json", ".notia/notia.db.pre-v26.sqlite", "Notas/notia.db"] {
+            assert_eq!(database_entry(kept), DatabaseEntry::File, "{kept}");
+        }
+
+        // A write still in the WAL is in the snapshot.
+        let folder = std::env::temp_dir().join(format!("notia-backup-db-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).expect("folder");
+        let path = folder.join("notia.db");
+        let connection = rusqlite::Connection::open(&path).expect("SQLite");
+        crate::database::migrate(&connection).expect("migration");
+        connection.execute_batch("PRAGMA wal_autocheckpoint = 0;").expect("keep the WAL");
+        connection
+            .execute("INSERT INTO agenda_notes (id, owner_user_id, text, created_at, updated_at) VALUES ('n', 'user-owner', 'en el wal', 'x', 'x')", [])
+            .expect("write");
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        add_database_snapshot(&mut zip, &path, ".notia/notia.db").expect("snapshot");
+        let bytes = zip.finish().expect("zip").into_inner();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("archive");
+        let mut stored = Vec::new();
+        archive.by_name(".notia/notia.db").expect("entry").read_to_end(&mut stored).expect("read");
+        let restored = folder.join("restored.db");
+        std::fs::write(&restored, stored).expect("restore");
+        let text: String = rusqlite::Connection::open(&restored)
+            .expect("restored")
+            .query_row("SELECT text FROM agenda_notes WHERE id = 'n'", [], |row| row.get(0))
+            .expect("note");
+        assert_eq!(text, "en el wal");
+        drop(connection);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }
 

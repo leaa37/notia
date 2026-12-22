@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { FileText, Folder, Globe, Link2, ListChecks, LogOut, Moon, PanelLeft, Sparkles, Sun, Waypoints } from 'lucide-react'
+import { FileText, Folder, Globe, Link2, ListChecks, LogOut, PanelLeft, Sparkles, Waypoints } from 'lucide-react'
+import { nextThemeLabel, type NotiaTheme } from '../../../../services/preferences/themeStorage'
+import { NextThemeIcon } from '../../../../components/common/NextThemeIcon'
 import type { TaskManagerPublicationStatus } from '../../services/taskManagerPublicationClient'
 import '../../styles/publishedTopBar.css'
 
@@ -26,7 +28,7 @@ interface PublishedTopBarProps {
   onCopyLink: () => void
   chatOpen: boolean
   onToggleChat: () => void
-  theme: 'dark' | 'light'
+  theme: NotiaTheme
   onToggleTheme: () => void
   userName: string
   userRole: string
@@ -149,7 +151,7 @@ export function PublishedTopBar({
   const since = tone === 'ok' ? sinceLabel(lastSyncAt, now) : ''
   const label = syncLabel(connection)
   const terminal = connection === 'revoked' || connection === 'stopped' || connection === 'reconfigured'
-  const ThemeIcon = theme === 'dark' ? Sun : Moon
+  const themeLabel = nextThemeLabel(theme)
 
   return (
     <header className="pub-topbar">
@@ -215,8 +217,8 @@ export function PublishedTopBar({
           <Sparkles size={16} strokeWidth={2} aria-hidden="true" />
           <span className="pub-hide-md">Asistente</span>
         </button>
-        <button type="button" className="pub-topbar-icon pub-topbar-theme" aria-label="Cambiar tema" title="Cambiar tema" onClick={onToggleTheme}>
-          <ThemeIcon size={17} strokeWidth={1.9} aria-hidden="true" />
+        <button type="button" className="pub-topbar-icon pub-topbar-theme" aria-label={themeLabel} title={themeLabel} onClick={onToggleTheme}>
+          <NextThemeIcon theme={theme} size={17} strokeWidth={1.9} aria-hidden="true" />
         </button>
         <div className="pub-topbar-account" ref={accountRef}>
           <button

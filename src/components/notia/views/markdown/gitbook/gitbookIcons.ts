@@ -2,8 +2,8 @@ import { createElement, type ComponentType } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
   Bell, Bolt, Book, BookOpen, Bookmark, Braces, Brain, Brush, Calendar, Camera, Check, ChevronDown, ChevronRight,
-  Circle, CircleAlert, CircleCheck, CircleHelp, CircleX, Clock, Cloud, Code, Coffee, Columns2, Copy, Cpu, Database, Download,
-  Eraser, ExternalLink, Eye, File, FileText, Filter, Flag, Folder, Gift, GitBranch, Github, Globe, Heart, House,
+  Circle, CircleAlert, CircleCheck, CircleHelp, ClipboardCheck, CircleX, Clock, Cloud, Code, Coffee, Columns2, Copy, Cpu, Database, Download,
+  Eraser, ExternalLink, Eye, EyeOff, File, FileCode, FileText, Filter, Flag, Folder, FolderOpen, Gift, GitBranch, Github, Globe, Heart, House,
   Image, Info, Key, Layers, LayoutGrid, Lightbulb, Link, ListOrdered, Lock, Mail, Map as MapIcon, MapPin, MessageSquare,
   Monitor, Music, Newspaper, OctagonAlert, Package, Palette, PanelTop, Paperclip, Pencil, PenLine, Play, Plus,
   Puzzle, Repeat, Rocket, Search, Send, Server, Settings, Share2, Shield, Smartphone, Sparkles, Star, Tag, Terminal,
@@ -26,7 +26,9 @@ const ICONS: Record<string, IconComponent> = {
   'notia-steps': ListOrdered, 'notia-tabs': PanelTop, 'notia-updates': Newspaper, 'notia-cards': LayoutGrid,
   'notia-drawing': Brush, 'notia-prompt': Sparkles, 'notia-embed': Globe, 'notia-page': FileText, 'notia-file': Paperclip,
   'notia-details': ChevronRight, 'notia-code': Code, 'notia-annotation': MessageSquare, 'notia-button': PenLine,
-  'notia-wrap': WrapText, 'notia-go': ChevronRight, 'notia-play': Play,
+  'notia-wrap': WrapText, 'notia-go': ChevronRight, 'notia-play': Play, 'notia-spoiler': EyeOff, 'notia-show': Eye,
+  'notia-multicode': Braces, 'notia-ide': FileCode, 'notia-folder': Folder, 'notia-folder-open': FolderOpen,
+  'notia-choice': CircleHelp, 'notia-exam': ClipboardCheck, 'notia-exercise': FileText,
   // Hint styles.
   info: Info, 'circle-info': Info, 'info-circle': Info, success: CircleCheck, 'circle-check': CircleCheck,
   'check-circle': CircleCheck, warning: TriangleAlert, 'triangle-exclamation': TriangleAlert,

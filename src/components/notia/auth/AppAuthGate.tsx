@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useAppSelector } from '../../../store/hooks'
 import { selectTheme } from '../../../features/preferences/preferencesSelectors'
+import { themeShellClass } from '../../../services/preferences/themeStorage'
 import { selectSelectedLibraryId } from '../../../features/library/librarySelectors'
 import { useLibraryCatalogPersistence } from '../hooks/useLibraryCatalogPersistence'
 import { hasHostWindow } from '../../../services/window/windowRuntime'
@@ -11,6 +12,7 @@ import {
   type AppAuthStatus,
 } from '../../../services/auth/appAuthRuntime'
 import { LoginScreen } from './LoginScreen'
+import { takeBootstrapPart, takeBootstrapSnapshot } from '../../../services/runtime/windowBootstrap'
 
 /**
  * Shows the Owner's sign-in window while the selected library is locked
@@ -23,12 +25,18 @@ export function AppAuthGate({ children }: { children: ReactNode }) {
   const catalogLoaded = useAppSelector((state) => state.library.catalogLoaded)
   const selectedLibraryId = useAppSelector(selectSelectedLibraryId)
   const theme = useAppSelector(selectTheme)
-  const [status, setStatus] = useState<AppAuthStatus | null>(null)
+  // A library without a password opens with what the last start saw; the
+  // backend's answer replaces it (the snapshot keeps only that case).
+  const [status, setStatus] = useState<AppAuthStatus | null>(() => takeBootstrapSnapshot<AppAuthStatus>('auth'))
   const [checkError, setCheckError] = useState<string | null>(null)
 
   const check = useCallback(async (libraryId: string | null) => {
     try {
-      setStatus(await fetchAppAuthStatus(libraryId))
+      // The first check may come with the bootstrap answer, for the
+      // selected library; any other library is asked as usual.
+      const first = await takeBootstrapPart<AppAuthStatus>('auth')
+      const usable = first && (libraryId === null || first.libraryId === libraryId)
+      setStatus(usable ? first : await fetchAppAuthStatus(libraryId))
       setCheckError(null)
     } catch (error) {
       // The backend's reason, so the person (and support) can act on it.
@@ -47,7 +55,7 @@ export function AppAuthGate({ children }: { children: ReactNode }) {
     return () => window.removeEventListener(APP_AUTH_CHANGED_EVENT, handle)
   }, [check, selectedLibraryId])
 
-  const shellClass = `notia-app-shell ${theme === 'dark' ? 'notia-theme-dark' : 'notia-theme-light'}`
+  const shellClass = `notia-app-shell ${themeShellClass(theme)}`
   // A status of another library than the selected one is being checked
   // again; meanwhile an open app stays mounted (its tabs are kept).
   const stale = Boolean(status && selectedLibraryId !== null && status.libraryId !== selectedLibraryId)

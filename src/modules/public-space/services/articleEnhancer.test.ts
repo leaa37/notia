@@ -66,6 +66,20 @@ describe('enhanceArticle', () => {
     expect(root.querySelector('p')?.textContent).toBe('Texto')
   })
 
+  it('runs the controls of an animated SVG, as in the editor', async () => {
+    const clock = { pauseAnimations: vi.fn(), unpauseAnimations: vi.fn(), getCurrentTime: () => 0, setCurrentTime: vi.fn() }
+    Object.assign(window.SVGSVGElement.prototype, clock)
+    const source = btoa('<svg xmlns="http://www.w3.org/2000/svg"><animate dur="1s"/></svg>')
+    root.innerHTML = `<figure class="ps-svg" data-svg-block data-animated="true" data-duration="1000" data-loops="false" data-svg-state="playing"><img src="data:image/svg+xml;base64,${source}" alt="Animación SVG" data-fluid="true"><div class="ps-svg-controls"><button type="button" class="ps-svg-control" data-svg-action="toggle" aria-label="Pausar">Pausar</button></div></figure>`
+    await enhanceArticle(root, true)
+    const block = root.querySelector('[data-svg-block]') as HTMLElement
+    expect(block.dataset.svgLive).toBe('on')
+    ;(root.querySelector('[data-svg-action="toggle"]') as HTMLButtonElement).click()
+    expect(clock.pauseAnimations).toHaveBeenCalled()
+    expect(block.dataset.svgState).toBe('paused')
+    for (const name of Object.keys(clock)) delete (window.SVGSVGElement.prototype as unknown as Record<string, unknown>)[name]
+  })
+
   it('keeps the code of a diagram Mermaid cannot draw, with the reason over it', async () => {
     mocks.mermaid.render.mockRejectedValueOnce(new Error('Parse error'))
     root.innerHTML = '<pre class="ps-mermaid">malformado</pre>'
@@ -166,6 +180,39 @@ describe('code blocks', () => {
     expect(execCommand).toHaveBeenCalledTimes(1)
     expect(copied).toBe('int a;\nint b;')
     expect(document.querySelector('textarea')).toBeNull()
+  })
+
+  it('unblurs a spoiler when its cover is pressed, once wired for both themes', async () => {
+    // The markup the server writes for `{% spoiler %}`.
+    root.innerHTML = '<div class="ps-spoiler" data-revealed="false"><button type="button" class="ps-spoiler-cover" aria-expanded="false"><span class="ps-spoiler-label">Spoiler · Tocá para mostrar</span></button><div class="ps-spoiler-body" inert><p>El <a href="/x">final</a></p></div></div>'
+    await enhanceArticle(root, true)
+    await enhanceArticle(root, false)
+    const spoiler = root.querySelector<HTMLElement>('.ps-spoiler')!
+    const body = root.querySelector<HTMLElement>('.ps-spoiler-body')!
+
+    root.querySelector<HTMLElement>('.ps-spoiler-label')!.click()
+
+    expect(spoiler.dataset.revealed).toBe('true')
+    expect(root.querySelector('.ps-spoiler-cover')?.getAttribute('aria-expanded')).toBe('true')
+    expect(body.hasAttribute('inert')).toBe(false)
+    expect(document.activeElement).toBe(body)
+  })
+
+  it('shows the code of the language chosen in a multicode, by tap or arrows', async () => {
+    // The markup the server writes for `{% multicode %}` (the code blocks shortened).
+    root.innerHTML = '<div class="ps-tabs ps-multicode"><div class="ps-tabs-list" role="tablist" aria-label="Lenguajes"><button type="button" role="tab" class="ps-tab" data-tab="0" aria-selected="true">JavaScript</button><button type="button" role="tab" class="ps-tab" data-tab="1" aria-selected="false">Python</button></div><div class="ps-tab-panel" role="tabpanel" data-tab="0"><pre>console.log(1)</pre></div><div class="ps-tab-panel" role="tabpanel" data-tab="1" hidden><pre>print(1)</pre></div></div>'
+    await enhanceArticle(root, true)
+    await enhanceArticle(root, false)
+    const tabs = [...root.querySelectorAll<HTMLButtonElement>('.ps-tab')]
+    const panels = [...root.querySelectorAll<HTMLElement>('.ps-tab-panel')]
+
+    tabs[1]!.click()
+    expect(panels.map((panel) => panel.hidden)).toEqual([true, false])
+    expect(tabs.map((tab) => tab.getAttribute('aria-selected'))).toEqual(['false', 'true'])
+
+    tabs[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    expect(panels.map((panel) => panel.hidden)).toEqual([false, true])
+    expect(document.activeElement).toBe(tabs[0])
   })
 })
 

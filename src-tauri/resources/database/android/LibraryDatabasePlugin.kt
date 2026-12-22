@@ -10,24 +10,25 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
-import java.io.IOException
 
 /**
- * SQLite persistence boundary for Android libraries.
+ * SQLite boundary for Android libraries.
  *
- * The live database lives inside the library through SAF (`<library>/.notia/notia.db`);
- * Rust opens a local copy in the app cache and writes through rusqlite. This plugin
- * copies the SAF document into the cache and, on sync, writes the copy back.
+ * The database of each library lives for good in the app's private storage
+ * (Rust decides the path, `database::mobile_database_path`) and Rust opens it
+ * directly with WAL. Nothing copies it back to the library's folder.
  *
- * Durability rules implemented here:
- * - `syncDatabase` writes to a staged document first and then replaces the SAF
- *   document by delete + rename so an interrupted copy can never leave a
- *   truncated `notia.db` as the only copy. If the provider does not support
- *   staging, it falls back to a truncating copy.
- * - The temporary cache copy is verified to still exist before syncing; a
- *   cleared cache surfaces as an explicit recoverable error instead of an
- *   empty database overwriting the real one.
+ * Libraries from before kept their database inside the folder
+ * (`<library>/.notia/notia.db`, through SAF). `importDatabase` copies that
+ * document once into the private path when the private database does not
+ * exist yet; afterwards the folder's copy is left as it was.
+ *
+ * - The import writes a temporary file next to the target and renames it, so
+ *   an interrupted import never leaves a truncated database in place.
+ * - A folder without a database is not an error: Rust creates a new one (or,
+ *   for a client's copy, builds it from the host).
  * - Revoked SAF grants surface as `ok:false` with an explicit message.
+ * - Only files inside the app's private storage are written.
  *
  * Tauri delivers the commands on the main thread; their work runs on the
  * storage thread shared with the SAF plugin (`NotiaStorageThread`), so
@@ -35,196 +36,84 @@ import java.io.IOException
  */
 @TauriPlugin
 class LibraryDatabasePlugin(private val activity: Activity) : Plugin(activity) {
-    private val temporaryDatabases = mutableMapOf<String, File>()
 
     @Command
-    fun initializeDatabase(invoke: Invoke) = onStorageThread { prepare(invoke) }
-
-    @Command
-    fun prepareDatabase(invoke: Invoke) = onStorageThread { prepare(invoke) }
-
-    @Command
-    fun syncDatabase(invoke: Invoke) = onStorageThread { sync(invoke) }
-
-    @Command
-    fun cleanupDatabases(invoke: Invoke) = onStorageThread { cleanup(invoke) }
+    fun importDatabase(invoke: Invoke) = onStorageThread { import(invoke) }
 
     private fun onStorageThread(work: () -> Unit) {
         NotiaStorageThread.work.execute { work() }
     }
 
-    private fun sync(invoke: Invoke) {
-        val libraryUri = libraryUri(invoke) ?: return
+    /**
+     * Arguments read by hand: `parseArgs` cannot build Kotlin data classes
+     * (Jackson has no Kotlin module here). The URI stays opaque.
+     */
+    private fun import(invoke: Invoke) {
+        val libraryUri = invoke.getArgs().getString("libraryUri", null)
+        if (libraryUri.isNullOrEmpty() || !libraryUri.startsWith("content://")) {
+            invoke.resolve(failure("La biblioteca no tiene una carpeta Android válida."))
+            return
+        }
+        val target = privateTarget(invoke.getArgs().getString("targetPath", null))
+        if (target == null) {
+            invoke.resolve(failure("La base SQLite tiene que quedar en el almacenamiento privado de Notia."))
+            return
+        }
         try {
-            val temporary = temporaryDatabases[libraryUri] ?: error("La copia temporal no está preparada")
-            if (!temporary.isFile) {
-                error("La copia temporal de la base ya no existe. Volvé a seleccionar la biblioteca.")
+            if (target.isFile) {
+                invoke.resolve(success(imported = false))
+                return
             }
-            val databaseUri = databaseUri(libraryUri)
-            writeAtomically(databaseUri, temporary)
-            invoke.resolve(success(temporary))
+            val source = libraryDatabase(libraryUri)
+            if (source == null) {
+                invoke.resolve(success(imported = false))
+                return
+            }
+            target.parentFile?.mkdirs()
+            val partial = File(target.parentFile, "${target.name}.importing")
+            activity.contentResolver.openInputStream(source)?.use { input ->
+                partial.outputStream().use { output -> input.copyTo(output) }
+            } ?: error("No se pudo leer la base SQLite de la biblioteca.")
+            if (!partial.renameTo(target)) {
+                partial.delete()
+                error("No se pudo guardar la base SQLite en el almacenamiento privado.")
+            }
+            invoke.resolve(success(imported = true))
         } catch (_: SecurityException) {
             invoke.resolve(failure("El permiso de la carpeta fue revocado. Volvé a seleccionar la biblioteca."))
         } catch (error: IllegalStateException) {
-            invoke.resolve(failure(error.message ?: "No se pudo sincronizar la base SQLite con la biblioteca."))
-        } catch (_: Exception) {
-            invoke.resolve(failure("No se pudo sincronizar la base SQLite con la biblioteca."))
-        }
-    }
-
-    private fun cleanup(invoke: Invoke) {
-        try {
-            var removed = 0
-            synchronized(temporaryDatabases) {
-                val iterator = temporaryDatabases.entries.iterator()
-                while (iterator.hasNext()) {
-                    val file = iterator.next().value
-                    if (file.exists() && file.delete()) {
-                        removed += 1
-                    }
-                    iterator.remove()
-                }
-            }
-            invoke.resolve(JSObject().put("ok", true).put("removed", removed))
-        } catch (_: Exception) {
-            invoke.resolve(JSObject().put("ok", false))
-        }
-    }
-
-    /**
-     * The library's tree URI, read by hand: `parseArgs` cannot build Kotlin
-     * data classes (Jackson has no Kotlin module here). The URI stays opaque.
-     */
-    private fun libraryUri(invoke: Invoke): String? {
-        val uri = invoke.getArgs().getString("libraryUri", null)
-        if (uri.isNullOrEmpty() || !uri.startsWith("content://")) {
-            invoke.resolve(failure("La biblioteca no tiene una carpeta Android válida."))
-            return null
-        }
-        return uri
-    }
-
-    private fun prepare(invoke: Invoke) {
-        val libraryUri = libraryUri(invoke) ?: return
-        try {
-            val existing = synchronized(temporaryDatabases) { temporaryDatabases[libraryUri] }
-            val temporary = if (existing?.isFile == true) existing else {
-                val created = File.createTempFile("notia-db-", ".db", activity.cacheDir)
-                val databaseUri = databaseUri(libraryUri)
-                activity.contentResolver.openInputStream(databaseUri)?.use { input ->
-                    created.outputStream().use { output -> input.copyTo(output) }
-                }
-                synchronized(temporaryDatabases) { temporaryDatabases[libraryUri] = created }
-                created
-            }
-            invoke.resolve(success(temporary))
-        } catch (_: SecurityException) {
-            invoke.resolve(failure("El permiso de la carpeta fue revocado. Volvé a seleccionar la biblioteca."))
+            invoke.resolve(failure(error.message ?: "No se pudo importar la base SQLite de la biblioteca."))
         } catch (error: Exception) {
             // Only the kind of failure: its message may carry the URI.
-            Log.e(TAG, "prepare failed: ${error.javaClass.simpleName}")
-            invoke.resolve(failure("No se pudo preparar la base SQLite Android."))
+            Log.e(TAG, "import failed: ${error.javaClass.simpleName}")
+            invoke.resolve(failure("No se pudo importar la base SQLite de la biblioteca."))
         }
+    }
+
+    /** `path` when it is a file inside the app's private storage. */
+    private fun privateTarget(path: String?): File? {
+        if (path.isNullOrEmpty()) return null
+        val file = File(path).canonicalFile
+        val privateRoot = File(activity.applicationInfo.dataDir).canonicalFile
+        return if (file.path.startsWith(privateRoot.path + File.separator)) file else null
     }
 
     /**
-     * Replaces the SAF document with the contents of `source` without ever
-     * leaving a truncated final document: the copy goes to a staged document
-     * first. The previous database is renamed to a recoverable backup before
-     * the staged document takes its place; the previous document is restored
-     * if promotion fails. Providers without the required rename semantics fail
-     * safely instead of truncating the only database copy.
+     * The library's old database document, or `null` without one. A sync
+     * interrupted by the former plugin may have left only `notia.db.backup`;
+     * it is the database then.
      */
-    private fun writeAtomically(databaseUri: Uri, source: File) {
-        val resolver = activity.contentResolver
-        val parentUri = resolveParentDocumentUri(databaseUri)
-        val staged = if (parentUri != null) {
-            DocumentsContract.createDocument(
-                resolver,
-                parentUri,
-                "application/octet-stream",
-                "notia.db.tmp-${System.currentTimeMillis()}"
-            )
-        } else {
-            null
-        }
-
-        if (staged == null) throw IOException("El proveedor de documentos no permite una sincronización SQLite recuperable.")
-
-        var backup: Uri? = null
-        try {
-            resolver.openOutputStream(staged, "wt")?.use { output ->
-                source.inputStream().use { input -> input.copyTo(output) }
-                output.flush()
-            } ?: throw IOException("No se pudo abrir el documento temporal para escritura.")
-            backup = DocumentsContract.renameDocument(resolver, databaseUri, DATABASE_BACKUP_FILE)
-            if (backup == null) {
-                throw IOException("No se pudo resguardar la base SQLite anterior.")
-            }
-            val renamed = DocumentsContract.renameDocument(resolver, staged, DATABASE_FILE)
-            if (renamed == null) {
-                throw IOException("No se pudo renombrar la copia de la base.")
-            }
-            backup?.let { backupUri ->
-                runCatching { DocumentsContract.deleteDocument(resolver, backupUri) }
-            }
-        } catch (error: Exception) {
-            runCatching { DocumentsContract.deleteDocument(resolver, staged) }
-            backup?.let { backupUri ->
-                runCatching { DocumentsContract.renameDocument(resolver, backupUri, DATABASE_FILE) }
-            }
-            throw error
-        }
-    }
-
-    /**
-     * Resolves the parent directory URI of a document URI so a staged copy can
-     * be created in the same `.notia` directory. Returns null when the parent
-     * cannot be determined and the caller should fall back.
-     */
-    private fun resolveParentDocumentUri(databaseUri: Uri): Uri? {
-        return try {
-            val documentId = DocumentsContract.getDocumentId(databaseUri)
-            val lastSeparator = documentId.lastIndexOf('/')
-            if (lastSeparator <= 0) {
-                return null
-            }
-            val parentDocumentId = documentId.substring(0, lastSeparator)
-            DocumentsContract.buildDocumentUriUsingTree(databaseUri, parentDocumentId)
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun databaseUri(libraryUriValue: String): Uri {
+    private fun libraryDatabase(libraryUriValue: String): Uri? {
         val libraryUri = rootDocumentUri(Uri.parse(libraryUriValue))
-        val resolver = activity.contentResolver
-        val notiaDirectory = findChild(libraryUri, NOTIA_DIRECTORY)
-            ?: DocumentsContract.createDocument(resolver, libraryUri, DocumentsContract.Document.MIME_TYPE_DIR, NOTIA_DIRECTORY)
-            ?: error("No se pudo crear .notia")
-        val current = findChild(notiaDirectory, DATABASE_FILE)
-        if (current != null) {
-            // A previous sync may have completed promotion just before its
-            // cleanup. The current database is authoritative in that case.
-            findChild(notiaDirectory, DATABASE_BACKUP_FILE)?.let { staleBackup ->
-                runCatching { DocumentsContract.deleteDocument(resolver, staleBackup) }
-            }
-            return current
-        }
-        val backup = findChild(notiaDirectory, DATABASE_BACKUP_FILE)
-        if (backup != null) {
-            return DocumentsContract.renameDocument(resolver, backup, DATABASE_FILE)
-                ?: throw IOException("No se pudo recuperar la base SQLite después de una sincronización interrumpida.")
-        }
-        return DocumentsContract.createDocument(resolver, notiaDirectory, "application/octet-stream", DATABASE_FILE)
-            ?: error("No se pudo crear notia.db")
+        val notiaDirectory = findChild(libraryUri, NOTIA_DIRECTORY) ?: return null
+        return findChild(notiaDirectory, DATABASE_FILE) ?: findChild(notiaDirectory, DATABASE_BACKUP_FILE)
     }
 
     /**
      * The document of the library's root. A library is kept as its tree URI
      * (`/tree/<id>`), which has no document id of its own: listing its
-     * children or creating `.notia` in it needs the root document
-     * (`/tree/<id>/document/<id>`). A document URI passes unchanged.
+     * children needs the root document (`/tree/<id>/document/<id>`). A
+     * document URI passes unchanged.
      */
     private fun rootDocumentUri(libraryUri: Uri): Uri {
         if (DocumentsContract.isDocumentUri(activity, libraryUri)) return libraryUri
@@ -244,7 +133,7 @@ class LibraryDatabasePlugin(private val activity: Activity) : Plugin(activity) {
         return null
     }
 
-    private fun success(file: File) = JSObject().put("ok", true).put("databasePath", file.absolutePath)
+    private fun success(imported: Boolean) = JSObject().put("ok", true).put("imported", imported)
     private fun failure(message: String) = JSObject().put("ok", false).put("error", message)
 
     private companion object {
@@ -254,4 +143,3 @@ class LibraryDatabasePlugin(private val activity: Activity) : Plugin(activity) {
         const val DATABASE_BACKUP_FILE = "notia.db.backup"
     }
 }
-

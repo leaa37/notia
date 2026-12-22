@@ -1,6 +1,7 @@
 /* eslint-disable react-refresh/only-export-components */
 import { createContext, useCallback, useContext, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { NotiaFileNode, NotiaLibrary } from '../../types/notia'
+import type { TabDragEndPoint } from '../../components/notia/hooks/windowTabsModel'
 
 export interface NotiaActions {
   openFile: (filePath: string) => Promise<void>
@@ -33,6 +34,15 @@ export interface NotiaActions {
   /** A shared note changed and another editor saves it (nothing left to save here). */
   chatWorkspaceTreeChanged: (pathHint?: string) => void
   windowAction: (action: NotiaWindowAction) => void
+  /** A tab of this window starts being dragged (Windows and Linux). */
+  tabDragStart: (tabPath: string) => void
+  tabDragEnd: (point: TabDragEndPoint) => void
+  /** A tab of another window was dropped on this tab bar. */
+  tabDrop: () => void
+  /** «Abrir en una ventana nueva» for the active tab. */
+  detachActiveTab: () => void
+  /** «Unir a la ventana principal» from a secondary window. */
+  mergeWithMainWindow: () => void
   coldPassOpenCredentialModal: () => void
   coldPassImportVault: () => void
   coldPassEditCredential: (index: number, options?: { generate?: boolean }) => void

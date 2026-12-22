@@ -3,7 +3,7 @@
 
 use std::io::Write as _;
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,7 +17,6 @@ use crate::telegram_worker::{enqueue_webhook, ActionEnqueue, WebhookJob};
 
 pub(super) type Rates = crate::server::rate::RateWindows;
 
-const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CONNECTIONS: usize = 16;
 /// Headers on top of the body.
@@ -28,21 +27,12 @@ pub(super) fn network_urls(port: u16) -> Vec<String> {
     crate::server::network::local_ipv4_addresses().iter().map(|address| format!("http://{address}:{port}{WEBHOOK_PATH}")).collect()
 }
 
-pub(super) fn accept(listener: TcpListener, app: &AppHandle, library_id: &str, stop: &AtomicBool) {
-    let _ = listener.set_nonblocking(true);
+pub(super) fn accept(listener: TcpListener, app: &AppHandle, library_id: &str, stop: &crate::server::stop::StopSignal) {
     let connections = Arc::new(AtomicUsize::new(0));
-    while !stop.load(Ordering::SeqCst) {
-        let stream = match listener.accept() {
-            Ok((stream, _)) => stream,
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(ACCEPT_POLL_INTERVAL);
-                continue;
-            }
-            Err(_) => continue,
-        };
+    crate::server::stop::accept_until(&listener, stop, |stream| {
         if connections.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
             connections.fetch_sub(1, Ordering::SeqCst);
-            continue;
+            return;
         }
         let spawned = std::thread::Builder::new().name("notia-webhook-call".into()).spawn({
             let app = app.clone();
@@ -56,7 +46,7 @@ pub(super) fn accept(listener: TcpListener, app: &AppHandle, library_id: &str, s
         if spawned.is_err() {
             connections.fetch_sub(1, Ordering::SeqCst);
         }
-    }
+    });
 }
 
 fn serve(mut stream: TcpStream, app: &AppHandle, library_id: &str) {
@@ -135,15 +125,35 @@ fn handle_call(app: &AppHandle, library_id: &str, body: &[u8], token: Option<&st
         prompt: core::prompt_excerpt(&call.prompt),
         detail: String::new(),
     });
+    let prompt = WebhookCallPrompt { action: action.name.clone(), instructions: action.instructions.clone(), calls: 1, urgent: call.urgent };
+    if call.urgent {
+        // It runs at once, on its own.
+        return match flush(app, library_id, prompt, vec![id.clone()], vec![call.prompt]) {
+            Ok(()) => ("202 Accepted", json!({ "ok": true, "callId": id, "action": action.name, "status": "queued" })),
+            Err(message) => rejected("503 Service Unavailable", message),
+        };
+    }
+    super::batch::add(app, library_id, &action.id, prompt, id.clone(), call.prompt);
+    ("202 Accepted", json!({ "ok": true, "callId": id, "action": action.name, "status": "queued", "batchSeconds": core::BATCH_QUIET.as_secs() }))
+}
+
+/// Queues one run for `call_ids`, the calls of a burst (or one call);
+/// when it cannot, the calls end with the reason.
+pub(super) fn flush(app: &AppHandle, library_id: &str, mut prompt: WebhookCallPrompt, call_ids: Vec<String>, prompts: Vec<String>) -> Result<(), String> {
+    prompt.calls = prompts.len();
     let job = WebhookJob {
-        call_id: id.clone(),
-        prompt: WebhookCallPrompt { action: action.name.clone(), instructions: action.instructions.clone() },
-        request: core::webhook_request(&action.name, &call.prompt, &crate::local_time::local_now().1),
+        request: core::webhook_batch_request(&prompt.action, &prompts, &crate::local_time::local_now().1),
+        call_ids: call_ids.clone(),
+        prompt,
     };
     if enqueue_webhook(app, library_id, job) == ActionEnqueue::Unavailable {
         let message = "El Owner no vinculó su Telegram con el bot de la biblioteca.".to_string();
-        lock(&state.calls).finish(&id, Err(message.clone()));
-        return rejected("503 Service Unavailable", message);
+        let state = app.state::<WebhookState>();
+        let mut calls = lock(&state.calls);
+        for id in &call_ids {
+            calls.finish(id, Err(message.clone()));
+        }
+        return Err(message);
     }
-    ("202 Accepted", json!({ "ok": true, "callId": id, "action": action.name, "status": "queued" }))
+    Ok(())
 }

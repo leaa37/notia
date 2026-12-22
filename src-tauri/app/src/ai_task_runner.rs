@@ -23,7 +23,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -33,16 +33,18 @@ use uuid::Uuid;
 
 use crate::backend::ai_actions::time_zone;
 use crate::backend::ai_tasks::prompts::{
-    approval_message, executor_request, finished_message, parse_plan, parse_review, planner_request, review_request, step_unfinished,
-    step_without_report,
+    answer_steps, approval_message, executor_request, finished_message, parse_plan, plan_repair_request, parse_review, planner_request, review_request, step_unfinished,
+    step_without_report, workflow_step_report,
 };
+use crate::backend::ai_tasks::chat::{self, AiTaskChatFocus};
 use crate::backend::ai_tasks::tools::{self, NewTask};
 use crate::backend::ai_tasks::views::{self, AiTaskCard, AiTaskDetail, AiTaskThinking};
 use crate::backend::ai_tasks::waits::{self, AiTaskWait, Due, WaitFor};
-use crate::backend::ai_tasks::{
-    clipped, clipped_report, AiTask, AiTaskApproval, AiTaskOrigin, AiTaskPhase, AiTaskStatus, AiTaskTurn, ApprovalKind, NextWork,
-    ReviewEffect, StepStatus, RETENTION_MS,
+use crate::backend::ai_tasks::{MAX_RECOVERIES, 
+    clipped, clipped_report, resolve_agents, resolve_workflows, step_agents, AiTask, AiTaskApproval, AiTaskOrigin, AiTaskPhase, AiTaskStatus, AiTaskTurn,
+    ApprovalKind, NextWork, ReviewEffect, ReviewOutcome, StepStatus, RETENTION_MS,
 };
+use crate::backend::tool_routing::RouterAgent;
 use crate::backend::{
     AgentRequest, BackendActor, BackendChannel, BackendError, BackendErrorCode, BackendMessage, BackendRequest, BackendRequestContext,
     BackendRequestEnvelope, BackendResponse, BackendScope, MessageRole, OperationToken, PendingInteraction, PersistencePolicy,
@@ -89,7 +91,7 @@ fn owner_only() -> BackendError {
 // ---------------------------------------------------------------------------
 
 /// The library database of `library_id`, from its binding.
-fn database(app: &AppHandle, library_id: &str) -> Result<LibraryDatabaseContext, BackendError> {
+pub(crate) fn database(app: &AppHandle, library_id: &str) -> Result<LibraryDatabaseContext, BackendError> {
     let binding = app.state::<LibraryBindingRegistry>().lookup(library_id)?;
     match binding.root {
         Some(LibraryBindingRoot::Desktop { canonical_root }) => {
@@ -102,26 +104,25 @@ fn database(app: &AppHandle, library_id: &str) -> Result<LibraryDatabaseContext,
     }
 }
 
-fn open(app: &AppHandle, database: &LibraryDatabaseContext) -> Result<Connection, BackendError> {
+pub(crate) fn open(app: &AppHandle, database: &LibraryDatabaseContext) -> Result<crate::database::LibraryConnection, BackendError> {
     let connection =
         crate::database::open_user_data_connection(app, &database.library_path, database.android_directory_uri.as_deref()).map_err(storage)?;
     connection.busy_timeout(BUSY_TIMEOUT).map_err(storage)?;
     Ok(connection)
 }
 
-/// Runs `work` and saves it (on Android, back through SAF).
+/// Runs `work` in a transaction and saves it.
 fn write<T>(app: &AppHandle, database: &LibraryDatabaseContext, work: impl FnOnce(&Connection) -> Result<T, BackendError>) -> Result<T, BackendError> {
     let mut connection = open(app, database)?;
     let transaction = connection.transaction().map_err(storage)?;
     let value = work(&transaction)?;
     transaction.commit().map_err(storage)?;
-    drop(connection);
-    crate::database::sync_user_data_connection(app, database.android_directory_uri.as_deref()).map_err(storage)?;
     Ok(value)
 }
 
 fn read<T>(app: &AppHandle, database: &LibraryDatabaseContext, work: impl FnOnce(&Connection) -> Result<T, BackendError>) -> Result<T, BackendError> {
-    work(&open(app, database)?)
+    let connection = open(app, database)?;
+    work(&connection)
 }
 
 fn task_from_json(text: &str) -> Result<AiTask, BackendError> {
@@ -204,6 +205,9 @@ fn library_zone(app: &AppHandle, library_id: &str) -> jiff::tz::TimeZone {
 /// What this process knows of a task it works.
 struct Runner {
     cancel: Arc<AtomicBool>,
+    /// The person paused the task: the run stops and the task waits,
+    /// paused, from the same step.
+    pause: Arc<AtomicBool>,
     /// The run of the phase that works now, to cancel it and show its thinking.
     current: Option<CurrentRun>,
     /// The approval it waits for and where its answer goes.
@@ -264,7 +268,7 @@ fn invalid_answer(message: &str) -> BackendError {
 
 /// The decision a run resumes with, and the text that marks the approval
 /// answered. Choosing «Confirmar todos» also approves the task's next changes.
-fn decision_for(
+pub(crate) fn decision_for(
     interaction: &PendingInteraction,
     operation: &OperationToken,
     answer: &ApprovalAnswer,
@@ -292,7 +296,7 @@ fn decision_for(
     };
     match interaction {
         PendingInteraction::Confirmation(_) if answer.choice != AnswerChoice::Answer => Ok((
-            ResumeDecision::Confirmation(crate::backend::ConfirmationDecision {
+            ResumeDecision::Confirmation(crate::backend::ConfirmationDecision { expired: false,
                 operation_id: operation.operation_id.clone(),
                 accepted,
                 hunk_ids: Vec::new(),
@@ -337,7 +341,14 @@ fn decision_for(
 /// The approval a run waits for, as the panel and Telegram show it.
 fn approval_of(interaction: &PendingInteraction, phase: AiTaskPhase, step_id: Option<String>) -> AiTaskApproval {
     let id = Uuid::new_v4().simple().to_string()[..8].to_string();
-    let (kind, title, detail, options) = match interaction {
+    let (kind, title, detail, options) = approval_texts(interaction);
+    AiTaskApproval { id, phase, step_id, kind, title, detail, options, created_at_ms: now_ms(), telegram_message_id: None }
+}
+
+/// What an approval shows: its kind, title, detail and the options of a
+/// question.
+pub(crate) fn approval_texts(interaction: &PendingInteraction) -> (ApprovalKind, String, String, Vec<String>) {
+    match interaction {
         PendingInteraction::Confirmation(request) => {
             let detail = request
                 .preview
@@ -359,8 +370,7 @@ fn approval_of(interaction: &PendingInteraction, phase: AiTaskPhase, step_id: Op
             String::new(),
             request.options.iter().map(|option| option.label.clone()).collect(),
         ),
-    };
-    AiTaskApproval { id, phase, step_id, kind, title, detail, options, created_at_ms: now_ms(), telegram_message_id: None }
+    }
 }
 
 /// The Telegram buttons of an approval: the choices of a change or a plan,
@@ -439,6 +449,8 @@ fn owner_chat(app: &AppHandle, database: &LibraryDatabaseContext, task: &AiTask)
 /// Why a phase stopped without an answer.
 enum PhaseStop {
     Cancelled,
+    /// The person paused the task while the phase worked.
+    Paused,
     /// The task was deleted while it worked.
     Gone,
     Failed(String),
@@ -470,11 +482,26 @@ fn retry_step(task: &mut AiTask, index: usize, report: &str) {
     step.finished_at_ms = Some(now_ms());
 }
 
-/// Waits before trying a phase again; a cancel ends the wait (the loop
-/// then finishes the task as cancelled).
-fn pause_before_retry(cancel: &AtomicBool) {
+/// A step that failed: the task plans again what is missing by itself
+/// (`MAX_RECOVERIES` times) and goes on, or fails with `error`. True when
+/// the runner goes on working it.
+fn recover_or_fail(app: &AppHandle, library_id: &str, database: &LibraryDatabaseContext, task: &mut AiTask, index: usize, error: String) -> Result<bool, BackendError> {
+    let step = &mut task.steps[index];
+    step.status = StepStatus::Failed;
+    step.finished_at_ms.get_or_insert_with(now_ms);
+    if task.recover(index, &error) {
+        log::warn!("[notia:ai-task] el paso {} falló; la tarea planifica de nuevo lo que falta ({} de {})", index + 1, task.recoveries, MAX_RECOVERIES);
+        return save(app, library_id, database, task);
+    }
+    let error = if task.recoveries > 0 { format!("{error} Ya había planificado de nuevo {} veces sin lograrlo.", task.recoveries) } else { error };
+    finish(app, library_id, database, task, AiTaskStatus::Failed, Some(error)).map(|()| false)
+}
+
+/// Waits before trying a phase again; a cancel or a pause ends the wait
+/// (the loop then finishes or pauses the task).
+fn pause_before_retry(cancel: &AtomicBool, pause: &AtomicBool) {
     let until = Instant::now() + RUN_RETRY_PAUSE;
-    while Instant::now() < until && !cancel.load(Ordering::SeqCst) {
+    while Instant::now() < until && !cancel.load(Ordering::SeqCst) && !pause.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(200));
     }
 }
@@ -483,18 +510,19 @@ fn pause_before_retry(cancel: &AtomicBool) {
 /// already works it.
 fn spawn(app: &AppHandle, library_id: &str, task_id: &str) {
     let cancel = Arc::new(AtomicBool::new(false));
+    let pause = Arc::new(AtomicBool::new(false));
     {
         let Ok(mut runners) = runners().lock() else { return };
         if runners.contains_key(task_id) {
             return;
         }
-        runners.insert(task_id.to_string(), Runner { cancel: Arc::clone(&cancel), current: None, waiting: None });
+        runners.insert(task_id.to_string(), Runner { cancel: Arc::clone(&cancel), pause: Arc::clone(&pause), current: None, waiting: None });
     }
     let (app, library_id, task_id) = (app.clone(), library_id.to_string(), task_id.to_string());
     let spawned = std::thread::Builder::new().name("notia-ai-task".into()).spawn({
         let task_id = task_id.clone();
         move || {
-            if let Err(error) = work(&app, &library_id, &task_id, &cancel) {
+            if let Err(error) = work(&app, &library_id, &task_id, &cancel, &pause) {
                 log::error!("[notia:ai-tasks] la tarea se detuvo por un error de almacenamiento: {:?}", error.code);
             }
             if let Ok(mut runners) = runners().lock() {
@@ -532,16 +560,23 @@ fn finish(app: &AppHandle, library_id: &str, database: &LibraryDatabaseContext, 
     if !save(app, library_id, database, task)? {
         return Ok(());
     }
+    // How it ended goes back where it was asked: the chat of the app, and
+    // the Owner's Telegram (where its questions also went). A task the
+    // person cancelled says nothing more.
     if status != AiTaskStatus::Cancelled {
+        let message = finished_message(task);
+        if let Some(chat) = task.origin_chat.as_deref() {
+            crate::ai_chat::post_task_message(app, library_id, chat, &message);
+        }
         if let Some(chat_id) = owner_chat(app, database, task) {
-            crate::telegram_worker::send_task_message(app, library_id, chat_id, &finished_message(task), Vec::new());
+            crate::telegram_worker::send_task_message(app, library_id, chat_id, &message, Vec::new());
         }
     }
     Ok(())
 }
 
 /// Works the task until it ends, is cancelled or waits too long.
-fn work(app: &AppHandle, library_id: &str, task_id: &str, cancel: &AtomicBool) -> Result<(), BackendError> {
+fn work(app: &AppHandle, library_id: &str, task_id: &str, cancel: &AtomicBool, pause: &AtomicBool) -> Result<(), BackendError> {
     let database = database(app, library_id)?;
     let mut retries = 0;
     loop {
@@ -552,12 +587,29 @@ fn work(app: &AppHandle, library_id: &str, task_id: &str, cancel: &AtomicBool) -
             return finish(app, library_id, &database, &mut task, AiTaskStatus::Cancelled, None);
         }
         let next = task.next_work();
+        // Paused by the person now (here, or on another device: the sync
+        // brings it paused), or a step marked to pause before it.
+        let paused_here = matches!(next, NextWork::Execute(index) if task.take_pause_before(index));
+        if pause.load(Ordering::SeqCst) || task.status == AiTaskStatus::Paused || paused_here {
+            task.pause();
+            save(app, library_id, &database, &mut task)?;
+            return Ok(());
+        }
+        // The agents a step may name, read again each run: the person may
+        // add or remove prompt files while the task works.
+        let agents = step_agents(crate::backend_runtime::prompt_agents(app, library_id));
+        // The workflows a step may run, read again each run too.
+        let workflows = match next {
+            NextWork::Plan | NextWork::Review => crate::workflows::library_summaries(app, library_id),
+            _ => Vec::new(),
+        };
         let (phase, step_index, request) = match next {
             NextWork::Done => return finish(app, library_id, &database, &mut task, AiTaskStatus::Completed, None),
-            NextWork::Plan => (AiTaskPhase::Planner, None, planner_request(&task)),
+            NextWork::Plan => (AiTaskPhase::Planner, None, planner_request(&task, &agents, &workflows)),
             NextWork::Execute(index) => (AiTaskPhase::Executor, Some(index), executor_request(&task, index)),
-            NextWork::Review => (AiTaskPhase::Review, None, review_request(&task)),
+            NextWork::Review => (AiTaskPhase::Review, None, review_request(&task, &agents, &workflows)),
         };
+        let prompt_file = run_prompt_file(&task, phase, step_index, &agents);
         task.status = match phase {
             AiTaskPhase::Planner => AiTaskStatus::Planning,
             AiTaskPhase::Executor => AiTaskStatus::Running,
@@ -572,33 +624,85 @@ fn work(app: &AppHandle, library_id: &str, task_id: &str, cancel: &AtomicBool) -
         if !save(app, library_id, &database, &mut task)? {
             return Ok(());
         }
+        // A step that runs a workflow whose inputs are all known runs it
+        // without the model; when that fails, the executor takes the step.
+        let request = match step_index.and_then(|index| run_step_workflow(app, library_id, &task, index)) {
+            Some(Ok(finished)) if finished.view.status == crate::backend::workflows::run::RunStatus::Completed => {
+                let Some(mut task) = read(app, &database, |connection| load_task(connection, task_id))? else {
+                    return Ok(());
+                };
+                let index = step_index.unwrap_or_default();
+                let step = &mut task.steps[index];
+                step.report = Some(clipped_report(&workflow_step_report(&finished.view, finished.output.as_ref())));
+                step.workflow_output = finished.output;
+                step.finished_at_ms = Some(now_ms());
+                step.status = StepStatus::Done;
+                retries = 0;
+                if !save(app, library_id, &database, &mut task)? {
+                    return Ok(());
+                }
+                continue;
+            }
+            Some(outcome) => {
+                let report = match outcome {
+                    Ok(finished) => workflow_step_report(&finished.view, finished.output.as_ref()),
+                    Err(error) => format!("No se pudo correr el workflow del paso sin el modelo: {}", error.message),
+                };
+                log::warn!("[notia:ai-task] el workflow del paso no terminó bien; lo sigue el Ejecutor");
+                let Some(mut task) = read(app, &database, |connection| load_task(connection, task_id))? else {
+                    return Ok(());
+                };
+                let index = step_index.unwrap_or_default();
+                task.steps[index].report = Some(clipped_report(&report));
+                if !save(app, library_id, &database, &mut task)? {
+                    return Ok(());
+                }
+                executor_request(&task, index)
+            }
+            None => request,
+        };
         let step_id = step_index.map(|index| task.steps[index].id.clone());
-        let answer = match run_phase(app, library_id, &database, task_id, phase, step_id, request, cancel) {
+        let answer = match run_phase(app, library_id, &database, task_id, phase, step_id, &prompt_file, request, cancel, pause) {
             Ok(answer) => answer,
             Err(PhaseStop::Gone) => return Ok(()),
             Err(stop) => {
                 let Some(mut task) = read(app, &database, |connection| load_task(connection, task_id))? else {
                     return Ok(());
                 };
-                return match stop {
-                    PhaseStop::Interrupted(error) if retries < MAX_RUN_RETRIES => {
-                        retries += 1;
-                        log::warn!("[notia:ai-task] {} se cortó ({error}); intento {} de {}", phase.label(), retries + 1, MAX_RUN_RETRIES + 1);
-                        if let Some(index) = step_index {
-                            retry_step(&mut task, index, &format!("No terminado: la corrida se cortó ({error})."));
-                        }
-                        if !save(app, library_id, &database, &mut task)? {
-                            return Ok(());
-                        }
-                        pause_before_retry(cancel);
-                        continue;
+                let (error, interrupted) = match stop {
+                    PhaseStop::Cancelled => return finish(app, library_id, &database, &mut task, AiTaskStatus::Cancelled, None),
+                    PhaseStop::Paused => {
+                        task.pause();
+                        return save(app, library_id, &database, &mut task).map(|_| ());
                     }
-                    PhaseStop::Cancelled => finish(app, library_id, &database, &mut task, AiTaskStatus::Cancelled, None),
-                    PhaseStop::Failed(error) | PhaseStop::Interrupted(error) => {
-                        finish(app, library_id, &database, &mut task, AiTaskStatus::Failed, Some(format!("{}: {error}", phase.label())))
-                    }
-                    PhaseStop::Gone => Ok(()),
+                    PhaseStop::Gone => return Ok(()),
+                    PhaseStop::Failed(error) => (error, false),
+                    PhaseStop::Interrupted(error) => (error, true),
                 };
+                // A cut run is tried again, and so is a plan or a review that
+                // failed: the next run starts fresh.
+                if (interrupted || step_index.is_none()) && retries < MAX_RUN_RETRIES {
+                    retries += 1;
+                    log::warn!("[notia:ai-task] {} no terminó; intento {} de {}", phase.label(), retries + 1, MAX_RUN_RETRIES + 1);
+                    if let Some(index) = step_index {
+                        retry_step(&mut task, index, &format!("No terminado: la corrida se cortó ({error})."));
+                    }
+                    if !save(app, library_id, &database, &mut task)? {
+                        return Ok(());
+                    }
+                    pause_before_retry(cancel, pause);
+                    continue;
+                }
+                let error = format!("{}: {error}", phase.label());
+                let Some(index) = step_index else {
+                    return finish(app, library_id, &database, &mut task, AiTaskStatus::Failed, Some(error));
+                };
+                retry_step(&mut task, index, &error);
+                if recover_or_fail(app, library_id, &database, &mut task, index, error)? {
+                    retries = 0;
+                    continue;
+                }
+                return Ok(());
             }
         };
         // The run may have changed the task (an approval, «Confirmar todos»).
@@ -608,7 +712,10 @@ fn work(app: &AppHandle, library_id: &str, task_id: &str, cancel: &AtomicBool) -
         let now = now_ms();
         match next {
             NextWork::Plan => {
-                let steps = parse_plan(&answer, &task.goal);
+                let answer = plan_with_steps(app, library_id, &task.goal, answer);
+                let mut steps = parse_plan(&answer, &task.goal);
+                resolve_agents(&mut steps, &agents);
+                resolve_workflows(&mut steps, &valid_workflows(&workflows));
                 task.set_plan(steps);
             }
             NextWork::Execute(index) => {
@@ -635,19 +742,26 @@ fn work(app: &AppHandle, library_id: &str, task_id: &str, cancel: &AtomicBool) -
                     }
                     retry_step(&mut task, index, &answer);
                     let error = format!("El paso {} no tuvo informe en {} intentos.", index + 1, MAX_RUN_RETRIES + 1);
-                    return finish(app, library_id, &database, &mut task, AiTaskStatus::Failed, Some(error));
+                    if recover_or_fail(app, library_id, &database, &mut task, index, error)? {
+                        retries = 0;
+                        continue;
+                    }
+                    return Ok(());
                 }
                 let step = &mut task.steps[index];
                 step.report = Some(clipped_report(&answer));
                 step.finished_at_ms = Some(now);
                 if step_unfinished(&answer) {
-                    step.status = StepStatus::Failed;
                     let error = format!("El paso {} no se pudo terminar.", index + 1);
-                    return finish(app, library_id, &database, &mut task, AiTaskStatus::Failed, Some(error));
+                    if recover_or_fail(app, library_id, &database, &mut task, index, error)? {
+                        retries = 0;
+                        continue;
+                    }
+                    return Ok(());
                 }
                 step.status = StepStatus::Done;
             }
-            NextWork::Review => match task.apply_review(parse_review(&answer), now) {
+            NextWork::Review => match task.apply_review(reviewed(&answer, &agents, &valid_workflows(&workflows)), now) {
                 ReviewEffect::Approved => return finish(app, library_id, &database, &mut task, AiTaskStatus::Completed, None),
                 ReviewEffect::Rework => {}
                 ReviewEffect::Exhausted => {
@@ -662,6 +776,69 @@ fn work(app: &AppHandle, library_id: &str, task_id: &str, cancel: &AtomicBool) -
             return Ok(());
         }
     }
+}
+
+/// The review's answer, with only the agents and workflows that exist on
+/// its steps.
+fn reviewed(answer: &str, agents: &[RouterAgent], workflows: &[String]) -> ReviewOutcome {
+    let mut outcome = parse_review(answer);
+    resolve_agents(&mut outcome.steps, agents);
+    resolve_workflows(&mut outcome.steps, workflows);
+    outcome
+}
+
+fn valid_workflows(workflows: &[crate::backend::workflows::views::WorkflowSummary]) -> Vec<String> {
+    workflows.iter().filter(|workflow| workflow.valid).map(|workflow| workflow.name.clone()).collect()
+}
+
+/// Runs the workflow of a step without the model, when this computer runs
+/// workflows and every required input is known; `None` otherwise (the
+/// executor works the step).
+fn run_step_workflow(app: &AppHandle, library_id: &str, task: &AiTask, index: usize) -> Option<Result<crate::workflows::FinishedRun, BackendError>> {
+    let step_workflow = task.steps.get(index)?.workflow.as_ref()?;
+    if crate::workflows::run_unavailable(app).is_some() {
+        return None;
+    }
+    let (workflow, validation) = crate::workflows::signature(app, library_id, &step_workflow.name).ok()?;
+    if !validation.valid {
+        return None;
+    }
+    let inputs = crate::backend::ai_tasks::step_workflow_inputs(task, index, &workflow.inputs)?;
+    // A cancellation or pause of the task stops the run.
+    let control = crate::backend::RequestControl::new(None);
+    let done = Arc::new(AtomicBool::new(false));
+    if let Some((cancel, pause)) = with_runner(&task.id, |runner| (Arc::clone(&runner.cancel), Arc::clone(&runner.pause))) {
+        crate::image_generation::cancel_when(&control, Arc::clone(&done), move || cancel.load(Ordering::SeqCst) || pause.load(Ordering::SeqCst));
+    }
+    log::info!("[notia:ai-task] el paso {} corre su workflow sin el modelo", index + 1);
+    let options = crate::workflows::RunOptions {
+        trigger: crate::backend::workflows::run::RunTrigger::Task,
+        approvals: crate::workflows::ApprovalChannel::AiTask { task_id: task.id.clone() },
+        chain: Vec::new(),
+        timeout: None,
+        read_only: false,
+        parent: Some(control),
+        run_id: None,
+    };
+    let outcome = crate::workflows::run(app, library_id, &step_workflow.name, &Value::Object(inputs), options);
+    done.store(true, Ordering::SeqCst);
+    Some(outcome)
+}
+
+/// The prompt file of the run: the step's agent while it is still in
+/// `.agent/promps`, or else the phase's own file.
+fn run_prompt_file(task: &AiTask, phase: AiTaskPhase, step_index: Option<usize>, agents: &[RouterAgent]) -> String {
+    let step = step_index.map(|index| &task.steps[index]);
+    let file = phase.run_prompt_file(step);
+    if step.and_then(|step| step.agent.as_deref()).is_none() {
+        return file;
+    }
+    if agents.iter().any(|agent| agent.file_name == file) {
+        log::info!("[notia:ai-task] el paso {} lo hace el agente {file}", step_index.unwrap_or_default() + 1);
+        return file;
+    }
+    log::warn!("[notia:ai-task] el agente del paso {} ya no está en .agent/promps; lo hace el Ejecutor", step_index.unwrap_or_default() + 1);
+    phase.prompt_file().to_string()
 }
 
 /// Context of a phase's run: a request of the Owner, in the app, with
@@ -687,8 +864,10 @@ fn run_phase(
     task_id: &str,
     phase: AiTaskPhase,
     step_id: Option<String>,
+    prompt_file: &str,
     text: String,
     cancel: &AtomicBool,
+    pause: &AtomicBool,
 ) -> Result<String, PhaseStop> {
     let runtime = app.state::<crate::backend_runtime::BackendRuntimeState>().inner().clone();
     if let Some(config) = crate::library_config::read_library_config(app, library_id).ok().flatten() {
@@ -712,7 +891,7 @@ fn run_phase(
         tools: Vec::new(),
         attachments: Vec::new(),
         idempotency_key: idempotency_key.clone(),
-        prompt_name: Some(phase.prompt_file().to_string()),
+        prompt_name: Some(prompt_file.to_string()),
         tool_access: Default::default(),
         library_search: true,
         autonomous: false,
@@ -721,7 +900,11 @@ fn run_phase(
         tool_areas: None,
         thinking: None,
         conversational: false,
+        prompt_contexts: None,
+        origin_chat: None,
+        fixed_prompt: false,
         ai_task: Some(AiTaskTurn { task_id: task_id.to_string(), phase }),
+        workflow_node: None,
     });
     let result = loop {
         let registry = app.state::<LibraryBindingRegistry>();
@@ -733,6 +916,9 @@ fn run_phase(
         );
         if cancel.load(Ordering::SeqCst) {
             break Err(PhaseStop::Cancelled);
+        }
+        if pause.load(Ordering::SeqCst) {
+            break Err(PhaseStop::Paused);
         }
         let response = match response {
             Ok(envelope) => envelope.response,
@@ -756,7 +942,7 @@ fn run_phase(
                 let (Some(operation), Some(interaction)) = (status.operation.clone(), status.interaction.clone()) else {
                     break Err(PhaseStop::Failed("El runtime no devolvió una respuesta final.".to_string()));
                 };
-                let decision = match approve(app, library_id, database, task_id, phase, step_id.clone(), &interaction, &operation, cancel) {
+                let decision = match approve(app, library_id, database, task_id, phase, step_id.clone(), &interaction, &operation, cancel, pause) {
                     Ok(decision) => decision,
                     Err(stop) => {
                         cancel_operation(app, &runtime, &context, &idempotency_key, operation);
@@ -802,6 +988,25 @@ fn cancel_envelope(context: &BackendRequestContext, idempotency_key: &str, opera
     }
 }
 
+/// The decision for a pause inside the step of a task that works now (a
+/// workflow's AI node the executor ran asks to confirm a change): it waits
+/// like the phase's own pauses, in the panel and Telegram.
+pub(crate) fn approve_inside_step(app: &AppHandle, library_id: &str, task_id: &str, interaction: &PendingInteraction, operation: &OperationToken) -> Result<ResumeDecision, String> {
+    let Some((cancel, pause, phase, step_id)) = with_runner(task_id, |runner| {
+        let (phase, step_id) = runner.current.as_ref().map_or((AiTaskPhase::Executor, None), |run| (run.phase, run.step_id.clone()));
+        (Arc::clone(&runner.cancel), Arc::clone(&runner.pause), phase, step_id)
+    }) else {
+        return Err("La tarea ya no está trabajando.".to_string());
+    };
+    let database = database(app, library_id).map_err(|error| error.message)?;
+    approve(app, library_id, &database, task_id, phase, step_id, interaction, operation, &cancel, &pause).map_err(|stop| match stop {
+        PhaseStop::Cancelled => "Se canceló la tarea.".to_string(),
+        PhaseStop::Paused => "Se pausó la tarea.".to_string(),
+        PhaseStop::Gone => "La tarea ya no existe.".to_string(),
+        PhaseStop::Failed(error) | PhaseStop::Interrupted(error) => error,
+    })
+}
+
 /// The decision for a pause of a phase: with «Confirmar todos» a change or
 /// a plan is approved at once; otherwise the task waits for the Owner, in
 /// the panel and, for a task created on Telegram, in the Owner's chat.
@@ -816,6 +1021,7 @@ fn approve(
     interaction: &PendingInteraction,
     operation: &OperationToken,
     cancel: &AtomicBool,
+    pause: &AtomicBool,
 ) -> Result<ResumeDecision, PhaseStop> {
     let stored = |error: BackendError| PhaseStop::Failed(error.message);
     let mut task = read(app, database, |connection| load_task(connection, task_id)).map_err(stored)?.ok_or(PhaseStop::Gone)?;
@@ -853,6 +1059,7 @@ fn approve(
                 Err(_) => continue,
             },
             Err(mpsc::RecvTimeoutError::Timeout) if cancel.load(Ordering::SeqCst) => break Err(PhaseStop::Cancelled),
+            Err(mpsc::RecvTimeoutError::Timeout) if pause.load(Ordering::SeqCst) => break Err(PhaseStop::Paused),
             Err(mpsc::RecvTimeoutError::Timeout) if started.elapsed() > APPROVAL_TIMEOUT => {
                 break Err(PhaseStop::Failed("nadie respondió la aprobación en un día.".to_string()))
             }
@@ -892,18 +1099,48 @@ fn approve(
 // ---------------------------------------------------------------------------
 
 /// Creates a task and starts working it.
-fn create(app: &AppHandle, library_id: &str, context: &BackendRequestContext, new: NewTask, approve_all: bool) -> Result<AiTask, BackendError> {
+fn create(
+    app: &AppHandle,
+    library_id: &str,
+    context: &BackendRequestContext,
+    new: NewTask,
+    approve_all: bool,
+    origin_chat: Option<&str>,
+) -> Result<AiTask, BackendError> {
     let database = database(app, library_id)?;
     let telegram_chat_id = context.actor.external_identity.as_ref().filter(|identity| identity.provider == "telegram").and_then(|identity| identity.chat_id);
     let origin = if context.channel == BackendChannel::Telegram { AiTaskOrigin::Telegram } else { AiTaskOrigin::App };
-    let task = AiTask::new(Uuid::new_v4().to_string(), &new.title, &new.goal, origin, telegram_chat_id, approve_all, now_ms());
+    let mut task = AiTask::new(Uuid::new_v4().to_string(), &new.title, &new.goal, origin, telegram_chat_id, approve_all, now_ms());
+    task.origin_chat = origin_chat.filter(|_| origin == AiTaskOrigin::App).map(str::to_string);
     write(app, &database, |connection| {
         delete_expired(connection, task.created_at_ms)?;
         insert_task(connection, &task)
     })?;
     emit(app, library_id);
-    spawn(app, library_id, &task.id);
+    // Elsewhere (a phone, a computer that does not run the services) the task
+    // waits in the library until the services computer takes it.
+    if crate::device_role::runs_services(app) {
+        spawn(app, library_id, &task.id);
+    }
     Ok(task)
+}
+
+/// Creates the task a chat turn became (`backend_runtime::answer_with_ai_task`);
+/// the steps ask before each change, as in a task the agent creates. Also
+/// says whether this device works it.
+pub(crate) fn create_from_turn(
+    app: &AppHandle,
+    context: &BackendRequestContext,
+    title: &str,
+    goal: &str,
+    origin_chat: Option<&str>,
+) -> Result<(AiTask, bool), BackendError> {
+    if !context.actor.is_library_owner() || context.persistence_policy != PersistencePolicy::Persistent {
+        return Err(owner_only());
+    }
+    let new = tools::new_task(&json!({ "title": title, "goal": goal }))?;
+    let task = create(app, &context.library_id, context, new, false, origin_chat)?;
+    Ok((task, crate::device_role::runs_services(app)))
 }
 
 fn load(app: &AppHandle, library_id: &str, task_id: &str) -> Result<AiTask, BackendError> {
@@ -931,11 +1168,7 @@ fn stop(app: &AppHandle, library_id: &str, task: &mut AiTask) -> Result<bool, Ba
         runner.current.clone()
     });
     match current {
-        Some(Some(run)) => {
-            let runtime = app.state::<crate::backend_runtime::BackendRuntimeState>().inner().clone();
-            let registry = app.state::<LibraryBindingRegistry>();
-            let _ = crate::backend_runtime::execute_backend_request(app, cancel_envelope(&run.context, &run.idempotency_key, None), &runtime, registry.inner());
-        }
+        Some(Some(run)) => cancel_run(app, &run),
         Some(None) => {}
         None => {
             let database = database(app, library_id)?;
@@ -943,14 +1176,117 @@ fn stop(app: &AppHandle, library_id: &str, task: &mut AiTask) -> Result<bool, Ba
             return Ok(true);
         }
     }
+    Ok(runner_let_go(&task_id))
+}
+
+/// Cancels the agent's run of a phase; the runner sees it end.
+fn cancel_run(app: &AppHandle, run: &CurrentRun) {
+    let runtime = app.state::<crate::backend_runtime::BackendRuntimeState>().inner().clone();
+    let registry = app.state::<LibraryBindingRegistry>();
+    let _ = crate::backend_runtime::execute_backend_request(app, cancel_envelope(&run.context, &run.idempotency_key, None), &runtime, registry.inner());
+}
+
+/// Waits (up to `STOP_WAIT`) until no runner of this process holds the
+/// task; false when it still holds it.
+fn runner_let_go(task_id: &str) -> bool {
     let deadline = Instant::now() + STOP_WAIT;
-    while with_runner(&task_id, |_| ()).is_some() {
+    while with_runner(task_id, |_| ()).is_some() {
         if Instant::now() >= deadline {
-            return Ok(false);
+            return false;
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    Ok(true)
+    true
+}
+
+fn still_stopping() -> BackendError {
+    BackendError::new(BackendErrorCode::Conflict, "La tarea sigue terminando lo que hacía; probá de nuevo en unos segundos.", true)
+}
+
+/// Pauses a task where it is: the run at work stops and the runner leaves
+/// the task paused, from the same step. A task no runner of this process
+/// holds is paused at once (another device that works it stops when the
+/// sync brings the pause). Returns whether it already stopped.
+fn pause_now(app: &AppHandle, library_id: &str, task_id: &str) -> Result<bool, BackendError> {
+    let mut task = load(app, library_id, task_id)?;
+    tools::check_pausable(&task)?;
+    let current = with_runner(task_id, |runner| {
+        runner.pause.store(true, Ordering::SeqCst);
+        runner.current.clone()
+    });
+    match current {
+        Some(Some(run)) => cancel_run(app, &run),
+        Some(None) => {}
+        None => {
+            task.pause();
+            let database = database(app, library_id)?;
+            save(app, library_id, &database, &mut task)?;
+            return Ok(true);
+        }
+    }
+    Ok(runner_let_go(task_id))
+}
+
+/// Marks (or unmarks) a step to pause the task when it gets there.
+fn pause_before(app: &AppHandle, library_id: &str, task_id: &str, step_id: &str, pause: bool) -> Result<AiTask, BackendError> {
+    let mut task = load(app, library_id, task_id)?;
+    task.set_pause_before(step_id, pause)?;
+    let database = database(app, library_id)?;
+    save(app, library_id, &database, &mut task)?;
+    Ok(task)
+}
+
+/// Changes what a step asks for. The step at work stops and starts again
+/// with the new request; a step done is worked again (a task that had
+/// ended stays paused there, to be resumed).
+fn edit_step(app: &AppHandle, library_id: &str, task_id: &str, edit: &tools::StepEdit) -> Result<AiTask, BackendError> {
+    let task = load(app, library_id, task_id)?;
+    let running_here = with_runner(task_id, |runner| runner.current.as_ref().and_then(|run| run.step_id.clone()))
+        .flatten()
+        .is_some_and(|step_id| step_id == edit.step_id);
+    let restart = running_here && task.status.is_pausable();
+    if restart && !pause_now(app, library_id, task_id)? {
+        return Err(still_stopping());
+    }
+    let mut task = load(app, library_id, task_id)?;
+    task.edit_step(&edit.step_id, edit.title.as_deref(), edit.detail.as_deref())?;
+    if !task.status.is_active() && !task.status.is_resumable() {
+        // A task that had ended goes on only when the person resumes it.
+        task.pause();
+    }
+    let database = database(app, library_id)?;
+    save(app, library_id, &database, &mut task)?;
+    if restart {
+        return resume(app, library_id, task_id, None);
+    }
+    Ok(task)
+}
+
+/// Keeps an indication of the person for the task or a step and, when the
+/// agent that runs now works on it, hands it over at once (it reads it in
+/// its next round). Returns whether it reached a running agent.
+fn guide(app: &AppHandle, library_id: &str, task_id: &str, guidance: &tools::Guidance) -> Result<bool, BackendError> {
+    let mut task = load(app, library_id, task_id)?;
+    task.add_guidance(guidance.step_id.as_deref(), &guidance.text)?;
+    let database = database(app, library_id)?;
+    save(app, library_id, &database, &mut task)?;
+    let run = with_runner(task_id, |runner| runner.current.clone()).flatten();
+    let reaches = run.filter(|run| guidance.step_id.is_none() || run.step_id == guidance.step_id);
+    Ok(reaches.is_some_and(|run| {
+        app.state::<crate::backend_runtime::BackendRuntimeState>().steer(&run.context, &guidance.text)
+    }))
+}
+
+/// What the side chat of «Tareas IA» reads about the task on screen and
+/// the part of its workflow the person tapped.
+pub(crate) fn chat_context(app: &AppHandle, library_id: &str, focus: &AiTaskChatFocus) -> Result<String, BackendError> {
+    let task = load(app, library_id, &focus.task_id)?;
+    let node = chat::focus_node(&task, focus.node.as_deref())?;
+    let running = with_runner(&task.id, |runner| runner.current.clone()).flatten().map(|run| {
+        let index = run.step_id.as_deref().and_then(|id| task.steps.iter().position(|step| step.id == id));
+        (run.phase, index)
+    });
+    Ok(chat::chat_context(&task, node, running))
 }
 
 /// Goes on with a task that stopped, from its first step not done; a
@@ -962,21 +1298,22 @@ fn resume(app: &AppHandle, library_id: &str, task_id: &str, replan: Option<&tool
     if let Some(replan) = replan {
         if task.status.is_active() && task.status != AiTaskStatus::Waiting {
             if !stop(app, library_id, &mut task)? {
-                return Err(BackendError::new(
-                    BackendErrorCode::Conflict,
-                    "La tarea sigue terminando lo que hacía; probá de nuevo en unos segundos.",
-                    true,
-                ));
+                return Err(still_stopping());
             }
             task = load(app, library_id, task_id)?;
         }
         task.replan(replan.goal.as_deref(), replan.restart);
     } else if task.status == AiTaskStatus::Waiting {
         waits::wake(&mut task, waits::RESUMED_NOTE);
+    } else if task.status == AiTaskStatus::Paused && !runner_let_go(task_id) {
+        // The runner that paused it is still letting go of it.
+        return Err(still_stopping());
     }
     if replan.is_none() {
         task.status = if task.steps.is_empty() { AiTaskStatus::Planning } else { AiTaskStatus::Running };
     }
+    // The person's resume gives the task its own recoveries again.
+    task.recoveries = 0;
     task.error = None;
     task.finished_at_ms = None;
     let database = database(app, library_id)?;
@@ -1070,6 +1407,31 @@ pub async fn ai_task_get(app: AppHandle, context: AiTasksContext, task_id: Strin
     .await
 }
 
+/// Waits at most this long for the short call that writes a plan's steps.
+const PLAN_REPAIR_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// The planner's answer when it wrote its steps; when it wrote none (prose,
+/// or everything in its thinking), a short call without tools writes them
+/// from the goal and that answer. If that call fails, the answer stays and
+/// `parse_plan` makes the goal one step.
+fn plan_with_steps(app: &AppHandle, library_id: &str, goal: &str, answer: String) -> String {
+    if !answer_steps(&answer).is_empty() {
+        return answer;
+    }
+    log::warn!("[notia:ai-task] el planificador no escribió pasos ({} caracteres); se los pido en una llamada corta", answer.chars().count());
+    match crate::backend_runtime::complete_text(app, library_id, notia_backend_core::ai_tasks::prompts::PLAN_REPAIR_SYSTEM, &plan_repair_request(goal, &answer), PLAN_REPAIR_TIMEOUT) {
+        Ok(repaired) if !answer_steps(&repaired).is_empty() => repaired,
+        Ok(_) => {
+            log::warn!("[notia:ai-task] la llamada corta tampoco escribió pasos");
+            answer
+        }
+        Err(error) => {
+            log::warn!("[notia:ai-task] no se pudieron pedir los pasos: {:?}", error.code);
+            answer
+        }
+    }
+}
+
 /// The thinking of the phase the task works now, as it streamed so far;
 /// `None` when no phase runs.
 pub async fn ai_task_thinking(app: AppHandle, context: AiTasksContext, task_id: String) -> Result<Option<AiTaskThinking>, BackendError> {
@@ -1130,6 +1492,24 @@ pub async fn ai_task_resume(app: AppHandle, context: AiTasksContext, task_id: St
     .await
 }
 
+/// «Pausar»: the task stops where it is and goes on from there when resumed.
+pub async fn ai_task_pause(app: AppHandle, context: AiTasksContext, task_id: String) -> Result<(), BackendError> {
+    blocking(move || {
+        let library_id = context.library()?.to_string();
+        pause_now(&app, &library_id, &task_id).map(|_| ())
+    })
+    .await
+}
+
+/// «Pausar antes de este paso», on or off.
+pub async fn ai_task_step_pause(app: AppHandle, context: AiTasksContext, task_id: String, step_id: String, pause: bool) -> Result<(), BackendError> {
+    blocking(move || {
+        let library_id = context.library()?.to_string();
+        pause_before(&app, &library_id, &task_id, &step_id, pause).map(|_| ())
+    })
+    .await
+}
+
 pub async fn ai_task_delete(app: AppHandle, context: AiTasksContext, task_id: String) -> Result<(), BackendError> {
     blocking(move || {
         let library_id = context.library()?.to_string();
@@ -1164,6 +1544,9 @@ pub(crate) fn preview_tool(app: &AppHandle, context: &BackendRequestContext, nam
         }
         "review_ai_task" => tools::check_reviewable(task).map(|()| tools::review_summary(task, tools::review_instructions(arguments).as_deref())),
         "delete_ai_task" => Ok(tools::delete_summary(task)),
+        "pause_ai_task" => tools::pause_request(task, arguments).map(|request| tools::pause_summary(task, &request)),
+        "edit_ai_task_step" => tools::step_edit(task, arguments).map(|edit| tools::edit_summary(task, &edit)),
+        "guide_ai_task" => tools::guidance(task, arguments).map(|guidance| tools::guidance_summary(task, &guidance)),
         _ => Err(BackendError::invalid_input("La herramienta no es de Tareas IA.")),
     }
 }
@@ -1171,8 +1554,17 @@ pub(crate) fn preview_tool(app: &AppHandle, context: &BackendRequestContext, nam
 /// Runs a task tool: a read, or a write the Owner confirmed. `approveAll`
 /// of `create_ai_task` is the confirmation's «Confirmar todos», written by
 /// the runtime over whatever the model sent.
-pub(crate) fn execute_tool(app: &AppHandle, context: &BackendRequestContext, name: &str, arguments: &Value) -> Result<Value, BackendError> {
-    if !context.actor.is_library_owner() || !context.persistence_policy.allows_memory() {
+/// `origin_chat`: the saved app chat of the request, where a task it
+/// creates reports how it ended.
+pub(crate) fn execute_tool(
+    app: &AppHandle,
+    context: &BackendRequestContext,
+    name: &str,
+    arguments: &Value,
+    origin_chat: Option<&str>,
+    own_task: Option<&str>,
+) -> Result<Value, BackendError> {
+    if !context.actor.is_library_owner() || context.persistence_policy == PersistencePolicy::PublishedNoMemory {
         return Err(owner_only());
     }
     let library_id = context.library_id.as_str();
@@ -1181,20 +1573,25 @@ pub(crate) fn execute_tool(app: &AppHandle, context: &BackendRequestContext, nam
     }
     if name == "create_ai_task" {
         let approve_all = arguments.get("approveAll").and_then(Value::as_bool).unwrap_or(false);
-        let task = create(app, library_id, context, tools::new_task(arguments)?, approve_all)?;
+        let task = create(app, library_id, context, tools::new_task(arguments)?, approve_all, origin_chat)?;
+        let note = if crate::device_role::runs_services(app) {
+            "La tarea quedó creada y el Planificador ya está armando el plan; si el objetivo pide esperar una hora o una respuesta, ese paso espera solo. La persona la sigue en Tareas IA. No la hagas vos en este turno. Para sumarle o corregirle algo al objetivo usá resume_ai_task con goal (en cualquier estado), sin crear otra tarea."
+        } else {
+            "La tarea quedó creada en la biblioteca. Este dispositivo no corre las tareas: la toma la computadora que atiende los servicios de la biblioteca en cuanto se sincronice, y la persona la sigue en Tareas IA. No la hagas vos en este turno."
+        };
         return Ok(json!({
             "id": task.id,
             "title": task.title,
             "created": true,
             "approveAll": task.approve_all,
             "status": task.status.label(),
-            "note": "La tarea quedó creada y el Planificador ya está armando el plan; si el objetivo pide esperar una hora o una respuesta, ese paso espera solo. La persona la sigue en Tareas IA. No la hagas vos en este turno. Para sumarle o corregirle algo al objetivo usá resume_ai_task con goal (en cualquier estado), sin crear otra tarea.",
+            "note": note,
         }));
     }
     let tasks = tasks_of(app, library_id)?;
     match name {
         "list_ai_tasks" => Ok(tools::list_view(&tasks)),
-        "get_ai_task" => Ok(tools::detail_view(tools::resolve_task(&tasks, arguments)?)),
+        "get_ai_task" => Ok(tools::detail_view(tools::resolve_task_in(&tasks, arguments, own_task)?, tools::wanted_step(arguments))),
         "cancel_ai_task" => {
             let task = tools::resolve_task(&tasks, arguments)?;
             if cancel(app, library_id, &task.id)? {
@@ -1212,6 +1609,8 @@ pub(crate) fn execute_tool(app: &AppHandle, context: &BackendRequestContext, nam
             let replan = tools::replan_request(arguments)?;
             let task = resume(app, library_id, &tools::resolve_task(&tasks, arguments)?.id, replan.as_ref())?;
             let (done, _) = task.progress();
+            let replanned = replan.is_some();
+            let kept = task.steps.iter().filter(|step| step.status == StepStatus::Done).map(|step| step.title.clone()).collect::<Vec<_>>();
             Ok(json!({
                 "id": task.id,
                 "title": task.title,
@@ -1219,7 +1618,13 @@ pub(crate) fn execute_tool(app: &AppHandle, context: &BackendRequestContext, nam
                 "goalChanged": replan.as_ref().is_some_and(|replan| replan.goal.is_some()),
                 "restarted": replan.as_ref().is_some_and(|replan| replan.restart),
                 "stepsKept": done,
+                "keptSteps": kept,
                 "status": task.status.label(),
+                "note": if replanned {
+                    "Los pasos de keptSteps quedan hechos, con sus informes; el resto del plan anterior se descartó y el Planificador arma solo lo que falta para el objetivo."
+                } else {
+                    "La tarea sigue desde el primer paso sin terminar, con el mismo plan."
+                },
             }))
         }
         "review_ai_task" => {
@@ -1229,6 +1634,63 @@ pub(crate) fn execute_tool(app: &AppHandle, context: &BackendRequestContext, nam
         "delete_ai_task" => {
             let task = delete(app, library_id, &tools::resolve_task(&tasks, arguments)?.id)?;
             Ok(json!({ "id": task.id, "title": task.title, "deleted": true }))
+        }
+        "pause_ai_task" => {
+            let task = tools::resolve_task(&tasks, arguments)?;
+            match tools::pause_request(task, arguments)? {
+                tools::PauseRequest::Now => {
+                    let stopped = pause_now(app, library_id, &task.id)?;
+                    Ok(json!({
+                        "id": task.id,
+                        "title": task.title,
+                        "paused": true,
+                        "note": if stopped {
+                            "La tarea quedó pausada; resume_ai_task la sigue desde el mismo paso."
+                        } else {
+                            "La tarea se está pausando: termina la llamada que tenía en curso y queda pausada."
+                        },
+                    }))
+                }
+                tools::PauseRequest::BeforeStep { step_id, pause } => {
+                    let task = pause_before(app, library_id, &task.id, &step_id, pause)?;
+                    let number = task.step_index(&step_id)? + 1;
+                    Ok(json!({ "id": task.id, "title": task.title, "step": number, "pauseBefore": pause }))
+                }
+            }
+        }
+        "edit_ai_task_step" => {
+            let task = tools::resolve_task(&tasks, arguments)?;
+            let edit = tools::step_edit(task, arguments)?;
+            let task = edit_step(app, library_id, &task.id, &edit)?;
+            let number = task.step_index(&edit.step_id)? + 1;
+            Ok(json!({
+                "id": task.id,
+                "title": task.title,
+                "step": number,
+                "edited": true,
+                "status": task.status.label(),
+                "note": if task.status == AiTaskStatus::Paused {
+                    "El paso quedó cambiado y la tarea pausada: resume_ai_task la sigue con el pedido nuevo."
+                } else {
+                    "El paso quedó cambiado; la tarea lo hace con el pedido nuevo cuando le toca (si estaba en curso, ya lo empezó de nuevo)."
+                },
+            }))
+        }
+        "guide_ai_task" => {
+            let task = tools::resolve_task(&tasks, arguments)?;
+            let guidance = tools::guidance(task, arguments)?;
+            let live = guide(app, library_id, &task.id, &guidance)?;
+            Ok(json!({
+                "id": task.id,
+                "title": task.title,
+                "delivered": true,
+                "live": live,
+                "note": if live {
+                    "El agente que trabaja la lee en su próxima ronda, sin empezar de nuevo; queda guardada para las próximas corridas."
+                } else {
+                    "Quedó guardada: el agente la lee cuando le toque esa parte de la tarea."
+                },
+            }))
         }
         _ => Err(BackendError::invalid_input("La herramienta no es de Tareas IA.")),
     }
@@ -1390,8 +1852,8 @@ fn watched_chats() -> &'static Mutex<HashSet<String>> {
 
 /// The moments the watch was asked to look before its interval, and the
 /// signal that wakes it.
-fn looks() -> &'static (Mutex<Vec<Instant>>, Condvar) {
-    static LOOKS: OnceLock<(Mutex<Vec<Instant>>, Condvar)> = OnceLock::new();
+fn looks() -> &'static (Mutex<Vec<Instant>>, tokio::sync::Notify) {
+    static LOOKS: OnceLock<(Mutex<Vec<Instant>>, tokio::sync::Notify)> = OnceLock::new();
     LOOKS.get_or_init(Default::default)
 }
 
@@ -1399,7 +1861,8 @@ fn look_at_waits_at(at: Instant) {
     let (moments, signal) = looks();
     if let Ok(mut moments) = moments.lock() {
         moments.push(at);
-        signal.notify_all();
+        // Kept as a permit when the watch is not waiting right now.
+        signal.notify_one();
     }
 }
 
@@ -1411,29 +1874,29 @@ pub(crate) fn whatsapp_message_arrived(chat: &str) {
     }
 }
 
-/// Sleeps until the watch's interval passes or a look it was asked for is
-/// due; the looks that are due are taken.
-fn wait_for_next_look() {
+/// Waits, without holding a thread, until the watch's interval passes or a
+/// look it was asked for is due; the looks that are due are taken.
+async fn wait_for_next_look() {
     let (moments, signal) = looks();
-    let Ok(mut pending) = moments.lock() else {
-        std::thread::sleep(WAIT_WATCH_INTERVAL);
-        return;
-    };
-    let interval_end = Instant::now() + WAIT_WATCH_INTERVAL;
+    let interval_end = tokio::time::Instant::now() + WAIT_WATCH_INTERVAL;
     loop {
         let now = Instant::now();
-        if pending.iter().any(|at| *at <= now) {
-            pending.retain(|at| *at > now);
-            return;
-        }
-        if now >= interval_end {
-            return;
-        }
-        let until = pending.iter().copied().min().unwrap_or(interval_end).min(interval_end);
-        pending = match signal.wait_timeout(pending, until - now) {
-            Ok((pending, _)) => pending,
-            Err(_) => return,
+        let until = {
+            let Ok(mut pending) = moments.lock() else {
+                tokio::time::sleep_until(interval_end).await;
+                return;
+            };
+            if pending.iter().any(|at| *at <= now) {
+                pending.retain(|at| *at > now);
+                return;
+            }
+            pending.iter().copied().min().map(|at| tokio::time::Instant::from_std(at).min(interval_end)).unwrap_or(interval_end)
         };
+        if tokio::time::Instant::now() >= interval_end {
+            return;
+        }
+        // Woken by a new look, or the time came: either way, look again.
+        let _ = tokio::time::timeout_at(until, signal.notified()).await;
     }
 }
 
@@ -1452,6 +1915,7 @@ fn watch_waits(app: &AppHandle) -> Result<(), BackendError> {
     };
     let held = runners().lock().map(|runners| runners.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
     let tasks = read(app, &database, load_tasks)?;
+    adopt_arrived(app, &library.id, &tasks, &held);
     // The chats of the waits, also of a run that asks for one now.
     let chats = tasks.iter().filter(|task| task.status == AiTaskStatus::Waiting || held.contains(&task.id)).filter_map(|task| {
         match task.wait.as_ref().map(|wait| &wait.wait_for) {
@@ -1503,6 +1967,26 @@ fn watch_waits(app: &AppHandle) -> Result<(), BackendError> {
     Ok(())
 }
 
+/// Tasks defined or changed on another device of the library arrive with
+/// the sync. A task at work that no runner of this computer holds was
+/// created elsewhere (the first clean-up already marked the ones this
+/// computer left working as interrupted): it starts here. A task held here
+/// that another device cancelled stops.
+fn adopt_arrived(app: &AppHandle, library_id: &str, tasks: &[AiTask], held: &[String]) {
+    for task in tasks {
+        let is_held = held.contains(&task.id);
+        let at_work = matches!(task.status, AiTaskStatus::Planning | AiTaskStatus::Running | AiTaskStatus::Reviewing);
+        if at_work && !is_held {
+            log::info!("[notia:ai-tasks] a task created on another device starts here");
+            spawn(app, library_id, &task.id);
+        } else if is_held && task.status == AiTaskStatus::Cancelled {
+            with_runner(&task.id, |runner| runner.cancel.store(true, Ordering::SeqCst));
+        } else if is_held && task.status == AiTaskStatus::Paused {
+            with_runner(&task.id, |runner| runner.pause.store(true, Ordering::SeqCst));
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Start and clean-up
 // ---------------------------------------------------------------------------
@@ -1552,26 +2036,26 @@ pub(crate) fn init() -> crate::host::plugin::TauriPlugin<crate::host::Wry> {
         .setup(|app, _api| {
             let watcher = app.clone();
             let app = app.clone();
-            let _ = std::thread::Builder::new().name("notia-ai-tasks-cleanup".into()).spawn(move || {
-                std::thread::sleep(FIRST_CLEANUP_DELAY);
-                let mut first = true;
-                loop {
-                    if let Err(error) = clean_up(&app, first) {
-                        log::error!("[notia:ai-tasks] no se pudieron limpiar las tareas: {:?}", error.code);
-                    }
-                    first = false;
-                    std::thread::sleep(CLEANUP_INTERVAL);
+            let first = AtomicBool::new(true);
+            crate::host::async_runtime::every("ai-tasks-cleanup", FIRST_CLEANUP_DELAY, CLEANUP_INTERVAL, move || {
+                if let Err(error) = clean_up(&app, first.swap(false, Ordering::SeqCst)) {
+                    log::error!("[notia:ai-tasks] no se pudieron limpiar las tareas: {:?}", error.code);
                 }
             });
             let app = watcher;
-            let _ = std::thread::Builder::new().name("notia-ai-task-waits".into()).spawn(move || {
+            crate::host::async_runtime::spawn(async move {
                 // After the first clean-up, so an interrupted task is marked first.
-                std::thread::sleep(FIRST_CLEANUP_DELAY + WAIT_WATCH_INTERVAL);
+                tokio::time::sleep(FIRST_CLEANUP_DELAY + WAIT_WATCH_INTERVAL).await;
                 loop {
-                    if let Err(error) = watch_waits(&app) {
-                        log::error!("[notia:ai-tasks] no se pudieron revisar las esperas: {:?}", error.code);
+                    let watched = app.clone();
+                    match crate::host::async_runtime::spawn_blocking(move || watch_waits(&watched)).await {
+                        Ok(Err(error)) => {
+                            log::error!("[notia:ai-tasks] no se pudieron revisar las esperas: {:?}", error.code)
+                        }
+                        Err(_) => log::error!("[notia:ai-tasks] la revisión de esperas falló"),
+                        Ok(Ok(())) => {}
                     }
-                    wait_for_next_look();
+                    wait_for_next_look().await;
                 }
             });
             Ok(())
@@ -1594,7 +2078,7 @@ mod tests {
         assert_eq!(pending(), before + 1);
         look_at_waits_at(Instant::now());
         let started = Instant::now();
-        wait_for_next_look();
+        crate::host::async_runtime::block_on(wait_for_next_look());
         assert!(started.elapsed() < Duration::from_secs(5), "the due look ends the sleep");
         assert_eq!(pending(), before + 1, "the later look is kept");
     }
@@ -1617,7 +2101,7 @@ mod tests {
         let mut recent = task("new", now - 1_000);
         insert_task(&connection, &recent).expect("new");
         recent.status = AiTaskStatus::Running;
-        recent.set_plan(vec![crate::backend::ai_tasks::PlannedStep { title: "A".into(), detail: String::new() }]);
+        recent.set_plan(vec![crate::backend::ai_tasks::PlannedStep { title: "A".into(), detail: String::new(), agent: None, workflow: None }]);
         assert!(update_task(&connection, &recent).expect("update"));
         assert_eq!(load_task(&connection, "new").expect("load"), Some(recent.clone()));
         // A task that waits is kept however old.

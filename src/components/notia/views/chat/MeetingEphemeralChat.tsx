@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from 'react'
-import { Bot, Send, User2, X } from 'lucide-react'
+import { Bot, Send, X } from 'lucide-react'
 import { NotiaButton } from '../../../common/NotiaButton'
 import type { StoredChatMessage } from '../../../../services/chat/chatDocumentStorage'
 import { runMeetingEphemeralChatReply } from '../../../../services/chat/meetingEphemeralChatRuntime'
-import type { TaskExecutionStep } from '../../../../services/chat/chatAgentTypes'
 import {
   getMeetingTranscriptContext,
   subscribeMeetingTranscriptContext,
@@ -11,7 +10,8 @@ import {
 import { getMeetingContext } from '../../../../services/meeting/meetingService'
 import type { AiPreferences } from '../../../../services/preferences/aiSettingsStorage'
 import type { NotiaLibrary } from '../../../../types/notia'
-import { ChatMarkdownMessage } from './ChatMarkdownMessage'
+import { ChatThread } from './ChatThread'
+import { useAgentTurnPrompts } from './useAgentTurnPrompts'
 import { describeAiFeedbackError } from '../../../../services/ai/aiFeedbackRuntime'
 
 interface MeetingEphemeralChatProps {
@@ -30,11 +30,13 @@ export function MeetingEphemeralChat({ aiPreferences, library, onLibraryChanged 
   const [messages, setMessages] = useState<StoredChatMessage[]>([])
   const [draft, setDraft] = useState('')
   const [streamingMessage, setStreamingMessage] = useState('')
+  const [streamingThinking, setStreamingThinking] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
-  const [executionPlan, setExecutionPlan] = useState<TaskExecutionStep[]>([])
   const [error, setError] = useState<string | null>(null)
   const abortControllerRef = useRef<AbortController | null>(null)
-  const threadRef = useRef<HTMLElement | null>(null)
+  const threadRef = useRef<HTMLDivElement | null>(null)
+  const prompts = useAgentTurnPrompts(() => setStreamingMessage(''))
+  const { awaitingClarification } = prompts
 
   useEffect(() => {
     return () => {
@@ -46,11 +48,17 @@ export function MeetingEphemeralChat({ aiPreferences, library, onLibraryChanged 
   useEffect(() => {
     const thread = threadRef.current
     if (thread) thread.scrollTop = thread.scrollHeight
-  }, [messages, streamingMessage])
+  }, [messages, streamingMessage, streamingThinking, prompts.threadProps.pendingAgentConfirmation, prompts.threadProps.pendingAgentQuestion])
 
   const submitQuestion = async () => {
     const question = draft.trim()
-    if (!question || isSubmitting) return
+    if (!question) return
+    // While the agent waits for an answer, the composer answers it.
+    if (prompts.answerClarification(question)) {
+      setDraft('')
+      return
+    }
+    if (isSubmitting) return
     const noTranscript = 'Todavía no hay una transcripción de Meeting para consultar.'
     if (!hasTranscript || !meeting.meetingId) {
       setError(noTranscript)
@@ -83,7 +91,7 @@ export function MeetingEphemeralChat({ aiPreferences, library, onLibraryChanged 
     setMessages((current) => [...current, userMessage])
     setDraft('')
     setStreamingMessage('')
-    setExecutionPlan([])
+    setStreamingThinking('')
     setError(null)
     setIsSubmitting(true)
 
@@ -96,6 +104,8 @@ export function MeetingEphemeralChat({ aiPreferences, library, onLibraryChanged 
         previousMessages,
         signal: controller.signal,
         onMessageDelta: (delta) => setStreamingMessage((current) => current + delta),
+        onThinkingDelta: (delta) => setStreamingThinking((current) => current + delta),
+        prompts: prompts.handlers,
       })
       setMessages((current) => [...current, { role: 'assistant', content: answer }])
       onLibraryChanged()
@@ -106,6 +116,7 @@ export function MeetingEphemeralChat({ aiPreferences, library, onLibraryChanged 
     } finally {
       if (abortControllerRef.current === controller) abortControllerRef.current = null
       setStreamingMessage('')
+      setStreamingThinking('')
       setIsSubmitting(false)
     }
   }
@@ -137,8 +148,8 @@ export function MeetingEphemeralChat({ aiPreferences, library, onLibraryChanged 
               <span className="notia-meeting-chat-ephemeral">Efímero · no se guarda</span>
             </header>
 
-            <section ref={threadRef} className="notia-chat-thread" aria-live="polite">
-              {messages.length === 0 && !isSubmitting ? (
+            {messages.length === 0 && !isSubmitting ? (
+              <section className="notia-chat-thread" aria-live="polite">
                 <div className="notia-chat-empty">
                   <Bot size={18} />
                   <strong>{hasTranscript ? 'Preguntá sobre la reunión' : 'Esperando una transcripción'}</strong>
@@ -146,41 +157,22 @@ export function MeetingEphemeralChat({ aiPreferences, library, onLibraryChanged 
                     ? 'Podés pedir un resumen, acuerdos, tareas o detalles mencionados durante el Meeting.'
                     : 'Iniciá una grabación o escribí una transcripción para habilitar este chat.'}</p>
                 </div>
-              ) : null}
-              {messages.map((message, index) => (
-                <article key={`${message.role}-${index}`} className={`notia-chat-message notia-chat-message--${message.role}`}>
-                  <div className="notia-chat-message-avatar" aria-hidden="true">
-                    {message.role === 'assistant' ? <Bot size={16} /> : <User2 size={16} />}
-                  </div>
-                  <div className="notia-chat-message-bubble">
-                    <span className="notia-chat-message-role">{message.role === 'assistant' ? 'Asistente' : 'Vos'}</span>
-                    <ChatMarkdownMessage source={message.content} />
-                  </div>
-                </article>
-              ))}
-              {isSubmitting ? (
-                <article className="notia-chat-message notia-chat-message--assistant">
-                  <div className="notia-chat-message-avatar" aria-hidden="true"><Bot size={16} /></div>
-                  <div className="notia-chat-message-bubble">
-                    <span className="notia-chat-message-role">Asistente</span>
-                    {streamingMessage ? <ChatMarkdownMessage source={streamingMessage} /> : (
-                      <div className="notia-chat-thinking" role="status" aria-label="Pensando"><span /><span /><span /></div>
-                    )}
-                  </div>
-                </article>
-              ) : null}
-            </section>
-
-            {executionPlan.length > 0 ? (
-              <ol className="notia-published-chat-plan" aria-label="Plan efimero de Meeting">
-                {executionPlan.map((step) => (
-                  <li key={step.id} data-status={step.status}>
-                    <span>{step.label}</span>
-                    <small>{step.status}{step.risk ? ` · riesgo ${step.risk}` : ''}</small>
-                  </li>
-                ))}
-              </ol>
-            ) : null}
+              </section>
+            ) : (
+              <ChatThread
+                messages={messages}
+                isSubmitting={isSubmitting}
+                isChatLoading={false}
+                isCheckingAiHealth={false}
+                aiAvailabilityMessage={null}
+                selectedChatFilePath={null}
+                showHistoryPanel={false}
+                streamingThinking={streamingThinking}
+                streamingAssistantMessage={streamingMessage}
+                {...prompts.threadProps}
+                threadRef={threadRef}
+              />
+            )}
 
             {error ? <div className="notia-meeting-chat-error" role="alert">{error}</div> : null}
             <form className="notia-chat-composer" onSubmit={handleSubmit}>
@@ -193,8 +185,8 @@ export function MeetingEphemeralChat({ aiPreferences, library, onLibraryChanged 
                   value={draft}
                   onChange={(event) => setDraft(event.target.value)}
                   onKeyDown={handleKeyDown}
-                  disabled={isSubmitting || !hasTranscript}
-                  placeholder="Preguntá algo sobre la transcripción…"
+                  disabled={(isSubmitting && !awaitingClarification) || !hasTranscript}
+                  placeholder={awaitingClarification ? 'Respondé al asistente…' : 'Preguntá algo sobre la transcripción…'}
                   aria-label="Pregunta sobre la transcripción de Meeting"
                 />
               </div>
@@ -206,7 +198,7 @@ export function MeetingEphemeralChat({ aiPreferences, library, onLibraryChanged 
                       <X size={18} />
                     </NotiaButton>
                   ) : null}
-                  <NotiaButton type="submit" variant="primary" size="icon" disabled={isSubmitting || !draft.trim() || !hasTranscript} aria-label="Enviar pregunta">
+                  <NotiaButton type="submit" variant="primary" size="icon" disabled={(isSubmitting && !awaitingClarification) || !draft.trim() || !hasTranscript} aria-label={awaitingClarification ? 'Enviar respuesta' : 'Enviar pregunta'}>
                     <Send size={18} />
                   </NotiaButton>
                 </div>

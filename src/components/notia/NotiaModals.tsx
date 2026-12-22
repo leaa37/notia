@@ -114,6 +114,7 @@ function NotiaModalsComponent({
 }: NotiaModalsProps) {
   const dispatch = useAppDispatch()
   const closeTab = useNotiaAction('closeTab')
+  const openFile = useNotiaAction('openFile')
   const chatWorkspaceTreeChanged = useNotiaAction('chatWorkspaceTreeChanged')
   const libraryAdded = useNotiaAction('libraryAdded')
   const libraryRemoved = useNotiaAction('libraryRemoved')
@@ -273,6 +274,10 @@ function NotiaModalsComponent({
   }, [activeLibrary, chatWorkspaceTreeChanged, closeTab, confirm, dispatch])
 
   const handleCloseSettings = useMemo(() => () => dispatch(setSettingsOpen(false)), [dispatch])
+  const openFileFromSettings = useCallback((path: string) => {
+    handleCloseSettings()
+    void openFile(path)
+  }, [handleCloseSettings, openFile])
   const handleCloseLibraryManager = useMemo(() => () => dispatch(setLibraryManagerOpen(false)), [dispatch])
   const contextMenuPosition = useMemo(
     () => ({ x: contextMenu?.x ?? 0, y: contextMenu?.y ?? 0 }),
@@ -339,6 +344,7 @@ function NotiaModalsComponent({
         onTaskManagerPublicationPreferencesChange={onTaskManagerPublicationPreferencesChange}
         contexts={contexts}
         onContextsChange={onContextsChange}
+        onOpenFile={openFileFromSettings}
       />
       <LibraryManagerModal
         open={isLibraryManagerOpen}

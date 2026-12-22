@@ -113,7 +113,9 @@ fn emphasis_end(rest: &str, marker: &str) -> Option<usize> {
         let at = from + found;
         let after_space = inner[..at].ends_with(char::is_whitespace);
         let half_of_double = marker.len() == 1 && inner[at + 1..].starts_with(marker);
-        if at > 0 && !after_space && !half_of_double {
+        // An underscore inside a word (`get_finance_summary`) closes nothing.
+        let inside_word = marker.starts_with('_') && inner[at + marker.len()..].starts_with(char::is_alphanumeric);
+        if at > 0 && !after_space && !half_of_double && !inside_word {
             return Some(at);
         }
         from = at + marker.len();
@@ -158,7 +160,11 @@ fn render_inline(value: &str) -> String {
             continue;
         }
 
-        let marker = if rest.starts_with("***") {
+        // An underscore inside a word (`get_finance_summary`) opens nothing.
+        let inside_word = rest.starts_with('_') && value[..index].ends_with(char::is_alphanumeric);
+        let marker = if inside_word {
+            None
+        } else if rest.starts_with("***") {
             Some(("***", "<b><i>", "</i></b>"))
         } else if rest.starts_with("**") {
             Some(("**", "<b>", "</b>"))
@@ -282,6 +288,13 @@ mod tests {
             markdown_to_telegram_html("[unsafe](javascript:alert(1))"),
             "[unsafe](javascript:alert(1))"
         );
+    }
+
+    #[test]
+    fn underscores_inside_words_stay_written() {
+        assert_eq!(markdown_to_telegram_html("get_finance_summary: {}"), "get_finance_summary: {}");
+        assert_eq!(markdown_to_telegram_html("_de verdad_ y snake_case"), "<i>de verdad</i> y snake_case");
+        assert_eq!(markdown_to_telegram_html("archivo_viejo_ fin"), "archivo_viejo_ fin");
     }
 
     #[test]

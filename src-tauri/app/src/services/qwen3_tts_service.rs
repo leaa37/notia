@@ -295,7 +295,7 @@ pub fn synthesize(
 }
 
 fn available_threads() -> i32 {
-    std::thread::available_parallelism().map_or(4, |value| value.get().clamp(2, 8)) as i32
+    crate::host::threads::performance_cores().clamp(2, 8) as i32
 }
 
 fn audio_token_budget(text: &str) -> i32 {

@@ -1,5 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react'
 import ForceGraph2D from 'react-force-graph-2d'
+import type { LayoutRequest } from './graph/graphLayout'
+import { useGraphLayout, WORKER_LAYOUT_TICKS } from './graph/useGraphLayout'
 import { useAppSelector } from '../../../store/hooks'
 import { selectTheme } from '../../../features/preferences/preferencesSelectors'
 import type { GraphSearchResult } from '../../../hooks/useLibraryGraphData'
@@ -21,7 +23,7 @@ import { GraphSearchPanel } from './graph/GraphSearchPanel'
 import { GraphInspector, type GraphContextLook } from './graph/GraphInspector'
 import { GraphDock } from './graph/GraphDock'
 import { GraphMinimap, type MinimapNode, type MinimapViewport } from './graph/GraphMinimap'
-import { hasCustomGraphView, useGraphPreferences } from './graph/useGraphPreferences'
+import { DEFAULT_GRAPH_FORCES, hasCustomGraphView, useGraphPreferences } from './graph/useGraphPreferences'
 import { GraphPhoneHeader, GraphPhoneSearchHeader } from './graph/phone/GraphPhoneHeader'
 import { GraphPhoneSearchResults } from './graph/phone/GraphPhoneSearchResults'
 import { GraphPhoneNoteSheet } from './graph/phone/GraphPhoneNoteSheet'
@@ -259,10 +261,33 @@ function GraphViewComponent({
     }
   }, [searchGraph, query])
 
+  // The first layout runs in a Web Worker: a large library never freezes
+  // the window while the graph opens.
+  // It starts from the default forces; the view then applies the person's
+  // and refines it (changing a force never lays the graph out from zero).
+  const layoutArrangement = isPhone ? PHONE_FOLDERS : DESKTOP_FOLDERS
+  const layoutRequest = useMemo<LayoutRequest | null>(() => {
+    if (graphModel.nodes.length === 0) return null
+    const { repulsion, linkDistance, cohesion } = DEFAULT_GRAPH_FORCES
+    return {
+      nodes: graphModel.nodes.map((node) => ({ path: node.path, folder: node.folder })),
+      links: graphModel.edges.map((edge) => ({ source: edge.sourcePath, target: edge.targetPath })),
+      repulsion,
+      linkDistance,
+      cohesion,
+      aspect: layoutArrangement.aspect,
+      spread: layoutArrangement.spread,
+      ticks: WORKER_LAYOUT_TICKS,
+    }
+  }, [graphModel.edges, graphModel.nodes, layoutArrangement])
+  const layoutPositions = useGraphLayout(layoutRequest)
   const graphData = useMemo(() => ({
-    nodes: graphModel.nodes.map((node): ForceNode => ({ ...node })),
+    nodes: graphModel.nodes.map((node): ForceNode => {
+      const position = layoutPositions?.[node.path]
+      return position ? { ...node, x: position[0], y: position[1] } : { ...node }
+    }),
     links: graphModel.edges.map((edge): ForceLink => ({ id: edge.id, source: edge.sourcePath, target: edge.targetPath })),
-  }), [graphModel.edges, graphModel.nodes])
+  }), [graphModel.edges, graphModel.nodes, layoutPositions])
 
   const nodeByPath = useMemo(
     () => new Map(graphData.nodes.map((node) => [node.path, node])),
@@ -390,7 +415,7 @@ function GraphViewComponent({
   }, [])
 
   // Forces of the layout, from the person's preferences.
-  const isGraphMounted = graphData.nodes.length > 0 && graphSize.width > 0 && graphSize.height > 0
+  const isGraphMounted = graphData.nodes.length > 0 && graphSize.width > 0 && graphSize.height > 0 && layoutPositions !== undefined
   const folderArrangement = isPhone ? PHONE_FOLDERS : DESKTOP_FOLDERS
   useEffect(() => {
     const graph = graphRef.current
@@ -617,7 +642,8 @@ function GraphViewComponent({
               onEngineStop={handleEngineStop}
               cooldownTicks={120}
               cooldownTime={5000}
-              warmupTicks={40}
+              // Laid out in the worker already: no warm-up on the main thread.
+              warmupTicks={layoutPositions ? 0 : 40}
               d3AlphaDecay={0.06}
               d3VelocityDecay={0.4}
               enableNodeDrag

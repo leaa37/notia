@@ -198,8 +198,19 @@
   background: var(--color-accent-text);
 }
 
-.notia-pen-status.is-error {
+.notia-pen-error {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 16px;
+  left: 16px;
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--color-border-soft);
+  border-radius: 8px;
+  background: var(--color-card-bg);
   color: var(--color-coral);
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
 .notia-pen-bar .notia-pen-options-button {
@@ -218,10 +229,6 @@
   .notia-pen-size,
   .notia-pen-size-value {
     display: none;
-  }
-
-  .notia-pen-status.is-error {
-    display: inline-flex;
   }
 
   .notia-pen-bar .notia-pen-tool,

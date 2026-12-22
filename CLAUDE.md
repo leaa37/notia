@@ -57,43 +57,48 @@ Este archivo define cómo trabajar en el repositorio. No contiene información e
 
 ### Paleta de colores obligatoria
 
-Toda la interfaz usa exclusivamente esta paleta. Los colores se aplican mediante los tokens CSS de cada tema (`.notia-app-shell` para el oscuro y `.notia-theme-light` para el claro); no agregar colores fuera de la paleta ni valores escritos a mano cuando exista un token. Los colores semánticos de error, grabación o calendario solo se conservan cuando no tienen equivalente en la paleta.
+Toda la interfaz usa exclusivamente esta paleta. Los colores se aplican mediante los tokens CSS de cada tema (`.notia-app-shell` para el oscuro, `.notia-theme-light` para el claro y `.notia-theme-cyberpunk` para el Cyberpunk); no agregar colores fuera de la paleta ni valores escritos a mano cuando exista un token. Los colores semánticos de error, grabación o calendario solo se conservan cuando no tienen equivalente en la paleta.
 
-| Rol | Tema oscuro | Tema claro |
-|---|---|---|
-| Fondo general (Ink / Página) | `#0F1420` | `#EEF1F6` (gris azulado frío, no blanco puro) |
-| Panel (columnas) | `#161D2E` | `#F7F9FC` |
-| Panel elevado (tarjetas, encabezados de columna) | `#1B2438` | `#FFFFFF` |
-| Hairline (bordes y divisores) | `#29334A` | `#DCE1EA` |
-| Texto primario | `#EDF0F5` | `#16202E` |
-| Texto muted | `#8892A6` | `#6B7686` |
-| Teal (marca y acción principal) | `#4FD1C5` | `#0D9488` (más oscuro porque `#4FD1C5` no cumple contraste sobre blanco) |
+| Rol | Tema oscuro | Tema claro | Tema Cyberpunk |
+|---|---|---|---|
+| Fondo general (Ink / Página) | `#0F1420` | `#EEF1F6` (gris azulado frío, no blanco puro) | `#0B0608` (casi negro con tinte rojo) |
+| Panel (columnas) | `#161D2E` | `#F7F9FC` | `#140A0D` |
+| Panel elevado (tarjetas, encabezados de columna) | `#1B2438` | `#FFFFFF` | `#1E0E13` |
+| Hairline (bordes y divisores) | `#29334A` | `#DCE1EA` | `#3D1A22` (fuerte: `#5A1E2A`) |
+| Texto primario | `#EDF0F5` | `#16202E` | `#F5E6E8` |
+| Texto muted | `#8892A6` | `#6B7686` | `#A07A82` |
+| Teal (marca y acción principal) | `#4FD1C5` | `#0D9488` (más oscuro porque `#4FD1C5` no cumple contraste sobre blanco) | `#FF003C` (rojo neón; el foco usa cian `#00F0FF`) |
 
 Chips de prioridad de las tarjetas (fondo del chip con el mismo color al ~18% en oscuro y al ~10% en claro):
 
-| Prioridad | Tema oscuro | Tema claro |
-|---|---|---|
-| Atrasado | `#F28CB1` (rosa) | `#DB2777` |
-| Urgente | `#FF6B6B` (coral) | `#DC2626` |
-| Alta | `#FFB86B` (ámbar) | `#D97706` |
-| Media | `#6C8EFF` (periwinkle) | `#3B5FE0` |
-| Baja | `#6FCF97` (verde salvia) | `#16A34A` |
+| Prioridad | Tema oscuro | Tema claro | Tema Cyberpunk |
+|---|---|---|---|
+| Atrasado | `#F28CB1` (rosa) | `#DB2777` | `#FF2CDF` (magenta) |
+| Urgente | `#FF6B6B` (coral) | `#DC2626` | `#FF5C33` (rojo anaranjado) |
+| Alta | `#FFB86B` (ámbar) | `#D97706` | `#FCEE0A` (amarillo) |
+| Media | `#6C8EFF` (periwinkle) | `#3B5FE0` | `#00F0FF` (cian) |
+| Baja | `#6FCF97` (verde salvia) | `#16A34A` | `#2BFF88` (verde neón) |
 
 Acentos de estado de Task Manager (franja superior de 3px de la columna y chip de estado):
 
-| Estado | Tema oscuro | Tema claro |
-|---|---|---|
-| Pendiente | `#FFB86B` | `#D97706` |
-| En progreso | `#4FD1C5` | `#0D9488` |
-| Bloqueado | `#FF6B6B` | `#DC2626` |
-| Completado | `#6FCF97` | `#16A34A` |
-| Cancelado | `#64748B` (slate neutro) | `#64748B` |
+| Estado | Tema oscuro | Tema claro | Tema Cyberpunk |
+|---|---|---|---|
+| Pendiente | `#FFB86B` | `#D97706` | `#FCEE0A` |
+| En progreso | `#4FD1C5` | `#0D9488` | `#FF003C` |
+| Bloqueado | `#FF6B6B` | `#DC2626` | `#FF5C33` |
+| Completado | `#6FCF97` | `#16A34A` | `#2BFF88` |
+| Cancelado | `#64748B` (slate neutro) | `#64748B` | `#6E5A61` |
 
 ### Tablero publicado del Task Manager
 
 - El tablero publicado debe ser exactamente igual al Task Manager de la app, tanto en funciones como en vista.
 - Todo cambio de funciones o de vista en el Task Manager se aplica también al tablero publicado en el mismo desarrollo, y viceversa. No se permiten diferencias entre ambos salvo las que imponga la plataforma; esas deben quedar documentadas en `README-TECH.md`.
 - Excepción: el usuario invitado del tablero publicado trabaja solo sobre los tableros publicados y no puede crear, editar ni eliminar tableros. Esas acciones no se muestran en la publicación y Rust las rechaza.
+
+### Elementos del editor Markdown y la wiki pública
+
+- Todo elemento, bloque o cambio del editor Markdown (Milkdown) se implementa en el mismo desarrollo para los editores `.md` de Notia y para la wiki pública: el editor del Owner y las páginas que lee el público (HTML que escribe Rust y su script de página).
+- Ambos deben leer y escribir la misma sintaxis en la nota y mostrar el elemento con las mismas funciones. Las diferencias que imponga la plataforma se documentan en `README-TECH.md`.
 
 ## Documentación obligatoria
 

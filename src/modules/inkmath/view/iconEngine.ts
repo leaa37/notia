@@ -1,6 +1,11 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { icons as lucideIcons, type LucideIcon } from "lucide-react";
+import {
+	ArrowDown, ArrowLeft, ArrowRight, ArrowUp, BookmarkCheck, ChevronDown, ChevronRight, ChevronUp, Eraser, FileDown,
+	FileText, FlipHorizontal2, Hand, Highlighter, Image, Menu, MousePointer2, MoveVertical, Palette, Pencil, Plus,
+	RotateCw, Search, Settings, Sigma, SquareX, StickyNote, StretchVertical, TextAlignCenter, TextAlignEnd,
+	TextAlignJustify, TextAlignStart, TextCursorInput, TextSelect, Trash2, Wand2, type LucideIcon
+} from "lucide-react";
 import { getIcon, getIconIds } from "../platform/inkmathPlatform";
 
 type MenuItemLike = {
@@ -34,48 +39,59 @@ const ICON_ALIASES: Record<string, string> = {
 
 let iconIdsCache: Set<string> | null = null;
 
-const LUCIDE_NAME_ALIASES: Record<string, string> = {
-	"trash": "Trash2",
-	"x-square": "SquareX",
-	"move-vertical": "MoveVertical",
-	"text-select": "TextSelect",
-	"bookmark-check": "BookmarkCheck",
-	"flip-horizontal": "FlipHorizontal2",
-	"file-text": "FileText",
-	"file-down": "FileDown",
-	"stretch-vertical": "StretchVertical",
-	"sticky-note": "StickyNote",
-	"mouse-pointer-2": "MousePointer2",
-	"text-cursor-input": "TextCursorInput",
-	"align-left": "TextAlignStart",
-	"align-center": "TextAlignCenter",
-	"align-right": "TextAlignEnd",
-	"align-justify": "TextAlignJustify"
+/*
+ * The Lucide icons InkMath draws, by name. Only these are bundled: looking an
+ * icon up in the whole Lucide set would pull every icon into the app.
+ */
+const LUCIDE_ICONS: Record<string, LucideIcon> = {
+	"arrow-down": ArrowDown,
+	"arrow-left": ArrowLeft,
+	"arrow-right": ArrowRight,
+	"arrow-up": ArrowUp,
+	"bookmark-check": BookmarkCheck,
+	"chevron-down": ChevronDown,
+	"chevron-right": ChevronRight,
+	"chevron-up": ChevronUp,
+	eraser: Eraser,
+	"file-down": FileDown,
+	"file-text": FileText,
+	"flip-horizontal": FlipHorizontal2,
+	hand: Hand,
+	highlighter: Highlighter,
+	image: Image,
+	menu: Menu,
+	"mouse-pointer-2": MousePointer2,
+	"move-vertical": MoveVertical,
+	palette: Palette,
+	pencil: Pencil,
+	plus: Plus,
+	"rotate-cw": RotateCw,
+	search: Search,
+	settings: Settings,
+	sigma: Sigma,
+	"x-square": SquareX,
+	"sticky-note": StickyNote,
+	"stretch-vertical": StretchVertical,
+	"align-center": TextAlignCenter,
+	"align-right": TextAlignEnd,
+	"align-justify": TextAlignJustify,
+	"align-left": TextAlignStart,
+	"text-cursor-input": TextCursorInput,
+	"text-select": TextSelect,
+	trash: Trash2,
+	"wand-2": Wand2
 };
 
 const getKnownIconIds = (): Set<string> => {
 	if (iconIdsCache) {
 		return iconIdsCache;
 	}
-	iconIdsCache = new Set([...getIconIds(), ...Object.keys(ICON_ALIASES), ...Object.keys(LUCIDE_NAME_ALIASES)]);
+	iconIdsCache = new Set([...getIconIds(), ...Object.keys(ICON_ALIASES), ...Object.keys(LUCIDE_ICONS)]);
 	return iconIdsCache;
 };
 
-const toLucideComponentName = (name: string): string => {
-	const canonical = resolveCanonicalIconName(name);
-	if (LUCIDE_NAME_ALIASES[canonical]) {
-		return LUCIDE_NAME_ALIASES[canonical];
-	}
-	return canonical
-		.split("-")
-		.filter(Boolean)
-		.map((segment) => segment.charAt(0).toUpperCase() + segment.slice(1))
-		.join("");
-};
-
 const createLucideIconSvg = (name: string): SVGSVGElement | null => {
-	const componentName = toLucideComponentName(name);
-	const IconComponent = (lucideIcons as Record<string, LucideIcon | undefined>)[componentName];
+	const IconComponent = LUCIDE_ICONS[resolveCanonicalIconName(name)];
 	if (!IconComponent) {
 		return null;
 	}

@@ -1,7 +1,7 @@
 import { StrictMode, lazy, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
-import { startPerformanceMeasurement } from './services/runtime/performanceBaseline'
+import { startPerformanceMeasurement, watchLongTasks } from './services/runtime/performanceBaseline'
 import { notiaLog } from './services/runtime/notiaLogger'
 import { hasHostWindow } from './services/window/windowRuntime'
 
@@ -11,6 +11,8 @@ import { hasHostWindow } from './services/window/windowRuntime'
 const WindowApp = lazy(() => import('./components/client/WindowApp').then((module) => ({ default: module.WindowApp })))
 const RemoteApp = lazy(() => import('./components/remote/RemoteApp').then((module) => ({ default: module.RemoteApp })))
 
+// Freezes of the interface reach the backend's log (Diagnóstico).
+watchLongTasks()
 const bootstrapMeasurement = startPerformanceMeasurement('app.bootstrap', {
   stage: 'root-mount',
 })

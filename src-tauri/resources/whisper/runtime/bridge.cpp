@@ -32,6 +32,20 @@ const char * const CPU_BACKENDS[] = {
     "libnotia_stt_ggml-cpu-android_armv8.0_1.so",
 };
 const char * const GPU_BACKEND = nullptr;
+#elif defined(__linux__) && defined(__x86_64__)
+// GGML_CPU_ALL_VARIANTS: most capable first; a variant whose instructions
+// the CPU lacks scores 0 and refuses to load.
+const char * const CPU_BACKENDS[] = {
+    "libnotia_stt_ggml-cpu-zen4.so",
+    "libnotia_stt_ggml-cpu-icelake.so",
+    "libnotia_stt_ggml-cpu-skylakex.so",
+    "libnotia_stt_ggml-cpu-alderlake.so",
+    "libnotia_stt_ggml-cpu-haswell.so",
+    "libnotia_stt_ggml-cpu-sandybridge.so",
+    "libnotia_stt_ggml-cpu-sse42.so",
+    "libnotia_stt_ggml-cpu-x64.so",
+};
+const char * const GPU_BACKEND = "libnotia_stt_ggml-vulkan.so";
 #else
 const char * const CPU_BACKENDS[] = { "libnotia_stt_ggml-cpu.so" };
 const char * const GPU_BACKEND = nullptr;

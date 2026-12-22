@@ -1,9 +1,11 @@
 //! Fenced blocks of a note as its public page shows them, like the editor's
 //! code blocks: Mermaid and XGraph become diagrams the page draws, LaTeX a
-//! formula, and code a frame with its language, line numbers, wrapping and
+//! formula, `svg` and `svg-animated` an image (still or animated with SMIL),
+//! and code a frame with its language, line numbers, wrapping and
 //! copy. The page only colours the code and makes the buttons work.
 
 use super::{escape_attribute, escape_text};
+use crate::svg_blocks::{figure_html, prepare_svg, svg_kind, SvgKind};
 
 /// The editor refuses to draw a larger XGraph; the page does the same.
 pub(crate) const XGRAPH_MAX_SOURCE_LENGTH: usize = 100_000;
@@ -70,6 +72,23 @@ pub(crate) fn code_block(language: &str, text: &str, view: CodeView) -> String {
             escape_text(text)
         );
     }
+    if let Some(kind) = svg_kind(language) {
+        return svg_block(text, kind);
+    }
+    plain_code_block(language, text, view)
+}
+
+/// An SVG block as the editor shows it: an image, and the animated one with
+/// its controls, which the page's script runs. A wrong SVG says what to fix.
+pub(crate) fn svg_block(text: &str, kind: SvgKind) -> String {
+    match prepare_svg(text, kind) {
+        Ok(svg) => format!("{}\n", figure_html(&svg, "ps")),
+        Err(message) => format!("<p class=\"ps-svg-error\" role=\"alert\">SVG: {}</p>\n", escape_text(&message)),
+    }
+}
+
+/// A code block whatever its language: no diagram nor formula.
+pub(crate) fn plain_code_block(language: &str, text: &str, view: CodeView) -> String {
     let mut html = format!("<div class=\"ps-code-block\" data-numbers=\"{}\" data-wrap=\"{}\"><div class=\"ps-code-head\">", view.numbers, view.wrap);
     if !language.is_empty() {
         html.push_str(&format!("<span class=\"ps-code-lang\">{}</span>", escape_text(&language.to_lowercase())));
@@ -134,6 +153,13 @@ mod tests {
         let xgraph = code_block("jsxgraph", "board.create('point', [1, 2]);", CodeView::default());
         assert!(xgraph.contains("<div class=\"ps-xgraph\"><pre class=\"ps-xgraph-source\""));
         assert!(xgraph.contains("board.create(&#39;point&#39;, [1, 2]);") || xgraph.contains("board.create('point', [1, 2]);"));
+        let still = code_block("svg", "<svg width=\"10\"><title>A \"b\"</title><rect/><set to=\"1\"/></svg>", CodeView::default());
+        assert!(still.starts_with("<figure class=\"ps-svg\" data-svg-block data-animated=\"false\"><img src=\"data:image/svg+xml;base64,"), "{still}");
+        assert!(still.contains("alt=\"A &quot;b&quot;\" data-fluid=\"false\"") && !still.contains("Reiniciar"), "{still}");
+        let animated = code_block("SVG-animated", "<svg><circle><animate/></circle></svg>", CodeView::default());
+        assert!(animated.contains("data-animated=\"true\"") && animated.contains("data-svg-action=\"once\"") && animated.contains("alt=\"Animación SVG\""), "{animated}");
+        let wrong = code_block("svg", "<svg><g></svg>", CodeView::default());
+        assert!(wrong.starts_with("<p class=\"ps-svg-error\" role=\"alert\">SVG: El SVG no es XML válido"), "{wrong}");
         let too_big = code_block("xgraph", &"x".repeat(XGRAPH_MAX_SOURCE_LENGTH + 1), CodeView::default());
         assert!(too_big.contains("role=\"alert\"") && !too_big.contains("ps-xgraph-source"));
     }

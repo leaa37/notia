@@ -66,6 +66,22 @@ describe('PublicSpaceApp', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Índice' })).toBeTruthy()
   })
 
+  it('counts each page a reader opens under the id this browser keeps', async () => {
+    window.localStorage.removeItem('notia-wiki-visitor')
+    render(<PublicSpaceApp />)
+    await screen.findByRole('heading', { level: 1, name: 'Índice' })
+    await act(async () => { fireEvent.click(screen.getByRole('link', { name: /Siguiente Stack/ })) })
+    await screen.findByRole('heading', { level: 1, name: 'Stack' })
+    const visits = vi.mocked(fetch).mock.calls
+      .filter(([input]) => String(input) === '/api/visit')
+      .map(([, init]) => JSON.parse(String((init as RequestInit).body)) as { visitor: string; timeZone: string | null; page: string })
+    expect(visits.map((visit) => visit.page)).toEqual(['/Curso/Indice', '/Curso/memoria/stack'])
+    const stored = window.localStorage.getItem('notia-wiki-visitor')
+    expect(stored).toMatch(/^[0-9a-f]{32}$/)
+    expect(visits.every((visit) => visit.visitor === stored)).toBe(true)
+    expect(visits[0].timeZone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone)
+  })
+
   it('shows a page that is not published as not found', async () => {
     window.history.replaceState(null, '', '/Curso/privada')
     render(<PublicSpaceApp />)

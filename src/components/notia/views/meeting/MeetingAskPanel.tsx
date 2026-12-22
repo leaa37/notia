@@ -1,6 +1,6 @@
 import { useEffect, useRef, type FormEvent } from 'react'
 import { ArrowRight, X } from 'lucide-react'
-import { ChatMarkdownMessage } from '../chat/ChatMarkdownMessage'
+import { ChatThread } from '../chat/ChatThread'
 import { formatClock } from './meetingDisplay'
 import { useMeetingAsk, type MeetingAsk, type MeetingAskInput } from './useMeetingAsk'
 import type { MeetingQuestion } from '../../../../services/meeting/meetingTypes'
@@ -13,12 +13,12 @@ interface MeetingAskConversationProps {
 
 /** The meeting's own questions to start with, then the answers. */
 export function MeetingAskConversation({ conversation, suggestions }: MeetingAskConversationProps) {
-  const { messages, streaming, isAsking, error, ask } = conversation
+  const { messages, streaming, isAsking, promptProps, error, ask } = conversation
   const threadRef = useRef<HTMLDivElement | null>(null)
   useEffect(() => {
     const thread = threadRef.current
     if (thread) thread.scrollTop = thread.scrollHeight
-  }, [messages, streaming])
+  }, [messages, streaming, promptProps.pendingAgentConfirmation, promptProps.pendingAgentQuestion])
 
   return (
     <>
@@ -40,19 +40,20 @@ export function MeetingAskConversation({ conversation, suggestions }: MeetingAsk
         </ul>
       ) : null}
       {messages.length > 0 || isAsking ? (
-        <div ref={threadRef} className="notia-meeting-ask-thread" aria-live="polite">
-          {messages.map((message, index) => (
-            <div key={index} className={`notia-meeting-ask-message notia-meeting-ask-message--${message.role}`}>
-              {message.role === 'assistant' ? <ChatMarkdownMessage source={message.content} /> : <p>{message.content}</p>}
-            </div>
-          ))}
-          {isAsking ? (
-            <div className="notia-meeting-ask-message notia-meeting-ask-message--assistant">
-              {streaming ? <ChatMarkdownMessage source={streaming} /> : (
-                <div className="notia-chat-thinking" role="status" aria-label="Pensando"><span /><span /><span /></div>
-              )}
-            </div>
-          ) : null}
+        <div className="notia-meeting-ask-thread">
+          <ChatThread
+            messages={messages}
+            isSubmitting={isAsking}
+            isChatLoading={false}
+            isCheckingAiHealth={false}
+            aiAvailabilityMessage={null}
+            selectedChatFilePath={null}
+            showHistoryPanel={false}
+            streamingThinking=""
+            streamingAssistantMessage={streaming}
+            {...promptProps}
+            threadRef={threadRef}
+          />
         </div>
       ) : null}
       {error ? <p className="notia-meeting-error-text" role="alert">{error}</p> : null}
@@ -62,7 +63,8 @@ export function MeetingAskConversation({ conversation, suggestions }: MeetingAsk
 
 /** Where the person writes a question, or cancels the one being answered. */
 export function MeetingAskForm({ conversation }: { conversation: MeetingAsk }) {
-  const { draft, setDraft, isAsking, ask, cancel } = conversation
+  const { draft, setDraft, isAsking, awaitingClarification, ask, cancel } = conversation
+  const busy = isAsking && !awaitingClarification
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     void ask(draft)
@@ -72,11 +74,11 @@ export function MeetingAskForm({ conversation }: { conversation: MeetingAsk }) {
       <input
         value={draft}
         onChange={(event) => setDraft(event.target.value)}
-        placeholder="Escribí una pregunta…"
-        aria-label="Preguntar sobre la reunión"
-        disabled={isAsking}
+        placeholder={awaitingClarification ? 'Respondé al asistente…' : 'Escribí una pregunta…'}
+        aria-label={awaitingClarification ? 'Responder al asistente' : 'Preguntar sobre la reunión'}
+        disabled={busy}
       />
-      {isAsking ? (
+      {busy ? (
         <button type="button" className="notia-meeting-icon-button" aria-label="Cancelar consulta" onClick={cancel}>
           <X size={15} aria-hidden="true" />
         </button>

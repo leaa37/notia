@@ -65,10 +65,10 @@ describe('ImageModelsSection', () => {
     expect(await screen.findByRole('button', { name: /Descargar 11,3 GB/ })).toBeTruthy()
   })
 
-  it('explains that images are made on the Windows PC', async () => {
+  it('explains that images are made on a Windows or Linux computer', async () => {
     service.getImageModelsStatus.mockResolvedValue(status({ supported: false }))
     render(<ImageModelsSection />)
-    expect(await screen.findByText(/se generan en la PC con Windows/)).toBeTruthy()
+    expect(await screen.findByText(/se generan en una computadora con Windows o Linux/)).toBeTruthy()
     expect(screen.queryByRole('button')).toBeNull()
   })
 

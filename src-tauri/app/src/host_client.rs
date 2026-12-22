@@ -17,7 +17,7 @@
 //!   host stops or starts answering, and syncs the copy on every check
 //!   while the host answers and accepts the session.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -45,7 +45,21 @@ const SHORT_TIMEOUT: Duration = Duration::from_secs(15);
 /// A large file or a snapshot of the database takes a while on a weak signal.
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const MONITOR_ONLINE_INTERVAL: Duration = Duration::from_secs(10);
+/// With the host's changes arriving by long polling, the check is only a
+/// fallback.
+const MONITOR_PUSH_INTERVAL: Duration = Duration::from_secs(45);
+/// Without the host, checks space out from this…
 const MONITOR_OFFLINE_INTERVAL: Duration = Duration::from_secs(4);
+/// …up to this, so a phone away from home does not try all day. A local
+/// change, the app coming back to the front or the network returning
+/// checks at once (`wake`).
+const MONITOR_OFFLINE_MAX: Duration = Duration::from_secs(120);
+/// How long the host holds a `/api/sync/wait` without changes.
+const PUSH_HOLD_MS: u64 = 25_000;
+/// The request waits a bit longer than the host holds it.
+const PUSH_TIMEOUT: Duration = Duration::from_secs(40);
+/// A local change made without the host wakes the check at most this often.
+const OFFLINE_WAKE_SPACING: Duration = Duration::from_secs(30);
 
 // ---------- State ----------
 
@@ -90,6 +104,12 @@ pub(crate) struct HostClientState {
     http: Mutex<Option<HttpClient>>,
     /// Changes with the settings; the threads of an older link stop.
     generation: AtomicU64,
+    /// Asks the monitor to check the host now (`wake`).
+    wake: AtomicBool,
+    /// Wakes the link's tasks: a `wake` or another generation.
+    woken: tokio::sync::Notify,
+    /// The host's changes arrive by long polling now.
+    pushing: AtomicBool,
 }
 
 fn state(app: &AppHandle) -> Option<crate::host::State<'static, HostClientState>> {
@@ -121,18 +141,162 @@ pub(crate) fn reconfigure(app: &AppHandle) {
         current.clone_from(&target);
     }
     let generation = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
+    // The tasks of the previous link see the new generation and end.
+    state.woken.notify_waiters();
     *state.http.lock().unwrap_or_else(|error| error.into_inner()) = None;
     *state.link.lock().unwrap_or_else(|error| error.into_inner()) = Link::default();
     if target.is_none() {
         return;
     }
-    let app = app.clone();
-    let spawned = std::thread::Builder::new()
-        .name("notia-host-link".into())
-        .spawn(move || monitor(app, generation));
-    if spawned.is_err() {
-        log::error!("[notia:client] the host monitor did not start");
+    // Tasks of the async runtime: they wait for the network and for each
+    // other without holding a thread each.
+    crate::host::async_runtime::spawn(monitor(app.clone(), generation));
+    crate::host::async_runtime::spawn(follow_host_changes(app.clone(), generation));
+    crate::host::async_runtime::spawn(follow_local_changes(app.clone(), generation));
+}
+
+/// Asks the monitor to check the host now instead of at its next turn:
+/// the network came back, the app returned to the front, or this device
+/// changed something without the host. The wait without the host starts
+/// over from its shortest interval.
+pub(crate) fn wake(app: &AppHandle) {
+    let Some(state) = state(app) else {
+        return;
+    };
+    state.wake.store(true, Ordering::SeqCst);
+    state.woken.notify_waiters();
+}
+
+/// The network is gone (Android tells it): the link is offline now, without
+/// waiting for a check to time out.
+pub(crate) fn network_lost(app: &AppHandle) {
+    if crate::connection::client_host(app).is_some() {
+        set_state(app, LinkState::Offline, None, None);
     }
+}
+
+/// Waits `wait`, or less when [`wake`] is called or the link changes.
+/// Whether it was woken. `take` consumes the wake; without it the wait
+/// leaves the wake to the monitor.
+async fn wait_for_wake(app: &AppHandle, generation: u64, wait: Duration, take: bool) -> bool {
+    let Some(state) = state(app) else {
+        return false;
+    };
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        // Registered before looking, so a wake in between is not lost.
+        let mut notified = std::pin::pin!(state.woken.notified());
+        notified.as_mut().enable();
+        if take && state.wake.swap(false, Ordering::SeqCst) {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline || current_generation(app) != generation {
+            return false;
+        }
+        let _ = tokio::time::timeout_at(deadline, notified).await;
+    }
+}
+
+fn link_ready(app: &AppHandle) -> bool {
+    with_link(app, |link| link.state == LinkState::Online && link.session.is_some()).unwrap_or(false)
+}
+
+/// Syncs what this device changes as soon as a burst of writes settles
+/// (`sync_signal`): a change reaches the host in seconds, not at the next
+/// check. Without the host, it wakes the check instead (spaced out).
+async fn follow_local_changes(app: AppHandle, generation: u64) {
+    let mut seen = crate::sync_signal::generation();
+    let mut last_wake: Option<Instant> = None;
+    while current_generation(&app) == generation {
+        let mut latest = crate::sync_signal::changed(seen, Duration::from_secs(30)).await;
+        if latest == seen {
+            continue;
+        }
+        // A burst settles, for at most a few seconds of continuous writes.
+        let settle_until = Instant::now() + crate::sync_signal::SETTLE * 5;
+        loop {
+            let next = crate::sync_signal::changed(latest, crate::sync_signal::SETTLE).await;
+            if next == latest || Instant::now() >= settle_until {
+                latest = next;
+                break;
+            }
+            latest = next;
+        }
+        seen = latest;
+        if current_generation(&app) != generation {
+            return;
+        }
+        if link_ready(&app) {
+            crate::host_mirror::sync_in_background(&app);
+        } else if last_wake.is_none_or(|at| at.elapsed() >= OFFLINE_WAKE_SPACING) {
+            last_wake = Some(Instant::now());
+            wake(&app);
+        }
+    }
+}
+
+/// Learns of the host's changes as they happen: `GET /api/sync/wait`
+/// answers when the host changed something (or after a while without
+/// changes), and a change starts a sync. While it works, the monitor only
+/// checks now and then. The same answer says when the host asked its phones
+/// for their location: a phone that shares it sends a fix at once.
+async fn follow_host_changes(app: AppHandle, generation: u64) {
+    let mut known: Option<u64> = None;
+    let mut known_requests: Option<u64> = None;
+    while current_generation(&app) == generation {
+        if !link_ready(&app) {
+            set_pushing(&app, false);
+            wait_for_wake(&app, generation, Duration::from_secs(5), false).await;
+            continue;
+        }
+        let path = match (known, known_requests) {
+            (Some(revision), Some(requests)) => {
+                format!("/api/sync/wait?after={revision}&locationRequests={requests}&holdMs={PUSH_HOLD_MS}")
+            }
+            (Some(revision), None) => format!("/api/sync/wait?after={revision}&holdMs={PUSH_HOLD_MS}"),
+            (None, _) => "/api/sync/wait?holdMs=0".to_string(),
+        };
+        let reply = request_json(&app, Method::GET, &path, None, PUSH_TIMEOUT).await;
+        let revision = match reply {
+            Ok(reply) if reply.status == 200 => {
+                // An older host does not count the requests.
+                let requests = reply.body.get("locationRequests").and_then(Value::as_u64);
+                if known_requests.is_some_and(|known| Some(known) != requests) {
+                    crate::device_location::answer_request(&app);
+                }
+                known_requests = requests;
+                reply.body.get("revision").and_then(Value::as_u64)
+            }
+            // An older host without the route: the monitor's checks remain.
+            Ok(reply) if reply.status == 404 => {
+                set_pushing(&app, false);
+                wait_for_wake(&app, generation, MONITOR_PUSH_INTERVAL, false).await;
+                continue;
+            }
+            _ => None,
+        };
+        let Some(revision) = revision else {
+            set_pushing(&app, false);
+            wait_for_wake(&app, generation, Duration::from_secs(5), false).await;
+            continue;
+        };
+        set_pushing(&app, true);
+        if known.is_some_and(|known| known != revision) {
+            crate::host_mirror::sync_in_background(&app);
+        }
+        known = Some(revision);
+    }
+    set_pushing(&app, false);
+}
+
+fn set_pushing(app: &AppHandle, pushing: bool) {
+    if let Some(state) = state(app) {
+        state.pushing.store(pushing, Ordering::SeqCst);
+    }
+}
+
+fn pushing(app: &AppHandle) -> bool {
+    state(app).is_some_and(|state| state.pushing.load(Ordering::SeqCst))
 }
 
 // ---------- Views ----------
@@ -610,6 +774,69 @@ pub(crate) async fn call_host<T: serde::de::DeserializeOwned>(app: &AppHandle, c
     }
 }
 
+/// Uploads a file of the copy as it is (`PUT /api/sync/upload`), opening
+/// the session again once if the host forgot it. `Ok(None)`: the host is
+/// older and has no such route (the caller uploads it as a command).
+pub(crate) async fn upload_file<T: serde::de::DeserializeOwned>(
+    app: &AppHandle,
+    library_id: &str,
+    path: &str,
+    modified_ms: i64,
+    bytes: bytes::Bytes,
+) -> Result<Option<T>, BackendError> {
+    let route = format!(
+        "/api/sync/upload?libraryId={}&path={}&modifiedMs={modified_ms}",
+        encode_query(library_id),
+        encode_query(path)
+    );
+    for attempt in 0..2 {
+        let http = http(app)?;
+        let session = with_link(app, |link| link.session.clone()).flatten();
+        let mut request = http
+            .client
+            .put(format!("{}{route}", http.address.base_url()))
+            .timeout(TRANSFER_TIMEOUT)
+            .header(reqwest::header::ORIGIN, http.address.base_url())
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .body(bytes.clone());
+        if let Some(session) = &session {
+            request = request.header(reqwest::header::COOKIE, format!("{SESSION_COOKIE}={session}"));
+        }
+        let response = request.send().await.map_err(|_| {
+            set_state(app, LinkState::Offline, None, None);
+            unreachable_error()
+        })?;
+        let status = response.status().as_u16();
+        let body = response.json::<Value>().await.unwrap_or(Value::Null);
+        match status {
+            200 => {
+                return serde_json::from_value(body.get("result").cloned().unwrap_or(Value::Null))
+                    .map(Some)
+                    .map_err(|_| internal("El host respondió algo inesperado."));
+            }
+            404 | 405 => return Ok(None),
+            401 if attempt == 0 => match renew_session(app).await {
+                Ok(()) => continue,
+                Err(error) if host_refused(&error) => {
+                    end_session(app);
+                    return Err(signed_out_error());
+                }
+                Err(error) => return Err(error),
+            },
+            401 => {
+                end_session(app);
+                return Err(signed_out_error());
+            }
+            400 => {
+                let failed = internal("El host no pudo guardar el archivo.");
+                return Err(body.get("error").cloned().and_then(|error| serde_json::from_value(error).ok()).unwrap_or(failed));
+            }
+            _ => return Err(host_error(&body, "El host no pudo guardar el archivo.")),
+        }
+    }
+    Err(signed_out_error())
+}
+
 /// A file of the host's library, for the sync.
 pub(crate) async fn fetch_file(app: &AppHandle, path: &str) -> Option<(String, Vec<u8>)> {
     let http = http(app).ok()?;
@@ -771,19 +998,31 @@ pub(crate) async fn probe_within(app: &AppHandle, address: &HostAddress, pin: Op
 
 // ---------- Monitor ----------
 
-fn monitor(app: AppHandle, generation: u64) {
+async fn monitor(app: AppHandle, generation: u64) {
+    let mut offline_wait = MONITOR_OFFLINE_INTERVAL;
+    let mut was_online = false;
     while current_generation(&app) == generation {
-        let online = crate::host::async_runtime::block_on(check_health(&app));
+        let online = check_health(&app).await;
         crate::device_role::host_checked(&app);
         // The copy follows the host while there is connection, on its own
-        // thread: the checks go on during a long sync.
-        if online && crate::host::async_runtime::block_on(ensure_session(&app)).unwrap_or(false) {
+        // thread: the checks go on during a long sync. With the host's
+        // changes arriving by long polling, a check syncs only when the link
+        // just came back (what changed meanwhile on either side).
+        let signed_in = online && ensure_session(&app).await.unwrap_or(false);
+        if signed_in && (!pushing(&app) || !was_online) {
             crate::host_mirror::sync_in_background(&app);
         }
-        let wait = if online { MONITOR_ONLINE_INTERVAL } else { MONITOR_OFFLINE_INTERVAL };
-        let until = Instant::now() + wait;
-        while Instant::now() < until && current_generation(&app) == generation {
-            std::thread::sleep(Duration::from_millis(250));
+        was_online = signed_in;
+        let wait = if online {
+            offline_wait = MONITOR_OFFLINE_INTERVAL;
+            if pushing(&app) { MONITOR_PUSH_INTERVAL } else { MONITOR_ONLINE_INTERVAL }
+        } else {
+            let wait = offline_wait;
+            offline_wait = (offline_wait * 2).min(MONITOR_OFFLINE_MAX);
+            wait
+        };
+        if wait_for_wake(&app, generation, wait, true).await {
+            offline_wait = MONITOR_OFFLINE_INTERVAL;
         }
     }
 }
@@ -798,9 +1037,46 @@ fn note_host(app: &AppHandle, body: &Value) {
     }
 }
 
+/// How far the host's clock is ahead of this device's (ms), measured on
+/// each check of the host. 0 until measured or within [`CLOCK_TOLERANCE_MS`].
+static CLOCK_OFFSET_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+/// Differences below this are the network's, not the clocks'.
+const CLOCK_TOLERANCE_MS: i64 = 2_000;
+
+fn wall_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as i64)
+        .unwrap_or_default()
+}
+
+/// What to add to a time of this device to read it on the host's clock.
+pub(crate) fn clock_offset_ms() -> i64 {
+    CLOCK_OFFSET_MS.load(Ordering::SeqCst)
+}
+
+/// Keeps the difference of the clocks from the host's time and the moments
+/// the question left and the answer came (the middle of both).
+fn note_clock(body: &Value, sent_ms: i64, received_ms: i64) {
+    let Some(host_now) = body.get("now").and_then(Value::as_i64) else {
+        return;
+    };
+    // A slow answer says little about the clocks.
+    if received_ms - sent_ms > CLOCK_TOLERANCE_MS {
+        return;
+    }
+    let offset = host_now - (sent_ms + received_ms) / 2;
+    let offset = if offset.abs() < CLOCK_TOLERANCE_MS { 0 } else { offset };
+    if CLOCK_OFFSET_MS.swap(offset, Ordering::SeqCst) != offset && offset != 0 {
+        log::warn!("[notia:client] the clock of this device differs from the host's by {offset} ms");
+    }
+}
+
 async fn check_health(app: &AppHandle) -> bool {
+    let sent_ms = wall_ms();
     match request_json(app, Method::GET, "/api/health", None, HEALTH_TIMEOUT).await {
         Ok(reply) if reply.status == 200 => {
+            note_clock(&reply.body, sent_ms, wall_ms());
             note_host(app, &reply.body);
             remember_library(app, &reply.body, "libraryId", "library");
             set_state(app, LinkState::Online, None, None);
@@ -916,6 +1192,19 @@ mod tests {
             assert_eq!(stored["panelDesplegable"]["refreshIntervalMs"], 45_000);
             assert_ne!(stored["telegram"]["enabled"], true);
 
+            // A copy waiting for the host's changes learns of one at once.
+            let first = request_json(&client, Method::GET, "/api/sync/wait?holdMs=0", None, PUSH_TIMEOUT).await.expect("revision");
+            let revision = first.body["revision"].as_u64().expect("revision number");
+            let started = Instant::now();
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_millis(200));
+                crate::sync_signal::note_change();
+            });
+            let path = format!("/api/sync/wait?after={revision}&holdMs=10000");
+            let changed = request_json(&client, Method::GET, &path, None, PUSH_TIMEOUT).await.expect("change");
+            assert_ne!(changed.body["revision"].as_u64(), Some(revision));
+            assert!(started.elapsed() < Duration::from_secs(5), "the host held the request after a change");
+
             // The sign-in of the copy asks the host when its own check fails.
             assert!(!host_accepts(&client, "Owner", "otra").await);
             assert!(host_accepts(&client, "Owner", "contraseña-1").await);
@@ -923,7 +1212,7 @@ mod tests {
             assert!(!link_view(&client).signed_in && session_credentials(&client).is_none());
         });
 
-        stop.store(true, Ordering::SeqCst);
+        stop.stop();
         let _ = std::fs::remove_dir_all(&root);
     }
 }
@@ -932,7 +1221,6 @@ mod tests {
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 pub(crate) mod test_host {
     use std::path::Path;
-    use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
 
     use crate::host::{AppContext, AppPaths, HostPorts, Manager};
@@ -940,7 +1228,7 @@ pub(crate) mod test_host {
 
     /// Starts a host whose Owner signs in with `owner` / `contraseña-1`.
     /// Returns its application, port, stop flag and library id.
-    pub(crate) fn start(root: &Path) -> (AppContext, u16, Arc<AtomicBool>, String) {
+    pub(crate) fn start(root: &Path) -> (AppContext, u16, crate::server::stop::StopSignal, String) {
         let folder = root.join("Biblioteca");
         std::fs::create_dir_all(folder.join(".notia")).expect("library folder");
         let host = crate::create_app(AppPaths::new(Some(root.join("host")), None), HostPorts::default());
@@ -953,7 +1241,7 @@ pub(crate) mod test_host {
         let tls = crate::server::tls::server_config(&root.join("tls")).expect("tls");
         let hub = host.state::<crate::server::SharedEventHub>().inner().0.clone();
         let server = Arc::new(ApiServer::new(host.clone(), hub, None, ServerKind::Host, None, None));
-        let stop = Arc::clone(&server.stop);
+        let stop = server.stop.clone();
         std::thread::spawn(move || crate::server::api::run(listener, server, tls));
         (host, port, stop, library_id)
     }

@@ -4,7 +4,8 @@ export type Unsubscribe = () => void
  * Where the backend runs for this interface:
  * - `local`: inside the same app (Tauri IPC).
  * - `remote`: a headless Notia server reached over HTTPS + WebSocket.
- * - `published`: the Task Manager publication of a host.
+ * - `published`: a publication of a host: the Task Manager, or the editor
+ *   of a public space's Owner.
  */
 export type BackendKind = 'local' | 'remote' | 'published'
 

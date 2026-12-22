@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useAppDispatch, useAppStore } from '../../../store/hooks'
 import { activateSpecialTab, GYM_WORKSPACE_TAB_PATH, HOME_WORKSPACE_TAB_PATH, setActiveTabPath } from '../../../features/documents/documentsSlice'
+import { selectWindowTabsMode } from '../../../features/ui/uiSelectors'
 import type { NotiaLibrary } from '../../../types/notia'
 import { getResumableWorkout } from '../services/gymService'
 
@@ -25,7 +26,8 @@ export function useResumeWorkout(library: NotiaLibrary | null): void {
     let cancelled = false
     void getResumableWorkout(current)
       .then((routineId) => {
-        if (cancelled || !routineId) return
+        // A window opened for other tabs keeps showing them.
+        if (cancelled || !routineId || selectWindowTabsMode(store.getState()) === 'secondary') return
         const { activeTabPath, specialTabs } = store.getState().documents
         if (activeTabPath !== null && activeTabPath !== HOME_WORKSPACE_TAB_PATH) return
         if (!specialTabs.gym) dispatch(activateSpecialTab('gym'))

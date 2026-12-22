@@ -89,3 +89,16 @@ button:disabled { opacity: 0.6; cursor: default; }
   color: var(--coral);
   font-size: 13px;
 }
+
+.where { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.where summary {
+  min-height: 40px;
+  padding: 10px 12px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.where summary span { color: var(--text); }
+.where .form { padding: 0 12px 12px; }
+.where input { background: var(--ink); }

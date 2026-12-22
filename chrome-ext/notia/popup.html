@@ -13,26 +13,8 @@
       <h1>NotIA</h1>
       <span id="library" class="muted">Hablantes de Teams en Meeting</span>
     </div>
-    <span id="state" class="pill" data-state="off">Desconectado</span>
+    <span id="state" class="pill" data-state="off">Buscando…</span>
   </header>
-
-  <form id="connect" class="form" hidden>
-    <label class="field">
-      <span>Puerto de Notia (modo Host)</span>
-      <input id="port" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="52480">
-    </label>
-    <label class="field">
-      <span>Usuario Owner</span>
-      <input id="username" autocomplete="username" spellcheck="false" required>
-    </label>
-    <label class="field">
-      <span>Contraseña del Owner</span>
-      <input id="password" type="password" autocomplete="current-password" required>
-    </label>
-    <p id="error" class="error" role="alert" hidden></p>
-    <button id="submit" type="submit" class="primary">Conectar</button>
-    <p class="muted small">Queda conectada mientras Chrome esté abierto. Notia tiene que estar en modo Host.</p>
-  </form>
 
   <section id="connected" class="form" hidden>
     <div class="row">
@@ -50,9 +32,27 @@
       </div>
     </div>
     <p class="muted small">Para nombres exactos activá los subtítulos en directo de Teams (Más → Idioma y voz → Activar subtítulos en directo).</p>
-    <button id="disconnect" type="button" class="ghost">Desconectar</button>
   </section>
+
+  <p id="error" class="error" role="alert" hidden></p>
+
+  <details id="where" class="where">
+    <summary>Computadora con Notia: <span id="where-label"></span></summary>
+    <form id="address" class="form">
+      <label class="field">
+        <span>Dirección (127.0.0.1 si Notia está en esta computadora)</span>
+        <input id="host" inputmode="url" autocomplete="off" spellcheck="false" placeholder="127.0.0.1">
+      </label>
+      <label class="field">
+        <span>Puerto de Notia (modo Host)</span>
+        <input id="port" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="52480">
+      </label>
+      <button id="submit" type="submit" class="primary">Guardar</button>
+      <p class="muted small">Sin usuario ni contraseña: funciona en esta computadora o desde otra conectada a la misma red Wi-Fi. Notia tiene que estar abierto en modo Host.</p>
+    </form>
+  </details>
 </main>
+<script src="address.js"></script>
 <script src="popup.js"></script>
 </body>
 </html>

@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use crate::error::{BackendError, BackendErrorCode};
 use crate::task_manager_tools::{
     TaskManagerContextDto, TaskManagerReadPort, TaskMutationDto, TaskPriority, TaskState,
-    TaskTicketDto, TaskTicketListRequest, TaskTicketReadRequest, TaskUpdateFieldsDto, MAX_TASK_RESULTS,
+    TaskTicketDto, TaskTicketListRequest, TaskTicketReadRequest, TaskTicketSummaryDto, TaskUpdateFieldsDto, MAX_TASK_RESULTS,
 };
 
 const STATE_NAMES: &str = "Pendiente, En progreso, Bloqueada, Finalizada o Cancelada";
@@ -37,6 +37,44 @@ pub fn ticket_list_request(payload: &Value) -> Result<TaskTicketListRequest, Bac
         BackendError::invalid_input(format!(
             "Los filtros de Task Manager no son válidos: states admite {STATE_NAMES}; priorities admite {PRIORITY_NAMES} (Atrasado son los tickets vencidos)."
         ))
+    })
+}
+
+/// Why a filtered ticket search found nothing, so «no hay» is told apart
+/// from a filter that left the tickets out: the tickets that match without
+/// the archive limit, without the priorities, or with the title prefix as
+/// words anywhere. `count` runs a search and gives its total. `None` when
+/// the search had no filter to relax.
+pub fn empty_search_note(
+    request: &TaskTicketListRequest,
+    count: impl Fn(&TaskTicketListRequest) -> Result<usize, BackendError>,
+) -> Result<Option<String>, BackendError> {
+    let mut reasons = Vec::new();
+    if !request.include_archived {
+        let archived = TaskTicketListRequest { include_archived: true, states: Vec::new(), ..request.clone() };
+        let found = count(&archived)?;
+        if found > 0 {
+            reasons.push(format!("{found} finalizado(s) o cancelado(s) sí coinciden (pedilos con includeArchived: true)"));
+        }
+    }
+    if !request.priorities.is_empty() {
+        let found = count(&TaskTicketListRequest { priorities: Vec::new(), ..request.clone() })?;
+        if found > 0 {
+            reasons.push(format!("sin el filtro de prioridad hay {found}; la prioridad «Atrasado» se marca a mano, no sale de la fecha"));
+        }
+    }
+    if !request.title_prefix.trim().is_empty() {
+        let query = format!("{} {}", request.query, request.title_prefix).trim().to_string();
+        let found = count(&TaskTicketListRequest { title_prefix: String::new(), query, ..request.clone() })?;
+        if found > 0 {
+            reasons.push(format!("{found} tienen «{}» en otra parte del texto (buscalo en query)", request.title_prefix.trim()));
+        }
+    }
+    let filtered = !request.include_archived || !request.priorities.is_empty() || !request.title_prefix.trim().is_empty();
+    Ok(match (reasons.is_empty(), filtered) {
+        (false, _) => Some(format!("Ningún ticket coincide con todos los filtros, pero {}.", reasons.join("; "))),
+        (true, true) => Some("No hay tickets que coincidan, tampoco entre los finalizados ni con los filtros relajados.".to_string()),
+        (true, false) => None,
     })
 }
 
@@ -327,27 +365,90 @@ pub fn ticket_ids_to_read(arguments: &Value) -> Result<Vec<String>, BackendError
 /// instead of failing the others.
 pub fn read_tickets_by_id(port: &dyn TaskManagerReadPort, context: &TaskManagerContextDto, arguments: &Value) -> Result<Value, BackendError> {
     let include_archived = arguments.get("includeArchived").and_then(Value::as_bool).unwrap_or(true);
-    let mut tickets = Vec::new();
-    let mut not_read = Vec::new();
-    for ticket_id in ticket_ids_to_read(arguments)? {
-        let request = TaskTicketReadRequest {
+    let read = |ticket_id: &str| {
+        port.read_ticket(&TaskTicketReadRequest {
             context: context.clone(),
-            ticket_id: ticket_id.clone(),
+            ticket_id: ticket_id.to_string(),
             include_archived,
             subtask_offset: 0,
             subtask_limit: MAX_TASK_RESULTS,
             comment_offset: 0,
             comment_limit: MAX_TASK_RESULTS,
-        };
-        match port.read_ticket(&request) {
+        })
+    };
+    let mut tickets = Vec::new();
+    let mut not_read = Vec::new();
+    let mut known: Option<Vec<TaskTicketSummaryDto>> = None;
+    for ticket_id in ticket_ids_to_read(arguments)? {
+        match read(&ticket_id) {
             Ok(ticket) => tickets.push(ticket),
-            Err(error) if matches!(error.code, BackendErrorCode::NotFound | BackendErrorCode::Forbidden | BackendErrorCode::InvalidInput) => {
+            Err(error) if error.code == BackendErrorCode::NotFound => {
+                // A cut id (or the title) of one ticket reads that ticket;
+                // otherwise the ids that start like it are suggested.
+                let all = known.get_or_insert_with(|| every_ticket(port, context));
+                let candidates = id_candidates(all, &ticket_id);
+                match candidates.as_slice() {
+                    [only] => match read(&only.ticket_id) {
+                        Ok(ticket) => tickets.push(ticket),
+                        Err(error) => not_read.push(json!({ "ticketId": ticket_id, "error": error.message })),
+                    },
+                    [] => not_read.push(json!({ "ticketId": ticket_id, "error": format!("{} No hay un ticket cuyo id empiece así: buscalo con search_task_tickets.", error.message) })),
+                    several => not_read.push(json!({
+                        "ticketId": ticket_id,
+                        "error": "El id está incompleto y coincide con varios tickets: usá el id completo.",
+                        "candidates": several.iter().take(5).map(|ticket| json!({ "ticketId": ticket.ticket_id, "title": ticket.title })).collect::<Vec<_>>(),
+                    })),
+                }
+            }
+            Err(error) if matches!(error.code, BackendErrorCode::Forbidden | BackendErrorCode::InvalidInput) => {
                 not_read.push(json!({ "ticketId": ticket_id, "error": error.message }))
             }
             Err(error) => return Err(error),
         }
     }
     Ok(json!({ "tickets": tickets, "notRead": not_read }))
+}
+
+/// Every ticket within reach, archived ones too (a bounded number of pages).
+fn every_ticket(port: &dyn TaskManagerReadPort, context: &TaskManagerContextDto) -> Vec<TaskTicketSummaryDto> {
+    const MAX_PAGES: usize = 40;
+    let mut all = Vec::new();
+    for _ in 0..MAX_PAGES {
+        let Ok(page) = port.list_tickets(&TaskTicketListRequest {
+            context: context.clone(),
+            board_id: None,
+            states: Vec::new(),
+            priorities: Vec::new(),
+            query: String::new(),
+            title_prefix: String::new(),
+            include_archived: true,
+            offset: all.len(),
+            limit: MAX_TASK_RESULTS,
+        }) else {
+            break;
+        };
+        let more = page.has_more && !page.items.is_empty();
+        all.extend(page.items);
+        if !more {
+            break;
+        }
+    }
+    all
+}
+
+/// The tickets a wrong id may mean: those whose id starts with it (at least
+/// 4 characters), or whose title is it.
+fn id_candidates<'a>(tickets: &'a [TaskTicketSummaryDto], given: &str) -> Vec<&'a TaskTicketSummaryDto> {
+    let given = given.trim();
+    let lowered = given.to_lowercase();
+    let by_title = tickets.iter().filter(|ticket| crate::text_search::fold(&ticket.title) == crate::text_search::fold(given)).collect::<Vec<_>>();
+    if !by_title.is_empty() {
+        return by_title;
+    }
+    if given.chars().count() < 4 {
+        return Vec::new();
+    }
+    tickets.iter().filter(|ticket| ticket.ticket_id.to_lowercase().starts_with(&lowered)).collect()
 }
 
 #[cfg(test)]
@@ -425,6 +526,22 @@ Nada más.
         assert_eq!(request.priorities, [TaskPriority::Urgent, TaskPriority::Overdue]);
         let wrong = ticket_list_request(&json!({ "context": context, "states": ["Vencido"] })).expect_err("unknown");
         assert!(wrong.message.contains("Atrasado son los tickets vencidos"), "{}", wrong.message);
+    }
+
+    /// «titlePrefix Seguimiento devuelve 0» (2026-11-23): the only
+    /// «Seguimiento» ticket was finished. The empty answer says so.
+    #[test]
+    fn an_empty_search_says_which_filter_left_the_tickets_out() {
+        let context = json!({ "libraryId": "library", "libraryUserId": "owner" });
+        let request = ticket_list_request(&json!({ "context": context, "states": ["Pendiente"], "titlePrefix": "Seguimiento" })).expect("request");
+        let note = empty_search_note(&request, |relaxed| Ok(usize::from(relaxed.include_archived && relaxed.states.is_empty())))
+            .expect("note")
+            .expect("filtered");
+        assert!(note.contains("1 finalizado(s) o cancelado(s) sí coinciden"), "{note}");
+        let nothing = empty_search_note(&request, |_| Ok(0)).expect("note").expect("filtered");
+        assert!(nothing.starts_with("No hay tickets que coincidan"), "{nothing}");
+        let archived = TaskTicketListRequest { include_archived: true, title_prefix: String::new(), ..request };
+        assert_eq!(empty_search_note(&archived, |_| Ok(0)).expect("note"), None);
     }
     use super::*;
 

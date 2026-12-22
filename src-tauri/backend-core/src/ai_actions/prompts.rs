@@ -40,6 +40,46 @@ pub struct ScheduledActionPrompt {
     /// What its last runs sent, newest first.
     #[serde(default)]
     pub recent_messages: Vec<String>,
+    /// When its previous run ended («hoy 14:00»), so this one looks at what
+    /// changed since then instead of sweeping everything again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_run: Option<String>,
+    /// What the other actions sent today («09:00 «Saludo»: …»), oldest
+    /// first, so a review does not repeat a notice another one gave.
+    #[serde(default)]
+    pub sent_today: Vec<String>,
+}
+
+/// Messages the other actions sent today (`runs` oldest first, finished
+/// today), as «HH:MM «acción»: texto»; silent runs are skipped.
+pub fn sent_today(runs: &[AiActionRun], action_id: Option<&str>, zone: &jiff::tz::TimeZone) -> Vec<String> {
+    let mut sent = runs
+        .iter()
+        .filter(|run| run.status == RunStatus::Success && (action_id.is_none() || run.action_id.as_deref() != action_id))
+        .filter_map(|run| {
+            let summary = run.output_summary.as_deref().filter(|summary| !summary.trim().is_empty() && *summary != SILENT_SUMMARY)?;
+            let time = jiff::Timestamp::from_millisecond(run.finished_at_ms?).ok()?.to_zoned(zone.clone()).strftime("%H:%M").to_string();
+            Some(format!("{time} «{}»: {summary}", bounded(&run.action_name, 80)))
+        })
+        .collect::<Vec<_>>();
+    // The newest ones, if the day was long.
+    if sent.len() > MAX_SENT_TODAY {
+        sent.drain(..sent.len() - MAX_SENT_TODAY);
+    }
+    sent
+}
+
+/// Messages of other actions a run reads.
+const MAX_SENT_TODAY: usize = 12;
+
+/// When the previous finished run of an action ended (`runs` oldest first),
+/// as «hoy 14:00»; `None` for its first run.
+pub fn previous_run(runs: &[AiActionRun], current_run_id: &str, zone: &jiff::tz::TimeZone, today: jiff::civil::Date) -> Option<String> {
+    runs.iter()
+        .rev()
+        .filter(|run| run.id != current_run_id && run.status == RunStatus::Success)
+        .find_map(|run| run.finished_at_ms)
+        .map(|ms| super::labels::next_label(zone, ms, today))
 }
 
 /// What the last runs of an action sent (`runs` oldest first, as stored),
@@ -68,7 +108,8 @@ pub fn action_guidance(action: &ScheduledActionPrompt) -> String {
             action.name, action.when
         ),
         "Usá tus reglas, tu memoria, tus pensamientos y tus herramientas como en cualquier pedido del Owner.".to_string(),
-        "Tu respuesta final es el mensaje que le llega por Telegram: breve, directo y en Markdown simple (**negrita**, listas con guiones), nunca en HTML.".to_string(),
+        "Tu respuesta final es el mensaje que le llega por Telegram: breve, directo y en Markdown simple, nunca en HTML.".to_string(),
+        "Respetá el largo, el tono y el formato que pide el prompt: si pide una o dos líneas o un máximo de caracteres, cumplilo; si no pide negritas, listas ni emoji, no los uses. Revisá tu texto contra esas pautas antes de terminar.".to_string(),
     ];
     match action.kind {
         AiActionKind::Reminder => lines.push(
@@ -90,6 +131,17 @@ pub fn action_guidance(action: &ScheduledActionPrompt) -> String {
 ")
         ));
     }
+    if !action.sent_today.is_empty() {
+        lines.push(format!(
+            "Lo que ya le mandaron hoy otras acciones (hora, acción y mensaje). No repitas esos avisos, recordatorios ni propuestas salvo que haya novedades:\n{}",
+            action.sent_today.iter().map(|message| format!("- {message}")).collect::<Vec<_>>().join("\n")
+        ));
+    }
+    if let Some(previous) = action.previous_run.as_deref() {
+        lines.push(format!(
+            "La ejecución anterior de esta acción terminó {previous}. Mirá sobre todo lo que cambió desde entonces (correos que llegaron después, eventos o vencimientos nuevos o que se acercan, tareas que cambiaron): lo que ya estaba entonces y no cambió ya lo evaluó esa ejecución, así que no lo vuelvas a informar ni a analizar en detalle. Los correos de promociones, redes sociales o newsletters que ya estaban no son novedad aunque sigan sin leer."
+        ));
+    }
     lines.push(PENDING_PROPOSALS.to_string());
     lines.push("Antes de terminar, guardá con add_agent_thought lo que hiciste o decidiste, así la próxima ejecución no repite lo mismo.".to_string());
     if action.test {
@@ -106,6 +158,47 @@ pub fn action_request(name: &str, prompt: &str, now_label: &str, test: bool) -> 
 
 /// Whether the answer of a run is silence: nothing is sent. A reminder
 /// always writes.
+/// What the agent reads of the workflow an action ran before its prompt.
+pub fn workflow_section(view: &crate::workflows::run::RunView, output: Option<&serde_json::Map<String, serde_json::Value>>) -> String {
+    use crate::workflows::run::RunStatus;
+    let status = match view.status {
+        RunStatus::Completed => "terminó bien".to_string(),
+        RunStatus::Stopped => format!("se detuvo a propósito: {}", view.stop_reason.as_deref().unwrap_or("sin motivo")),
+        _ => format!("falló: {}", view.error.as_deref().unwrap_or("sin detalle")),
+    };
+    let mut text = format!("Antes de este pedido, Notia corrió el workflow «{}» (corrida {}): {status}.", view.workflow, view.id);
+    if let Some(output) = output {
+        let json = serde_json::to_string_pretty(&serde_json::Value::Object(output.clone())).unwrap_or_default();
+        let json = if json.chars().count() > 12_000 { format!("{}…", json.chars().take(12_000).collect::<String>()) } else { json };
+        text.push_str(&format!(" Su salida:\n```json\n{json}\n```"));
+    }
+    if view.status != RunStatus::Completed {
+        text.push_str(" Contale al Owner qué pasó.");
+    }
+    text
+}
+
+/// The run's summary in the action's history: the workflow, its run and
+/// how it ended.
+pub fn workflow_summary(view: &crate::workflows::run::RunView) -> String {
+    let short = view.id.chars().take(8).collect::<String>();
+    let detail = match (&view.stop_reason, &view.error) {
+        (Some(reason), _) => format!(": {reason}"),
+        (None, Some(error)) => format!(": {error}"),
+        _ => String::new(),
+    };
+    bounded(&format!("Workflow {} · corrida {short} · {}{detail}", view.workflow, view.status.label().to_lowercase()), MAX_SUMMARY_CHARS)
+}
+
+/// The fixed message of an action without a prompt whose workflow failed.
+pub fn workflow_failure_message(action: &str, view: &crate::workflows::run::RunView) -> String {
+    format!(
+        "**La acción «{action}» no pudo terminar.** El workflow {} falló: {}",
+        view.workflow,
+        view.error.as_deref().unwrap_or("sin detalle")
+    )
+}
+
 pub fn is_silent(kind: AiActionKind, answer: &str) -> bool {
     kind != AiActionKind::Reminder && crate::agent_autonomy::is_silent(answer)
 }

@@ -57,7 +57,7 @@ export function parseSpeechCapabilities(value: unknown): SpeechCapabilities {
   const platform = value.platform
   const permission = value.permission
   const unavailableReason = value.unavailableReason
-  if (!['windows', 'android', 'other'].includes(String(platform))) {
+  if (!['windows', 'android', 'linux', 'other'].includes(String(platform))) {
     throw new Error('Plataforma de voz invalida.')
   }
   if (!['granted', 'denied', 'prompt', 'unavailable'].includes(String(permission))) {

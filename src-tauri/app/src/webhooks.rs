@@ -10,8 +10,7 @@
 //! Owner lets the network call it.
 
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -23,20 +22,27 @@ use crate::backend::{BackendError, BackendErrorCode};
 use crate::host::{AppHandle, Manager};
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod batch;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod listener;
+
+/// Android and clients never listen (see `is_supported`).
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod batch {
+    pub(crate) struct Batch;
+}
 
 /// Android and clients never listen (see `is_supported`).
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod listener {
     use std::net::TcpListener;
-    use std::sync::atomic::AtomicBool;
 
     use crate::host::AppHandle;
 
     #[derive(Debug, Default)]
     pub(super) struct Rates;
 
-    pub(super) fn accept(_listener: TcpListener, _app: &AppHandle, _library_id: &str, _stop: &AtomicBool) {}
+    pub(super) fn accept(_listener: TcpListener, _app: &AppHandle, _library_id: &str, _stop: &crate::server::stop::StopSignal) {}
 
     pub(super) fn network_urls(_port: u16) -> Vec<String> {
         Vec::new()
@@ -61,14 +67,14 @@ struct Target {
 
 struct Listener {
     target: Target,
-    stop: Arc<AtomicBool>,
+    stop: crate::server::stop::StopSignal,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Listener {
     /// Stops accepting and waits for the port to be free.
     fn stop(mut self) {
-        self.stop.store(true, Ordering::SeqCst);
+        self.stop.stop();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -85,6 +91,9 @@ pub(crate) struct WebhookState {
     calls: Mutex<CallHistory>,
     #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
     rates: Mutex<listener::Rates>,
+    /// Calls of a burst waiting to run together, by library and action.
+    #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+    batches: Mutex<std::collections::HashMap<String, batch::Batch>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -131,10 +140,7 @@ pub(crate) fn init() -> crate::host::plugin::TauriPlugin<crate::host::Wry> {
     crate::host::plugin::Builder::new("webhook-endpoint")
         .setup(|app, _api| {
             let app = app.clone();
-            let _ = std::thread::Builder::new().name("notia-webhook-supervisor".into()).spawn(move || loop {
-                std::thread::sleep(SUPERVISOR_INTERVAL);
-                reconcile(&app);
-            });
+            crate::host::async_runtime::every("webhook-supervisor", SUPERVISOR_INTERVAL, SUPERVISOR_INTERVAL, move || reconcile(&app));
             Ok(())
         })
         .build()
@@ -187,11 +193,11 @@ fn reconcile(app: &AppHandle) {
     match TcpListener::bind(SocketAddr::from((host, target.port))) {
         Ok(listener) => {
             failure.take();
-            let stop = Arc::new(AtomicBool::new(false));
+            let stop = crate::server::stop::StopSignal::default();
             let thread = std::thread::Builder::new().name("notia-webhook".into()).spawn({
                 let app = app.clone();
                 let library_id = target.library_id.clone();
-                let stop = Arc::clone(&stop);
+                let stop = stop.clone();
                 move || listener::accept(listener, &app, &library_id, &stop)
             });
             match thread {
@@ -222,16 +228,22 @@ pub(crate) fn listening_port(app: &AppHandle) -> Option<u16> {
 // Calls (the HTTP part is in `listener`)
 // ---------------------------------------------------------------------------
 
-pub(crate) fn mark_running(app: &AppHandle, call_id: &str) {
-    lock(&app.state::<WebhookState>().calls).mark_running(call_id);
-}
-
-pub(crate) fn finish_call(app: &AppHandle, call_id: &str, outcome: Result<String, String>) {
+pub(crate) fn mark_running(app: &AppHandle, call_ids: &[String]) {
     let state = app.state::<WebhookState>();
     let mut calls = lock(&state.calls);
-    if let Some(call) = calls.finish(call_id, outcome) {
-        if call.status == CallStatus::Failed {
-            log::error!("[notia:webhook] una llamada de «{}» no terminó", call.action);
+    for call_id in call_ids {
+        calls.mark_running(call_id);
+    }
+}
+
+pub(crate) fn finish_call(app: &AppHandle, call_ids: &[String], outcome: Result<String, String>) {
+    let state = app.state::<WebhookState>();
+    let mut calls = lock(&state.calls);
+    for call_id in call_ids {
+        if let Some(call) = calls.finish(call_id, outcome.clone()) {
+            if call.status == CallStatus::Failed {
+                log::error!("[notia:webhook] una llamada de «{}» no terminó", call.action);
+            }
         }
     }
 }

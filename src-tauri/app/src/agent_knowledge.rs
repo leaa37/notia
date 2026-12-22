@@ -1,6 +1,6 @@
 //! Background knowledge tasks: naming a new chat after its first turn,
 //! organizing the agent files (`rules.md`, `memory.md`, `thoughts.md`,
-//! `biography.md`, `talk.md`, `people.md`) together, in one model call,
+//! `biography.md`, `talk.md`, `people.md`, `words.md`) together, in one model call,
 //! each time one of them changes, in the periodic review and when one is
 //! full. Prompts and parsing live in `backend_core::agent_knowledge`. The
 //! agent itself saves to them with its `add_agent_*` tools and the
@@ -130,8 +130,8 @@ pub(crate) fn schedule_reflection(app: &AppHandle, library_id: &str, idempotency
     let library_id = library_id.to_string();
     std::thread::spawn(move || match reflect(&app, &library_id, &transcript) {
         Ok(added) => log::info!(
-            "[notia:memory] reflexión: {} memorias, {} pensamientos, {} datos de biografía, {} rasgos de habla, {} personas y {} mejoras nuevos",
-            added[0], added[1], added[2], added[3], added[4], added[5]
+            "[notia:memory] reflexión: {} memorias, {} pensamientos, {} datos de biografía, {} rasgos de habla, {} personas, {} palabras y {} mejoras nuevos",
+            added[0], added[1], added[2], added[3], added[4], added[5], added[6]
         ),
         Err(error) => log::error!("[notia:memory] no se pudo reflexionar sobre el turno: {:?}", error.code),
     });
@@ -148,9 +148,9 @@ fn biography_text(biography: &crate::backend::agent_workspace::Biography) -> Str
 }
 
 /// Asks the model what the turn taught and saves it. Returns how many
-/// memories, thoughts, facts of the biography, traits of talk, people and
-/// improvements it added.
-fn reflect(app: &AppHandle, library_id: &str, transcript: &str) -> Result<[usize; 6], BackendError> {
+/// memories, thoughts, facts of the biography, traits of talk, people,
+/// words and improvements it added.
+fn reflect(app: &AppHandle, library_id: &str, transcript: &str) -> Result<[usize; 7], BackendError> {
     let files = crate::agent_workspace::agent_files(app, library_id)?;
     let improvements = crate::agent_workspace::improvements(app, library_id)?;
     let biography = biography_text(&files.biography);
@@ -161,12 +161,13 @@ fn reflect(app: &AppHandle, library_id: &str, transcript: &str) -> Result<[usize
         biography: &biography,
         talk: &files.talk,
         people: &files.people,
+        words: &files.words,
         improvements: &improvements,
     };
     let (system, user) = knowledge::reflection_messages(transcript, known, &now);
     let answer = crate::backend_runtime::complete_text(app, library_id, &system, &user, ORGANIZE_TIMEOUT)?;
     let Some(reflection) = knowledge::parse_reflection(&answer) else {
-        return Ok([0; 6]);
+        return Ok([0; 7]);
     };
     let lists = [
         (AgentItem::Memory, &reflection.memories, "memoria"),
@@ -174,8 +175,9 @@ fn reflect(app: &AppHandle, library_id: &str, transcript: &str) -> Result<[usize
         (AgentItem::Biography, &reflection.biography, "biografía"),
         (AgentItem::Talk, &reflection.talk, "forma de hablar"),
         (AgentItem::Person, &reflection.people, "personas"),
+        (AgentItem::Word, &reflection.words, "palabras"),
     ];
-    let mut added = [0; 5];
+    let mut added = [0; 6];
     for (index, (item, values, file)) in lists.into_iter().enumerate() {
         for value in values {
             match crate::agent_workspace::append_agent_item(app, library_id, item, value) {
@@ -197,7 +199,7 @@ fn reflect(app: &AppHandle, library_id: &str, transcript: &str) -> Result<[usize
             Err(error) => log::error!("[notia:memory] una mejora de la reflexión no se guardó: {:?}", error.code),
         }
     }
-    Ok([added[0], added[1], added[2], added[3], added[4], improved])
+    Ok([added[0], added[1], added[2], added[3], added[4], added[5], improved])
 }
 
 /// Saves a thought Notia keeps by itself (for example, a message it sent)

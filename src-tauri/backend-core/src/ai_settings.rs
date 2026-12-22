@@ -1,9 +1,13 @@
 //! AI provider preferences and model capabilities.
 //!
-//! The settings screen sends what the person typed; this module normalizes
-//! it (endpoint, model, thinking), describes what each model can do from the
-//! provider's capabilities (with name-based hints where the provider does
-//! not report them) and holds the prompts of the one-shot AI tasks.
+//! Notia's AI runs on Ollama (local or Cloud, the default) or on OpenCode
+//! Go; the library keeps the credential and the models of both and
+//! `provider` says which one answers. The settings screen sends what the
+//! person typed; this module normalizes it (provider, endpoint, models,
+//! thinking), describes what each Ollama model can do from the provider's
+//! capabilities (with name-based hints where the provider does not report
+//! them; OpenCode Go's come from its model list) and holds the prompts of
+//! the one-shot AI tasks.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -11,6 +15,10 @@ use serde_json::Value;
 use crate::error::BackendError;
 
 pub const DEFAULT_OLLAMA_URL: &str = "https://ollama.com";
+
+/// OpenCode Go's inference API: chat at `/openai/v1/chat/completions`,
+/// models at `/v1/models`, the plan's usage at `/v1/usage`.
+pub const OPENCODE_GO_URL: &str = "https://opencode.ai/inference/go";
 
 /// Endpoints of older versions that meant "use the default provider".
 const LEGACY_DEFAULT_URLS: [&str; 5] = [
@@ -44,10 +52,51 @@ fn default_true() -> bool {
     true
 }
 
-/// Provider preferences as the settings screen edits them.
+/// Who answers the AI's calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AiProvider {
+    /// Ollama, on this network or Cloud.
+    #[default]
+    Ollama,
+    /// OpenCode Go (opencode.ai).
+    OpenCode,
+}
+
+impl AiProvider {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ollama => "ollama",
+            Self::OpenCode => "opencode",
+        }
+    }
+
+    /// The provider's name, for the messages the person reads.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ollama => "Ollama",
+            Self::OpenCode => "OpenCode Go",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "ollama" => Some(Self::Ollama),
+            "opencode" => Some(Self::OpenCode),
+            _ => None,
+        }
+    }
+}
+
+/// Provider preferences as the settings screen edits them. The names are
+/// the library configuration's: `apiKey`, `selectedModel` and `imageModel`
+/// are Ollama's, the `opencode…` ones OpenCode Go's.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiSettingsInput {
+    /// Who answers; without one, see [`AiSettingsInput::provider`].
+    #[serde(default, deserialize_with = "lenient_provider", skip_serializing_if = "Option::is_none")]
+    pub provider: Option<AiProvider>,
     #[serde(default)]
     pub ollama_url: String,
     #[serde(default)]
@@ -57,6 +106,18 @@ pub struct AiSettingsInput {
     /// Model that reads the images; empty means the selected one.
     #[serde(default)]
     pub image_model: String,
+    #[serde(default)]
+    pub opencode_api_key: String,
+    #[serde(default)]
+    pub opencode_model: String,
+    /// Model of OpenCode Go's calls that carry images; empty uses
+    /// `opencode_model`.
+    #[serde(default)]
+    pub opencode_image_model: String,
+    /// Model of OpenCode Go's routing call, the first one of each turn;
+    /// empty uses `opencode_model`.
+    #[serde(default)]
+    pub opencode_routing_model: String,
     #[serde(default = "default_true")]
     pub thinking_enabled: bool,
     #[serde(default, deserialize_with = "lenient_thinking_level")]
@@ -64,21 +125,36 @@ pub struct AiSettingsInput {
 }
 
 fn lenient_thinking_level<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<ThinkingLevel, D::Error> {
-    let value = Value::deserialize(deserializer)?;
-    Ok(match value.as_str() {
+    Ok(thinking_level(Some(&Value::deserialize(deserializer)?)))
+}
+
+fn lenient_provider<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<AiProvider>, D::Error> {
+    Ok(Value::deserialize(deserializer)?.as_str().and_then(AiProvider::parse))
+}
+
+/// A stored thinking level; anything unknown is medium.
+fn thinking_level(value: Option<&Value>) -> ThinkingLevel {
+    match value.and_then(Value::as_str) {
         Some("low") => ThinkingLevel::Low,
         Some("high") => ThinkingLevel::High,
         _ => ThinkingLevel::Medium,
-    })
+    }
 }
 
-/// Normalized provider preferences.
+/// Normalized preferences of the provider that answers: its credential and
+/// its models.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AiSettings {
+    pub provider: AiProvider,
+    /// Whether someone chose `provider`; otherwise it is only the default.
+    pub provider_chosen: bool,
+    /// Endpoint of Ollama; OpenCode Go's is [`OPENCODE_GO_URL`].
     pub ollama_url: String,
     pub api_key: String,
     pub selected_model: String,
     pub image_model: String,
+    /// Model of the routing call (OpenCode Go); empty uses `selected_model`.
+    pub routing_model: String,
     pub thinking_enabled: bool,
     pub thinking_level: ThinkingLevel,
 }
@@ -88,7 +164,71 @@ impl AiSettings {
     pub fn separate_image_model(&self) -> Option<&str> {
         separate_image_model(&self.selected_model, &self.image_model)
     }
+
+    /// What the window left empty, taken from the `ia` section of the
+    /// library configuration: the window may not have read it yet (a copy
+    /// that just synced) and Rust owns the configuration. A window without
+    /// provider, key or model takes the library's preferences whole. One
+    /// that chose its provider takes only what the library has for that
+    /// one: the library may still have the other stored. For OpenCode Go,
+    /// which needs both, a missing key is the library's, and so are the
+    /// models (general, images and routing), which were chosen together.
+    pub fn completed_from_library(&self, ia: &Value) -> AiSettings {
+        let library = AiSettingsInput::from_library(ia);
+        let empty = self.api_key.is_empty() && self.selected_model.is_empty();
+        if empty && !self.provider_chosen {
+            return AiSettings { thinking_enabled: self.thinking_enabled, thinking_level: self.thinking_level, ..library.normalize() };
+        }
+        let mut settings = self.clone();
+        if self.provider == AiProvider::OpenCode || empty {
+            let library = library.normalize_for(self.provider);
+            if settings.ollama_url == DEFAULT_OLLAMA_URL {
+                settings.ollama_url = library.ollama_url;
+            }
+            if settings.api_key.is_empty() {
+                settings.api_key = library.api_key;
+            }
+            if settings.selected_model.is_empty() {
+                settings.selected_model = library.selected_model;
+                settings.image_model = library.image_model;
+                settings.routing_model = library.routing_model;
+            }
+        }
+        settings
+    }
+
+    /// Whether the window sent everything a call needs. A local Ollama
+    /// takes no key.
+    pub fn is_complete(&self) -> bool {
+        !self.selected_model.is_empty() && (self.provider == AiProvider::Ollama || !self.api_key.is_empty())
+    }
 }
+
+/// Model of one call to OpenCode Go: `image` when the call carries images
+/// and one is set, `general` otherwise. (With Ollama the image model
+/// describes the images to the general one: see [`separate_image_model`].)
+pub fn model_for_call<'a>(general: &'a str, image: &'a str, has_images: bool) -> &'a str {
+    if has_images && !image.trim().is_empty() {
+        image.trim()
+    } else {
+        general
+    }
+}
+
+/// Model of the routing call, the first one of each turn: the routing model
+/// when one is set, the general one otherwise. A routing call with images
+/// goes to the image model instead (see [`model_for_call`]).
+pub fn routing_model<'a>(general: &'a str, routing: &'a str) -> &'a str {
+    if routing.trim().is_empty() {
+        general
+    } else {
+        routing.trim()
+    }
+}
+
+/// Temperature of a classification call (the routing call): low, so the
+/// same message gets the same route.
+pub const CLASSIFYING_TEMPERATURE: f64 = 0.1;
 
 /// `image_model` when it is set and differs from `selected_model`: images
 /// then go to it and the selected model gets what it read from them.
@@ -106,12 +246,62 @@ pub const IMAGE_READER_PROMPT: &str = "Sos el lector de imágenes de un asistent
 No respondas ni resuelvas ningún pedido: solo describí. Escribí en español.";
 
 impl AiSettingsInput {
+    /// The `ia` section of a library configuration, as preferences: field
+    /// by field, so one value of the wrong type loses only that field.
+    /// Older files used `baseUrl` and `model` for Ollama.
+    pub fn from_library(ia: &Value) -> Self {
+        let text = |keys: &[&str]| {
+            keys.iter().find_map(|key| ia.get(*key).and_then(Value::as_str)).unwrap_or_default().to_string()
+        };
+        Self {
+            provider: ia.get("provider").and_then(Value::as_str).and_then(AiProvider::parse),
+            ollama_url: text(&["ollamaUrl", "baseUrl"]),
+            api_key: text(&["apiKey"]),
+            selected_model: text(&["selectedModel", "model"]),
+            image_model: text(&["imageModel"]),
+            opencode_api_key: text(&["opencodeApiKey"]),
+            opencode_model: text(&["opencodeModel"]),
+            opencode_image_model: text(&["opencodeImageModel"]),
+            opencode_routing_model: text(&["opencodeRoutingModel"]),
+            thinking_enabled: ia.get("thinkingEnabled").and_then(Value::as_bool) != Some(false),
+            thinking_level: thinking_level(ia.get("thinkingLevel")),
+        }
+    }
+
+    /// Who answers: the chosen provider or, without a choice, Ollama,
+    /// unless the library only has OpenCode Go set up (a library of the
+    /// versions that had no other provider).
+    pub fn provider(&self) -> AiProvider {
+        let has = |value: &str| !value.trim().is_empty();
+        self.provider.unwrap_or(if has(&self.opencode_api_key) && !has(&self.api_key) && !has(&self.selected_model) {
+            AiProvider::OpenCode
+        } else {
+            AiProvider::Ollama
+        })
+    }
+
+    /// The preferences of the provider that answers.
     pub fn normalize(&self) -> AiSettings {
+        AiSettings { provider_chosen: self.provider.is_some(), ..self.normalize_for(self.provider()) }
+    }
+
+    /// The preferences of `provider`, chosen or not.
+    pub fn normalize_for(&self, provider: AiProvider) -> AiSettings {
+        let trimmed = |value: &str| value.trim().to_string();
+        let (api_key, selected_model, image_model, routing_model) = match provider {
+            AiProvider::Ollama => (&self.api_key, &self.selected_model, &self.image_model, ""),
+            AiProvider::OpenCode => {
+                (&self.opencode_api_key, &self.opencode_model, &self.opencode_image_model, self.opencode_routing_model.as_str())
+            }
+        };
         AiSettings {
+            provider,
+            provider_chosen: true,
             ollama_url: normalize_ollama_url(&self.ollama_url),
-            api_key: self.api_key.trim().to_string(),
-            selected_model: self.selected_model.trim().to_string(),
-            image_model: self.image_model.trim().to_string(),
+            api_key: trimmed(api_key),
+            selected_model: trimmed(selected_model),
+            image_model: trimmed(image_model),
+            routing_model: trimmed(routing_model),
             thinking_enabled: self.thinking_enabled,
             thinking_level: self.thinking_level,
         }
@@ -182,43 +372,25 @@ pub struct AiModelOptionDto {
     pub supports_tools: bool,
 }
 
-/// How much to trust the capabilities a provider reports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CapabilitySource {
-    /// The provider's list is complete (Android bridge): nothing is guessed.
-    Exact,
-    /// The provider may omit capabilities (desktop Ollama and Ollama Cloud):
-    /// name hints complete them.
-    Partial,
-}
-
-/// Model option from the provider's capabilities; `None` when they could not
-/// be read.
-pub fn model_option(name: &str, capabilities: Option<&[String]>, source: CapabilitySource) -> AiModelOptionDto {
+/// Model option from the capabilities Ollama reports, completed by the
+/// model's name: it may omit some. `None` when they could not be read.
+pub fn model_option(name: &str, capabilities: Option<&[String]>) -> AiModelOptionDto {
     let has = |capability: &str| capabilities.is_some_and(|list| list.iter().any(|item| item == capability));
-    match source {
-        CapabilitySource::Exact => AiModelOptionDto {
-            name: name.to_string(),
-            supports_thinking: has("thinking"),
-            supports_thinking_levels: false,
-            supports_vision: has("vision"),
-            supports_tools: has("tools"),
-        },
-        CapabilitySource::Partial => AiModelOptionDto {
-            name: name.to_string(),
-            supports_thinking: has("thinking") || likely_thinking(name),
-            supports_thinking_levels: supports_thinking_levels(name),
-            supports_vision: has("vision") || likely_vision(name),
-            supports_tools: has("tools") || likely_tools(name),
-        },
+    AiModelOptionDto {
+        name: name.to_string(),
+        supports_thinking: has("thinking") || likely_thinking(name),
+        supports_thinking_levels: supports_thinking_levels(name),
+        supports_vision: has("vision") || likely_vision(name),
+        supports_tools: has("tools") || likely_tools(name),
     }
 }
 
-/// Value of Ollama's `think` field for a model.
+/// Value of the `think` field for a model. OpenCode Go takes the level
+/// always: it picks the nearest effort each model has.
 pub fn think_value(settings: &AiSettings, model: &str) -> Value {
     if !settings.thinking_enabled {
         Value::Bool(false)
-    } else if supports_thinking_levels(model) {
+    } else if settings.provider == AiProvider::OpenCode || supports_thinking_levels(model) {
         Value::String(settings.thinking_level.as_str().to_string())
     } else {
         Value::Bool(true)
@@ -248,7 +420,7 @@ pub fn resolve_model(settings: &AiSettings, available: &[String]) -> Result<Stri
         .filter(|name| !name.is_empty())
         .min()
         .map(str::to_string)
-        .ok_or_else(|| BackendError::invalid_input("No hay modelos disponibles en Ollama."))
+        .ok_or_else(|| BackendError::invalid_input(format!("No hay modelos disponibles en {}.", settings.provider.label())))
 }
 
 /// Context tokens reserved for the task's answer, over the prompt. The
@@ -400,13 +572,13 @@ mod tests {
     }
 
     #[test]
-    fn capabilities_are_exact_on_android_and_completed_by_hints_elsewhere() {
+    fn capabilities_are_completed_by_the_name_of_the_model() {
         let reported = vec!["tools".to_string()];
-        let exact = model_option("qwen3.5:9b", Some(&reported), CapabilitySource::Exact);
-        assert!(exact.supports_tools && !exact.supports_vision && !exact.supports_thinking);
-        let partial = model_option("qwen3.5:9b", Some(&reported), CapabilitySource::Partial);
+        let partial = model_option("qwen3.5:9b", Some(&reported));
         assert!(partial.supports_tools && partial.supports_vision && partial.supports_thinking);
-        let unknown = model_option("gpt-oss:20b", None, CapabilitySource::Partial);
+        let plain = model_option("modelo-propio", Some(&reported));
+        assert!(plain.supports_tools && !plain.supports_vision && !plain.supports_thinking);
+        let unknown = model_option("gpt-oss:20b", None);
         assert!(unknown.supports_thinking_levels);
     }
 
@@ -449,5 +621,91 @@ mod tests {
         assert_eq!(resolve_model(&settings, &[]).unwrap(), "c");
         settings.selected_model.clear();
         assert!(resolve_model(&settings, &[]).is_err());
+    }
+
+    #[test]
+    fn calls_with_images_and_the_routing_call_use_their_own_models() {
+        assert_eq!(model_for_call("qwen3", "gemma4", true), "gemma4");
+        assert_eq!(model_for_call("qwen3", "gemma4", false), "qwen3");
+        assert_eq!(model_for_call("qwen3", " ", true), "qwen3");
+        assert_eq!(routing_model("qwen3", "qwen3:4b"), "qwen3:4b");
+        assert_eq!(routing_model("qwen3", ""), "qwen3");
+    }
+
+    /// The library keeps both providers and only the chosen one answers;
+    /// one that never chose stays on Ollama.
+    #[test]
+    fn the_chosen_provider_brings_its_own_credential_and_models() {
+        let ia = serde_json::json!({
+            "apiKey": "ollama-key", "selectedModel": "gpt-oss:120b", "imageModel": "gemma4",
+            "opencodeApiKey": " oc-key ", "opencodeModel": " kimi-k3 ", "opencodeRoutingModel": "glm-5.3-flash",
+            "thinkingLevel": "high"
+        });
+        let ollama = AiSettingsInput::from_library(&ia).normalize();
+        assert_eq!(ollama.provider, AiProvider::Ollama);
+        assert_eq!((ollama.api_key.as_str(), ollama.selected_model.as_str(), ollama.routing_model.as_str()), ("ollama-key", "gpt-oss:120b", ""));
+
+        let mut chosen = ia.clone();
+        chosen["provider"] = "opencode".into();
+        let input: AiSettingsInput = serde_json::from_value(chosen.clone()).expect("settings");
+        assert_eq!(input, AiSettingsInput::from_library(&chosen), "the window and the library read the same names");
+        let opencode = input.normalize();
+        assert_eq!(opencode.provider, AiProvider::OpenCode);
+        assert_eq!((opencode.api_key.as_str(), opencode.selected_model.as_str(), opencode.routing_model.as_str()), ("oc-key", "kimi-k3", "glm-5.3-flash"));
+        assert_eq!(opencode.image_model, "", "the image model of Ollama is not OpenCode Go's");
+        assert_eq!(think_value(&opencode, "kimi-k3"), Value::String("high".into()));
+
+        // A library that only has OpenCode Go set up answers with it.
+        let only = AiSettingsInput::from_library(&serde_json::json!({ "opencodeApiKey": "k", "opencodeModel": "glm-5.3" }));
+        assert_eq!(only.provider(), AiProvider::OpenCode);
+        // An unknown provider is no choice.
+        let odd: AiSettingsInput = serde_json::from_value(serde_json::json!({ "provider": "otro", "selectedModel": "qwen3" })).expect("settings");
+        assert_eq!(odd.provider(), AiProvider::Ollama);
+    }
+
+    #[test]
+    fn empty_window_settings_are_completed_from_the_library() {
+        let window = AiSettingsInput { thinking_enabled: true, ..Default::default() }.normalize();
+        assert!(!window.is_complete());
+        let ia = serde_json::json!({
+            "provider": "opencode",
+            "opencodeApiKey": " clave ",
+            "opencodeModel": "glm-5.3",
+            "opencodeImageModel": "kimi-k3",
+            "opencodeRoutingModel": "glm-5.3-flash"
+        });
+        let completed = window.completed_from_library(&ia);
+        assert_eq!(completed.provider, AiProvider::OpenCode);
+        assert_eq!((completed.api_key.as_str(), completed.selected_model.as_str()), ("clave", "glm-5.3"));
+        assert_eq!((completed.image_model.as_str(), completed.routing_model.as_str()), ("kimi-k3", "glm-5.3-flash"));
+        assert!(completed.is_complete());
+
+        let own = AiSettings { provider: AiProvider::OpenCode, api_key: "propia".into(), selected_model: "otro".into(), ..window.clone() };
+        assert_eq!(own.completed_from_library(&ia), own);
+        // The window's own choice stays, also an empty image model.
+        let chosen = AiSettings { api_key: String::new(), ..own.clone() }.completed_from_library(&ia);
+        assert_eq!((chosen.api_key.as_str(), chosen.selected_model.as_str(), chosen.image_model.as_str()), ("clave", "otro", ""));
+
+        // A local Ollama needs no key: the library's is never added to it.
+        let local = AiSettings { selected_model: "qwen3".into(), ollama_url: "http://127.0.0.1:11434".into(), ..window.clone() };
+        assert!(local.is_complete());
+        assert_eq!(local.completed_from_library(&serde_json::json!({ "apiKey": "nube", "selectedModel": "otro" })), local);
+
+        // Someone just chose a provider the library does not have stored yet:
+        // the other one's key and models are not its.
+        let input = |provider: AiProvider| AiSettingsInput { provider: Some(provider), thinking_enabled: true, ..Default::default() }.normalize();
+        let ollama_library = serde_json::json!({ "provider": "ollama", "ollamaUrl": "http://127.0.0.1:11434", "apiKey": "k", "selectedModel": "qwen3" });
+        let switched = input(AiProvider::OpenCode).completed_from_library(&ollama_library);
+        assert_eq!((switched.provider, switched.api_key.as_str(), switched.selected_model.as_str()), (AiProvider::OpenCode, "", ""));
+        let back = input(AiProvider::Ollama).completed_from_library(&ia);
+        assert_eq!((back.provider, back.api_key.as_str(), back.selected_model.as_str()), (AiProvider::Ollama, "", ""));
+        let same = input(AiProvider::Ollama).completed_from_library(&ollama_library);
+        assert_eq!((same.ollama_url.as_str(), same.api_key.as_str(), same.selected_model.as_str()), ("http://127.0.0.1:11434", "k", "qwen3"));
+
+        // A value of the wrong type loses only its own field.
+        let odd = AiSettingsInput::from_library(&serde_json::json!({ "opencodeModel": 3, "opencodeApiKey": "k", "thinkingEnabled": "no" }));
+        assert_eq!((odd.opencode_api_key.as_str(), odd.opencode_model.as_str(), odd.thinking_enabled), ("k", "", true));
+
+        assert_eq!(window.completed_from_library(&serde_json::json!({})), window);
     }
 }

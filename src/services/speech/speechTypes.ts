@@ -9,13 +9,13 @@ export type SpeechUnavailableReason =
 
 export interface SpeechCapabilities {
   supported: boolean
-  platform: 'windows' | 'android' | 'other'
+  platform: 'windows' | 'android' | 'linux' | 'other'
   architecture: string
   permission: SpeechPermissionState
   asrModelInstalled: boolean
   diarizationModelInstalled: boolean
   unavailableReason: SpeechUnavailableReason | null
-  /** The computer audio can be captured (Windows). */
+  /** The computer audio can be captured (Windows and Linux). */
   systemAudioSupported: boolean
 }
 
@@ -94,6 +94,8 @@ export interface MeetingSessionOptions {
   settings: unknown
   /** The part of the library the meeting's AI consults; none when missing. */
   aiContext?: MeetingAiContext | null
+  /** The library open in the window: Rust reads its `words.md` for every AI pass of the meeting. */
+  libraryId?: string | null
 }
 
 export interface StartSpeechSessionInput {

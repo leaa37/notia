@@ -104,6 +104,18 @@ describe('GitBook blocks in the editor', () => {
     expect(again.output).toBe(output)
   })
 
+  it('reads a spoiler with its blocks and writes it back', async () => {
+    const markdown = ['Antes', '', '{% spoiler %}', '## El final', '', '- Muere **todos**', '{% endspoiler %}', '', 'Después'].join('\n')
+    const { doc, output } = await openEditor(markdown)
+    const spoiler = doc.child(1)
+    expect(spoiler.type.name).toBe('gitbook_spoiler')
+    expect([...Array(spoiler.childCount).keys()].map((index) => spoiler.child(index).type.name)).toEqual(['heading', 'bullet_list'])
+    expect(spoiler.textContent).toBe('El finalMuere todos')
+    expect(output).toContain('{% spoiler %}\n## El final\n\n* Muere **todos**\n{% endspoiler %}')
+    const again = await openEditor(output)
+    expect(again.output).toBe(output)
+  })
+
   it('reads details, code frames, prompts, conditions and one-line tags', async () => {
     const markdown = [
       '<details open><summary>Más &amp; <b>info</b></summary>',
@@ -184,6 +196,199 @@ describe('GitBook blocks in the editor', () => {
     expect(output).toContain('<i class="fa-check">check</i>')
     expect(output).toContain('<code class="expression">page.vars.version</code>')
     expect(output).toContain('<img src="logo.png" alt="Logo" data-size="line">')
+  })
+
+  it('reads a multicode as its code blocks and writes it back', async () => {
+    const markdown = [
+      '{% multicode %}',
+      '```JavaScript',
+      'console.log(1)',
+      '```',
+      '',
+      '```Python',
+      'print(1)',
+      '```',
+      '{% endmulticode %}',
+    ].join('\n')
+    const { doc, output } = await openEditor(markdown)
+    expect(outline(doc.child(0))).toEqual([
+      'gitbook_multicode',
+      ['code_block', { language: 'JavaScript' }, 'console.log(1)'],
+      ['code_block', { language: 'Python' }, 'print(1)'],
+    ])
+    expect(output).toContain(markdown)
+  })
+
+  it('reads an IDE as its files and writes it back', async () => {
+    const markdown = [
+      '{% ide title="Hola" %}',
+      '{% code title="src/Main.java" %}',
+      '```java',
+      'class Main {}',
+      '```',
+      '{% endcode %}',
+      '{% code title="README.md" %}',
+      '```markdown',
+      '# Hola',
+      '```',
+      '{% endcode %}',
+      '{% endide %}',
+    ].join('\n')
+    const { doc, output } = await openEditor(markdown)
+    const ide = doc.child(0)
+    expect(ide.type.name).toBe('gitbook_ide')
+    expect(ide.attrs.title).toBe('Hola')
+    expect(JSON.parse(String(ide.attrs.projects))).toEqual([{
+      name: '',
+      files: [
+        { path: 'src/Main.java', language: 'java', code: 'class Main {}' },
+        { path: 'README.md', language: 'markdown', code: '# Hola' },
+      ],
+    }])
+    expect(output).toContain(markdown)
+  })
+
+  it('reads an IDE with variants of the same example and writes it back', async () => {
+    const markdown = [
+      '{% ide title="Hola" %}',
+      '{% variant title="Java" %}',
+      '{% code title="Main.java" %}',
+      '```java',
+      'class Main {}',
+      '```',
+      '{% endcode %}',
+      '{% endvariant %}',
+      '{% variant title=".NET" %}',
+      '{% code title="Program.cs" %}',
+      '```csharp',
+      'Console.WriteLine();',
+      '```',
+      '{% endcode %}',
+      '{% endvariant %}',
+      '{% endide %}',
+    ].join('\n')
+    const { doc, output } = await openEditor(markdown)
+    expect(JSON.parse(String(doc.child(0).attrs.projects))).toEqual([
+      { name: 'Java', files: [{ path: 'Main.java', language: 'java', code: 'class Main {}' }] },
+      { name: '.NET', files: [{ path: 'Program.cs', language: 'csharp', code: 'Console.WriteLine();' }] },
+    ])
+    expect(output).toContain(markdown)
+  })
+
+  it('keeps a variant outside an IDE, or an IDE mixing variants and files, as text', async () => {
+    const variant = ['{% variant title="Java" %}', '{% code title="a.java" %}', '```java', 'x', '```', '{% endcode %}', '{% endvariant %}']
+    const alone = await openEditor(variant.join('\n'))
+    expect(alone.doc.child(0).textContent).toBe('{% variant title="Java" %}')
+    expect(alone.doc.child(1).type.name).toBe('gitbook_code')
+    const mixed = await openEditor(['{% ide %}', ...variant, '{% code title="b.c" %}', '```c', 'y', '```', '{% endcode %}', '{% endide %}'].join('\n'))
+    expect(mixed.doc.child(0).textContent).toBe('{% ide %}')
+    expect(mixed.doc.child(1).textContent).toBe('{% variant title="Java" %}')
+  })
+
+  it('keeps an IDE with something other than files as text', async () => {
+    const { doc } = await openEditor(['{% ide %}', 'Un párrafo', '', '{% code title="a.c" %}', '```c', 'int x;', '```', '{% endcode %}', '{% endide %}'].join('\n'))
+    expect(doc.child(0).textContent).toBe('{% ide %}')
+  })
+
+  it('reads a multiple choice as its question and options and writes it back', async () => {
+    const markdown = [
+      '{% choice feedback="false" %}',
+      '¿Qué imprime `1 + 1`?',
+      '',
+      '```js',
+      'console.log(1 + 1)',
+      '```',
+      '',
+      '- [ ] 11',
+      '- [x] **2**',
+      '{% endchoice %}',
+    ].join('\n')
+    const { doc, output } = await openEditor(markdown)
+    const choice = doc.child(0)
+    expect(choice.type.name).toBe('gitbook_choice')
+    expect(choice.attrs.feedback).toBe(false)
+    expect(choice.attrs.question).toBe('¿Qué imprime `1 + 1`?\n\n```js\nconsole.log(1 + 1)\n```')
+    expect(JSON.parse(String(choice.attrs.options))).toEqual([{ text: '11', correct: false }, { text: '**2**', correct: true }])
+    expect(output.trim()).toBe(markdown)
+  })
+
+  it('reads an exam with its questions and other blocks and writes it back', async () => {
+    const markdown = [
+      '{% exam title="Repaso" reveal="false" %}',
+      'Respondé todas.',
+      '',
+      '{% choice %}',
+      'Uno',
+      '',
+      '- [x] A',
+      '- [ ] B',
+      '{% endchoice %}',
+      '',
+      '{% choice %}',
+      'Dos',
+      '',
+      '- [x] A',
+      '- [x] B',
+      '{% endchoice %}',
+      '{% endexam %}',
+    ].join('\n')
+    const { doc, output } = await openEditor(markdown)
+    const exam = doc.child(0)
+    expect(exam.type.name).toBe('gitbook_exam')
+    expect(exam.attrs).toMatchObject({ title: 'Repaso', reveal: false })
+    const names: string[] = []
+    exam.forEach((child) => names.push(child.type.name))
+    expect(names).toEqual(['paragraph', 'gitbook_choice', 'gitbook_choice'])
+    expect(output.trim()).toBe(markdown)
+  })
+
+  it('reads an exam with exercises, each with its statement and questions, and writes it back', async () => {
+    const markdown = [
+      '{% exam title="Estructuras" %}',
+      '{% exercise title="Ejercicio 1: la verdulería" %}',
+      'En la verdulería anotan a los clientes en un cuaderno.',
+      '',
+      '{% choice %}',
+      '¿Qué estructura es?',
+      '',
+      '- [ ] Una pila',
+      '- [x] Una cola',
+      '{% endchoice %}',
+      '{% endexercise %}',
+      '',
+      '{% exercise title="Ejercicio 2: la playlist" %}',
+      '{% choice %}',
+      '¿Cuál?',
+      '',
+      '- [x] Lista doble circular',
+      '{% endchoice %}',
+      '{% endexercise %}',
+      '{% endexam %}',
+    ].join('\n')
+    const { doc, output } = await openEditor(markdown)
+    const exam = doc.child(0)
+    expect(exam.childCount).toBe(2)
+    expect(exam.child(0).type.name).toBe('gitbook_exercise')
+    expect(exam.child(0).attrs.title).toBe('Ejercicio 1: la verdulería')
+    const names: string[] = []
+    exam.child(0).forEach((child) => names.push(child.type.name))
+    expect(names).toEqual(['paragraph', 'gitbook_choice'])
+    expect(output.trim()).toBe(markdown)
+  })
+
+  it('keeps a question without options as a question', async () => {
+    const { doc, output } = await openEditor(['{% choice %}', '¿Algo?', '{% endchoice %}'].join('\n'))
+    expect(doc.child(0).type.name).toBe('gitbook_choice')
+    expect(doc.child(0).attrs.options).toBe('[]')
+    expect(output.trim()).toBe('{% choice %}\n¿Algo?\n{% endchoice %}')
+  })
+
+  it('keeps a multicode with something other than code as text', async () => {
+    const { doc } = await openEditor(['{% multicode %}', 'Un párrafo', '', '```c', 'int x;', '```', '{% endmulticode %}'].join('\n'))
+    const names: string[] = []
+    doc.forEach((child) => names.push(child.type.name))
+    expect(names).toEqual(['paragraph', 'paragraph', 'code_block', 'paragraph'])
+    expect(doc.child(0).textContent).toBe('{% multicode %}')
   })
 
   it('leaves unmatched tags, tags in code and unknown tags as text', async () => {

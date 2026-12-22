@@ -108,7 +108,8 @@ impl<'a> TauriLibraryDocumentReadAdapter<'a> {
                 ));
             };
             let connection = crate::database::open_mobile_library_connection(app, tree_uri.as_str())
-                .map_err(storage_error)?;
+                .map_err(storage_error)?
+                .into_inner();
             let generation = active_inventory_generation(&connection)?;
             Ok((connection, generation))
         }

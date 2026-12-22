@@ -41,7 +41,7 @@ pub struct HistoricalDollarQuote {
 }
 
 async fn fetch_json(url: &'static str) -> Result<serde_json::Value, String> {
-    let client = reqwest::Client::builder()
+    let client = crate::http_client::client_builder()
         .timeout(REQUEST_TIMEOUT)
         .build()
         .map_err(|_| "No se pudo preparar el proveedor financiero externo.".to_string())?;

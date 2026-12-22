@@ -522,3 +522,169 @@ export class DetailsView extends GitbookContainerView {
     this.toggle.title = this.expanded ? 'Contraer' : 'Expandir'
   }
 }
+
+/**
+ * A spoiler: its blocks start blurred each time the note is opened. A press
+ * on them or the header button shows them; the caret entering them from
+ * the keyboard shows them too, so they can be written. Whether it is shown
+ * is only this view's state: the note keeps no trace of it.
+ */
+export class SpoilerView extends GitbookContainerView {
+  private revealButton: HTMLButtonElement
+  private cover: HTMLButtonElement
+  private revealed = false
+  private caretInside = false
+  private readonly onSelectionChange = () => this.followCaret()
+
+  constructor(node: ProseMirrorNode, view: EditorView, getPos: GetPos, env: GitbookViewEnvironment) {
+    super(node, view, getPos, env, 'notia-gb-spoiler')
+    this.revealButton = textButton('Mostrar', () => this.setRevealed(!this.revealed), { icon: 'notia-show', className: 'notia-gb-spoiler__reveal' })
+    this.cover = el('button', {
+      className: 'notia-gb-spoiler__cover',
+      attrs: { type: 'button', 'aria-label': 'Mostrar el spoiler' },
+    }, [el('span', { className: 'notia-gb-spoiler__cover-label' }, [iconSpan('notia-spoiler', 'notia-gb-icon', 14), el('span', { text: 'Tocá para mostrar' })])])
+    this.cover.addEventListener('mousedown', (event) => event.preventDefault())
+    this.cover.addEventListener('click', (event) => {
+      event.preventDefault()
+      event.stopPropagation()
+      this.setRevealed(true)
+    })
+    this.dom.append(
+      controls('notia-gb-spoiler__header', [
+        el('span', { className: 'notia-gb-spoiler__title' }, [iconSpan('notia-spoiler', 'notia-gb-icon', 14), el('span', { text: 'Spoiler' })]),
+        this.revealButton,
+      ]),
+      el('div', { className: 'notia-gb-spoiler__body' }, [this.contentDOM, controls('notia-gb-spoiler__shield', [this.cover])]),
+    )
+    document.addEventListener('selectionchange', this.onSelectionChange)
+    this.render()
+  }
+
+  render(): void {
+    this.dom.dataset.revealed = String(this.revealed)
+    this.revealButton.setAttribute('aria-pressed', String(this.revealed))
+    const label = this.revealButton.querySelector('span:last-child')
+    if (label) label.textContent = this.revealed ? 'Ocultar' : 'Mostrar'
+    this.revealButton.title = this.revealed ? 'Volver a ocultar el spoiler' : 'Mostrar el spoiler'
+    this.cover.hidden = this.revealed
+  }
+
+  destroy(): void {
+    document.removeEventListener('selectionchange', this.onSelectionChange)
+  }
+
+  private setRevealed(revealed: boolean): void {
+    this.revealed = revealed
+    this.render()
+  }
+
+  /** The caret arriving inside a hidden spoiler (arrows, a new block) shows it. */
+  private followCaret(): void {
+    const anchor = document.getSelection()?.anchorNode ?? null
+    const inside = anchor !== null && this.contentDOM.contains(anchor)
+    if (inside && !this.caretInside && !this.revealed) this.setRevealed(true)
+    this.caretInside = inside
+  }
+}
+
+/** The tab of a code block: its language as the block names it. */
+function languageLabel(code: ProseMirrorNode): string {
+  return String(code.attrs.language ?? '').trim() || 'Texto'
+}
+
+let multicodeCount = 0
+
+/**
+ * The same code in several languages: one code block per language and a
+ * tab for each, labelled with the block's language. Only the chosen one
+ * shows. The language is changed in the block's own picker; which tab is
+ * open is only this view's state, so every note opens on the first one.
+ * The blocks are hidden by a rule of this view and not marked one by one:
+ * an attribute on a code block would make ProseMirror read it again.
+ */
+export class MulticodeView extends GitbookContainerView {
+  private tabs: HTMLElement
+  private removeButton: HTMLButtonElement
+  private rule: HTMLStyleElement
+  private readonly id = `multicode-${(multicodeCount += 1)}`
+  private active = 0
+  private readonly onFocusIn = (event: FocusEvent) => this.followFocus(event.target)
+
+  constructor(node: ProseMirrorNode, view: EditorView, getPos: GetPos, env: GitbookViewEnvironment) {
+    super(node, view, getPos, env, 'notia-gb-multicode')
+    this.tabs = el('div', { className: 'notia-gb-multicode__tabs', attrs: { role: 'tablist', 'aria-label': 'Lenguajes' } })
+    this.removeButton = iconButton('notia-remove', 'Quitar este lenguaje', () => this.removeActive(), 'notia-gb-multicode__remove')
+    this.rule = el('style')
+    this.dom.dataset.multicode = this.id
+    this.dom.append(controls('notia-gb-multicode__header', [
+      this.rule,
+      el('span', { className: 'notia-gb-multicode__title', attrs: { title: 'Multicode' } }, [iconSpan('notia-multicode', 'notia-gb-icon', 14)]),
+      this.tabs,
+      iconButton('notia-add', 'Agregar lenguaje', () => this.addLanguage(), 'notia-gb-multicode__add'),
+      this.removeButton,
+    ]), this.contentDOM)
+    this.contentDOM.addEventListener('focusin', this.onFocusIn)
+    this.render()
+  }
+
+  render(): void {
+    this.active = Math.max(0, Math.min(this.active, this.node.childCount - 1))
+    const tabs: HTMLButtonElement[] = []
+    this.node.forEach((code, _offset, index) => {
+      const selected = index === this.active
+      const tab = textButton(languageLabel(code), () => this.activate(index), { className: 'notia-gb-multicode__tab' })
+      tab.setAttribute('role', 'tab')
+      tab.setAttribute('aria-selected', String(selected))
+      tab.tabIndex = selected ? 0 : -1
+      tab.addEventListener('keydown', (event) => this.moveWithArrows(event, index))
+      tabs.push(tab)
+    })
+    this.tabs.replaceChildren(...tabs)
+    const label = languageLabel(this.node.child(this.active))
+    this.removeButton.hidden = this.node.childCount <= 1
+    this.removeButton.setAttribute('aria-label', `Quitar ${label}`)
+    this.removeButton.title = `Quitar ${label}`
+    this.dom.dataset.active = String(this.active)
+    this.rule.textContent = `.notia-gb-multicode[data-multicode="${this.id}"] > .notia-gb__content > :not(:nth-child(${this.active + 1})) { display: none; }`
+  }
+
+  destroy(): void {
+    this.contentDOM.removeEventListener('focusin', this.onFocusIn)
+  }
+
+  private activate(index: number): void {
+    this.active = index
+    this.render()
+  }
+
+  private moveWithArrows(event: KeyboardEvent, index: number): void {
+    const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0
+    if (!step) return
+    event.preventDefault()
+    this.activate((index + step + this.node.childCount) % this.node.childCount)
+    this.tabs.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus()
+  }
+
+  /** A block that gets the focus (the caret, a search) shows. */
+  private followFocus(target: EventTarget | null): void {
+    if (!(target instanceof Node)) return
+    const index = [...this.contentDOM.children].findIndex((block) => block.contains(target))
+    if (index >= 0 && index !== this.active) this.activate(index)
+  }
+
+  /** A new block at the end, without a language until one is picked in it. */
+  private addLanguage(): void {
+    const pos = this.getPos()
+    const code = this.view.state.schema.nodes.code_block
+    if (pos === undefined || !code) return
+    this.active = this.node.childCount
+    this.view.dispatch(this.view.state.tr.insert(pos + this.node.nodeSize - 1, code.create({ language: '' })))
+  }
+
+  private removeActive(): void {
+    if (this.node.childCount <= 1) return
+    const index = this.active
+    this.active = Math.max(0, index - 1)
+    this.removePart(index)
+  }
+}

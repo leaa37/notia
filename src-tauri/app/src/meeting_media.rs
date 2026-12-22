@@ -93,6 +93,9 @@ pub(crate) struct StartFileSessionPayload {
     /// The AI that reviews the transcript once it is finished.
     #[serde(default)]
     settings: Option<notia_backend_core::ai_settings::AiSettingsInput>,
+    /// The library open in the window: its `words.md` corrects the review.
+    #[serde(default)]
+    library_id: Option<String>,
 }
 
 fn enabled() -> bool {
@@ -318,7 +321,7 @@ pub(crate) async fn meeting_start_file_session(
             return Err(invalid("Ya hay una grabación o una transcripción en curso."));
         }
     }
-    #[cfg(any(target_os = "windows", target_os = "android"))]
+    #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
     {
         let (file, path, duration_ms) = take_ready_upload(&app, &payload.media_id)?;
         // Transcribing a long file keeps going with the screen off.
@@ -333,7 +336,13 @@ pub(crate) async fn meeting_start_file_session(
             *state.phase.lock().map_err(|_| internal("No se pudo leer el estado de voz."))? = SpeechPhase::Preparing;
         }
         speech_service::emit_session_state(&app, &session_id, crate::dto::speech::SpeechSessionStateDto::Preparing { progress: None });
-        crate::meeting::begin_file(&app, &session_id, file, payload.settings.as_ref().map(|settings| settings.normalize()));
+        crate::meeting::begin_file(
+            &app,
+            &session_id,
+            file,
+            payload.settings.as_ref().map(|settings| settings.normalize()),
+            payload.library_id.clone().filter(|library_id| !library_id.trim().is_empty()),
+        );
         let worker_app = app.clone();
         let worker_session_id = session_id.clone();
         let failure_path = path.clone();
@@ -372,7 +381,7 @@ pub(crate) async fn meeting_start_file_session(
         }
         Ok(StartFileSessionDto { session_id })
     }
-    #[cfg(not(any(target_os = "windows", target_os = "android")))]
+    #[cfg(not(any(target_os = "windows", target_os = "android", target_os = "linux")))]
     {
         // Without a speech runtime the file is never read.
         let _ = (take_ready_upload, payload.media_id, payload.diarization_enabled);

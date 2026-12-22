@@ -602,7 +602,7 @@ fn location(app: &AppHandle, library_id: &str) -> GymCommandResult<Location> {
     }
 }
 
-fn open(app: &AppHandle, context: &GymContext, location: &Location) -> GymCommandResult<Connection> {
+fn open(app: &AppHandle, context: &GymContext, location: &Location) -> GymCommandResult<crate::database::LibraryConnection> {
     if context.owner().is_empty() {
         return Err(GymCommandError::validation("El usuario de la biblioteca es obligatorio para Rutinas."));
     }
@@ -772,7 +772,6 @@ fn write_then<T>(
     transaction.commit()?;
     let saved = after(&connection)?;
     drop(connection);
-    crate::database::sync_user_data_connection(app, location.android_directory_uri.as_deref()).map_err(GymCommandError::storage)?;
     changed_from(app, &context.library_id, origin);
     Ok((change.routine_id, saved))
 }

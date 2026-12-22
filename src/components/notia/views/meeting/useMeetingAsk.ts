@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { runMeetingEphemeralChatReply } from '../../../../services/chat/meetingEphemeralChatRuntime'
 import { describeAiFeedbackError } from '../../../../services/ai/aiFeedbackRuntime'
+import { useAgentTurnPrompts } from '../chat/useAgentTurnPrompts'
 import type { StoredChatMessage } from '../../../../services/chat/chatDocumentStorage'
 import type { AiPreferences } from '../../../../services/preferences/aiSettingsStorage'
 import type { NotiaLibrary } from '../../../../types/notia'
@@ -20,12 +21,20 @@ export function useMeetingAsk({ transcript, aiPreferences, library }: MeetingAsk
   const [isAsking, setIsAsking] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const controllerRef = useRef<AbortController | null>(null)
+  // The agent's questions, confirmations and plans show in the conversation.
+  const prompts = useAgentTurnPrompts(() => setStreaming(''))
 
   useEffect(() => () => controllerRef.current?.abort(), [])
 
   const ask = async (question: string) => {
     const prompt = question.trim()
-    if (!prompt || isAsking) return
+    if (!prompt) return
+    // While the agent waits for an answer, the form answers it.
+    if (prompts.answerClarification(prompt)) {
+      setDraft('')
+      return
+    }
+    if (isAsking) return
     if (!library) {
       setError('Abrí una biblioteca para preguntarle a la reunión.')
       return
@@ -47,6 +56,7 @@ export function useMeetingAsk({ transcript, aiPreferences, library }: MeetingAsk
         previousMessages,
         signal: controller.signal,
         onMessageDelta: (delta) => setStreaming((current) => current + delta),
+        prompts: prompts.handlers,
       })
       setMessages((current) => [...current, { role: 'assistant', content: answer }])
     } catch (askError) {
@@ -61,7 +71,18 @@ export function useMeetingAsk({ transcript, aiPreferences, library }: MeetingAsk
   }
 
   const cancel = () => controllerRef.current?.abort()
-  return { messages, draft, setDraft, streaming, isAsking, error, ask, cancel }
+  return {
+    messages,
+    draft,
+    setDraft,
+    streaming,
+    isAsking,
+    awaitingClarification: prompts.awaitingClarification,
+    promptProps: prompts.threadProps,
+    error,
+    ask,
+    cancel,
+  }
 }
 
 export type MeetingAsk = ReturnType<typeof useMeetingAsk>

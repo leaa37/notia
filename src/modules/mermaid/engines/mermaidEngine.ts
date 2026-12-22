@@ -1,5 +1,6 @@
 import type { MermaidRenderResult } from '../types/mermaidTypes'
 import { adaptBlockColours, buildMermaidThemeVariables } from './mermaidTheme'
+import { isDarkTheme } from '../../../services/preferences/themeStorage'
 
 // ── Cancelación ─────────────────────────────────────────────
 export class MermaidRenderCancelledError extends Error {
@@ -157,26 +158,10 @@ async function registerIconPacks() {
       return
     }
 
-    const [
-      faModule,
-      faSolidModule,
-      faBrandsModule,
-      gcpModule,
-      simpleIconsModule,
-    ] = await Promise.all([
-      import('@iconify-json/fa').then((m) => (m as { icons?: { prefix: string } }).icons).catch(() => null),
-      import('@iconify-json/fa-solid').then((m) => (m as { icons?: { prefix: string } }).icons).catch(() => null),
-      import('@iconify-json/fa-brands').then((m) => (m as { icons?: { prefix: string } }).icons).catch(() => null),
-      import('@iconify-json/gcp').then((m) => (m as { icons?: { prefix: string } }).icons).catch(() => null),
-      import('@iconify-json/simple-icons').then((m) => (m as { icons?: { prefix: string } }).icons).catch(() => null),
-    ])
-
-    const packs: { name: string; icons: unknown }[] = []
-    if (faModule) packs.push({ name: 'fa', icons: faModule })
-    if (faSolidModule) packs.push({ name: 'fa-solid', icons: faSolidModule })
-    if (faBrandsModule) packs.push({ name: 'fa-brands', icons: faBrandsModule })
-    if (gcpModule) packs.push({ name: 'gcp', icons: gcpModule })
-    if (simpleIconsModule) packs.push({ name: 'simple-icons', icons: simpleIconsModule })
+    const { loadIconifyPack } = await import('virtual:notia-iconify-packs')
+    const names = ['fa', 'fa-solid', 'fa-brands', 'gcp', 'simple-icons'] as const
+    const loaded = await Promise.all(names.map(async (name) => ({ name, icons: await loadIconifyPack(name) })))
+    const packs = loaded.filter((pack) => pack.icons !== null)
 
     if (packs.length > 0) {
       await mm.registerIconPacks(packs)
@@ -206,7 +191,7 @@ async function importMermaidWithRetry(retriesLeft: number, signal?: AbortSignal)
   }
 }
 
-/** Mermaid's own themes, by the name the editor uses; any other value is Notia's palette (`dark`, or light). */
+/** Mermaid's own themes, by the name the editor uses; any other value is Notia's palette (`dark`, `cyberpunk`, or light). */
 const BUILTIN_THEMES: Record<string, string> = {
   'mermaid-dark': 'dark',
   'mermaid-default': 'default',
@@ -233,7 +218,7 @@ async function initMermaid(theme: string, config?: string, signal?: AbortSignal)
       const builtin = BUILTIN_THEMES[theme]
       const themeConfig: Record<string, unknown> = builtin
         ? { theme: builtin, themeVariables: {} }
-        : { theme: 'base', themeVariables: buildMermaidThemeVariables(theme === 'dark' ? 'dark' : 'light') }
+        : { theme: 'base', themeVariables: buildMermaidThemeVariables(theme) }
 
       let parsedConfig: Record<string, unknown> = { look: 'classic', ...themeConfig }
       if (config) {
@@ -334,7 +319,7 @@ export async function renderMermaid({
   const id = `notia-md-${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`
   const rendered = await mermaidInstance.render(id, trimmed)
   // Blocks the author coloured for a white page stay readable on the dark one.
-  const svg = adaptBlockColours(rendered.svg, theme === 'dark' || theme === 'mermaid-dark')
+  const svg = adaptBlockColours(rendered.svg, isDarkTheme(theme) || theme === 'mermaid-dark')
   const bindFunctions = rendered.bindFunctions
 
   throwIfAborted(abortSignal)

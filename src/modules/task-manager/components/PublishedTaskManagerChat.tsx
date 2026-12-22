@@ -9,8 +9,7 @@ import { buildRightPanelChatContextChip } from '../../../components/notia/hooks/
 import { startChatTurn, type ChatTurnHandle } from '../../../services/chat/aiChatRuntime'
 import { describeAiFeedbackError } from '../../../services/ai/aiFeedbackRuntime'
 import type { StoredChatMessage } from '../../../services/chat/chatDocumentStorage'
-import type { TaskExecutionStep } from '../../../services/chat/chatAgentTypes'
-import type { AgentConfirmationDecision, MutationPreview } from '../../../types/ai/agentContracts'
+import { useAgentTurnPrompts } from '../../../components/notia/views/chat/useAgentTurnPrompts'
 import type { NotiaLibrary } from '../../../types/notia'
 
 /*
@@ -29,8 +28,6 @@ interface PublishedTaskManagerChatProps {
   onClose: () => void
 }
 
-type PlanDecision = { approved: boolean; steps?: TaskExecutionStep[]; suggestion?: string; approveAll?: boolean }
-
 const MODEL_LABEL = 'IA de Notia'
 const NO_PATHS: string[] = []
 
@@ -41,16 +38,7 @@ export function PublishedTaskManagerChat({ library, panelId, onClose }: Publishe
   const [streamingThinking, setStreamingThinking] = useState('')
   const [streamingAssistantMessage, setStreamingAssistantMessage] = useState('')
   const [error, setError] = useState<string | null>(null)
-  const [pendingQuestion, setPendingQuestion] = useState<{ question: string; choices: string[] } | null>(null)
-  const [pendingConfirmation, setPendingConfirmation] = useState<string | null>(null)
-  const [pendingPreview, setPendingPreview] = useState<MutationPreview | null>(null)
-  const [pendingHunkIds, setPendingHunkIds] = useState<string[]>([])
-  const [executionPlan, setExecutionPlan] = useState<TaskExecutionStep[]>([])
-  const [awaitingPlanApproval, setAwaitingPlanApproval] = useState(false)
   const turnRef = useRef<ChatTurnHandle | null>(null)
-  const clarificationResolverRef = useRef<((answer: string) => void) | null>(null)
-  const confirmationResolverRef = useRef<((decision: AgentConfirmationDecision) => void) | null>(null)
-  const planResolverRef = useRef<((decision: PlanDecision) => void) | null>(null)
   const threadRef = useRef<HTMLDivElement | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
@@ -62,70 +50,7 @@ export function PublishedTaskManagerChat({ library, panelId, onClose }: Publishe
     setStreamingThinking('')
     setStreamingAssistantMessage('')
   }
-
-  const requestClarification = (question: string, signal: AbortSignal, choices: string[] = []) => new Promise<string>((resolve, reject) => {
-    const handleAbort = () => {
-      clarificationResolverRef.current = null
-      setPendingQuestion(null)
-      reject(new Error('Se canceló la aclaración solicitada por el agente.'))
-    }
-    signal.addEventListener('abort', handleAbort, { once: true })
-    clarificationResolverRef.current = (answer) => {
-      signal.removeEventListener('abort', handleAbort)
-      clarificationResolverRef.current = null
-      setPendingQuestion(null)
-      resolve(answer)
-    }
-    setPendingQuestion({ question, choices })
-    clearStreaming()
-  })
-
-  const requestConfirmation = (question: string, signal: AbortSignal, preview?: MutationPreview) => new Promise<boolean | AgentConfirmationDecision>((resolve, reject) => {
-    const handleAbort = () => {
-      confirmationResolverRef.current = null
-      clarificationResolverRef.current = null
-      setPendingQuestion(null)
-      setPendingConfirmation(null)
-      setPendingPreview(null)
-      setPendingHunkIds([])
-      reject(new Error('Se canceló la confirmación solicitada por el agente.'))
-    }
-    signal.addEventListener('abort', handleAbort, { once: true })
-    confirmationResolverRef.current = (decision) => {
-      signal.removeEventListener('abort', handleAbort)
-      confirmationResolverRef.current = null
-      setPendingConfirmation(null)
-      setPendingPreview(null)
-      setPendingHunkIds([])
-      resolve(preview ? decision : decision.accepted)
-    }
-    setPendingConfirmation(question)
-    setPendingPreview(preview ?? null)
-    setPendingHunkIds(preview?.hunks.filter((hunk) => hunk.status !== 'rejected').map((hunk) => hunk.id) ?? [])
-    clearStreaming()
-  })
-
-  const requestPlanApproval = (steps: TaskExecutionStep[], signal: AbortSignal) => new Promise<PlanDecision>((resolve, reject) => {
-    const handleAbort = () => {
-      planResolverRef.current = null
-      clarificationResolverRef.current = null
-      setAwaitingPlanApproval(false)
-      setExecutionPlan([])
-      setPendingQuestion(null)
-      reject(new Error('Se canceló la aprobación del plan del agente.'))
-    }
-    signal.addEventListener('abort', handleAbort, { once: true })
-    planResolverRef.current = (decision) => {
-      signal.removeEventListener('abort', handleAbort)
-      planResolverRef.current = null
-      setAwaitingPlanApproval(false)
-      setExecutionPlan([])
-      resolve(decision)
-    }
-    setExecutionPlan(steps)
-    setAwaitingPlanApproval(true)
-    clearStreaming()
-  })
+  const prompts = useAgentTurnPrompts(clearStreaming)
 
   const send = async (text: string) => {
     const message = text.trim()
@@ -156,9 +81,7 @@ export function PublishedTaskManagerChat({ library, panelId, onClose }: Publishe
       },
       onThinkingDelta: (delta) => setStreamingThinking((current) => current + delta),
       onMessageDelta: (delta) => setStreamingAssistantMessage((current) => current + delta),
-      requestClarification,
-      requestConfirmation,
-      requestExecutionPlanApproval: requestPlanApproval,
+      ...prompts.handlers,
     })
     turnRef.current = turn
     try {
@@ -182,9 +105,7 @@ export function PublishedTaskManagerChat({ library, panelId, onClose }: Publishe
 
   const submitText = (text: string) => {
     // While the agent waits for an answer, the composer answers it.
-    const clarification = clarificationResolverRef.current
-    if (clarification) {
-      clarification(text.trim())
+    if (prompts.answerClarification(text)) {
       setDraft('')
       return
     }
@@ -198,7 +119,7 @@ export function PublishedTaskManagerChat({ library, panelId, onClose }: Publishe
     setError(null)
   }, [])
 
-  const awaitingClarification = Boolean(pendingQuestion && clarificationResolverRef.current)
+  const { awaitingClarification } = prompts
   const lastAssistantMessage = [...messages].reverse().find((message) => message.role === 'assistant')?.content ?? null
   const isWelcome = messages.length === 0 && !isSubmitting
 
@@ -240,47 +161,7 @@ export function PublishedTaskManagerChat({ library, panelId, onClose }: Publishe
                 showHistoryPanel={false}
                 streamingThinking={streamingThinking}
                 streamingAssistantMessage={streamingAssistantMessage}
-                pendingAgentQuestion={pendingQuestion}
-                pendingAgentConfirmation={pendingConfirmation}
-                pendingAgentPreview={pendingPreview}
-                pendingAgentHunkIds={pendingHunkIds}
-                agentExecutionPlan={executionPlan}
-                awaitingAgentExecutionPlanApproval={awaitingPlanApproval}
-                onApproveAgentExecutionPlan={(steps) => planResolverRef.current?.({ approved: true, steps })}
-                onApproveAllAgentExecutionPlan={(steps) => planResolverRef.current?.({ approved: true, steps, approveAll: true })}
-                onCancelAgentExecutionPlan={() => planResolverRef.current?.({ approved: false })}
-                onSuggestAgentExecutionPlanChanges={() => {
-                  const planResolver = planResolverRef.current
-                  if (!planResolver) return
-                  setAwaitingPlanApproval(false)
-                  setPendingQuestion({ question: '¿Qué cambios querés hacerle al TO-DO?', choices: [] })
-                  clarificationResolverRef.current = (suggestion) => {
-                    clarificationResolverRef.current = null
-                    setPendingQuestion(null)
-                    planResolver({ approved: false, suggestion })
-                  }
-                }}
-                onConfirmAgentAction={() => confirmationResolverRef.current?.({ accepted: true, hunkIds: pendingHunkIds })}
-                onConfirmAllAgentActions={() => confirmationResolverRef.current?.({ accepted: true, hunkIds: pendingHunkIds, approveAll: true })}
-                onDeclineAgentAction={() => confirmationResolverRef.current?.({ accepted: false })}
-                onProposeAgentAlternative={() => {
-                  const confirmationResolver = confirmationResolverRef.current
-                  if (!confirmationResolver) return
-                  setPendingConfirmation(null)
-                  setPendingPreview(null)
-                  setPendingQuestion({ question: '¿Qué querés que haga en su lugar?', choices: [] })
-                  clarificationResolverRef.current = (suggestion) => {
-                    clarificationResolverRef.current = null
-                    setPendingQuestion(null)
-                    confirmationResolver({ accepted: false, suggestion })
-                  }
-                }}
-                onToggleAgentHunk={(hunkId) => {
-                  setPendingHunkIds((current) => current.includes(hunkId)
-                    ? current.filter((id) => id !== hunkId)
-                    : [...current, hunkId])
-                }}
-                onSelectAgentClarificationOption={(choice) => clarificationResolverRef.current?.(choice)}
+                {...prompts.threadProps}
                 threadRef={threadRef}
               />
             )}

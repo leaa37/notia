@@ -15,6 +15,17 @@ export interface RemoteTransportOptions {
   fetchImpl?: typeof fetch
   createSocket?: (url: string) => WebSocket
   eventsUrl?: string
+  /** Address of a backend on another origin (the daemon of this computer,
+   * `http://127.0.0.1:<port>`); empty for the page's own server. */
+  baseUrl?: string
+  /** The daemon's token: sent as `x-notia-token`, or in the query where a
+   * header cannot go (files and events). */
+  token?: string
+}
+
+/** `url` with `name=value` added to its query. */
+function withParam(url: string, name: string, value: string): string {
+  return `${url}${url.includes('?') ? '&' : '?'}${name}=${encodeURIComponent(value)}`
 }
 
 const KNOWN_PLATFORMS: BackendPlatform[] = ['windows', 'linux', 'android', 'macos']
@@ -72,7 +83,7 @@ class RemoteEventChannel {
 
   private connect(): void {
     if (this.socket || this.reconnectTimer !== null) return
-    const url = this.lastSequence > 0 ? `${this.url}?since=${this.lastSequence}` : this.url
+    const url = this.lastSequence > 0 ? withParam(this.url, 'since', String(this.lastSequence)) : this.url
     const socket = this.createSocket(url)
     this.socket = socket
     socket.onopen = () => { this.reconnectDelay = RECONNECT_MIN_MS }
@@ -106,11 +117,15 @@ class RemoteEventChannel {
 /** Backend of a headless Notia server, reached from a browser. */
 export function createRemoteTransport(options: RemoteTransportOptions): BackendTransport {
   const fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init))
+  const baseUrl = options.baseUrl ?? ''
+  const tokenHeaders: Record<string, string> = options.token ? { 'x-notia-token': options.token } : {}
+  const withToken = (url: string) => (options.token ? withParam(url, 'token', options.token) : url)
+  const eventsUrl = options.eventsUrl ?? (baseUrl ? withToken(`${baseUrl.replace(/^http/, 'ws')}/api/events`) : undefined)
   const commands = new Set(options.capabilities.commands)
   const platform = KNOWN_PLATFORMS.find((known) => known === options.capabilities.platform) ?? 'unknown'
   let events: RemoteEventChannel | null = null
   const channel = () => {
-    events ??= new RemoteEventChannel(options.eventsUrl ?? defaultEventsUrl(), options.createSocket ?? ((url) => new WebSocket(url)))
+    events ??= new RemoteEventChannel(eventsUrl ?? defaultEventsUrl(), options.createSocket ?? ((url) => new WebSocket(url)))
     return events
   }
 
@@ -120,10 +135,10 @@ export function createRemoteTransport(options: RemoteTransportOptions): BackendT
     async call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
       let response: Response
       try {
-        response = await fetchImpl('/api/invoke', {
+        response = await fetchImpl(`${baseUrl}/api/invoke`, {
           method: 'POST',
           credentials: 'same-origin',
-          headers: { 'content-type': 'application/json' },
+          headers: { 'content-type': 'application/json', ...tokenHeaders },
           body: JSON.stringify({ command, args: args ?? {} }),
         })
       } catch {
@@ -146,7 +161,7 @@ export function createRemoteTransport(options: RemoteTransportOptions): BackendT
     subscribe<T>(event: string, handler: (payload: T) => void): Promise<Unsubscribe> {
       return Promise.resolve(channel().subscribe(event, (payload) => handler(payload as T)))
     },
-    fileUrl: (path: string) => `/api/file?path=${encodeURIComponent(path)}`,
+    fileUrl: (path: string) => withToken(`${baseUrl}/api/file?path=${encodeURIComponent(path)}`),
     supports: (command: string) => commands.has(command),
   }
 }

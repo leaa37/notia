@@ -106,7 +106,7 @@ describe('Meeting panels', () => {
     render(<MeetingReadyPanel {...readyProps} />)
     const systemSwitch = screen.getByRole('switch', { name: /audio de la computadora/i })
     expect(systemSwitch).toHaveProperty('disabled', true)
-    expect(screen.getByText('Disponible solo en Windows')).toBeTruthy()
+    expect(screen.getByText('Disponible solo en Windows y Linux')).toBeTruthy()
     fireEvent.click(screen.getByRole('switch', { name: /micrófono/i }))
     expect(readyProps.onToggleSource).toHaveBeenCalledWith('microphone')
     fireEvent.click(screen.getByRole('button', { name: 'Iniciar grabación' }))

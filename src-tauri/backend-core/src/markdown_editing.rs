@@ -93,6 +93,12 @@ pub enum MarkdownOperation {
         find: String,
         replace: String,
     },
+    /// Replaces what is under a heading (its text without `#`), up to the
+    /// next heading of the same or a higher level; the heading stays.
+    ReplaceSection {
+        heading: String,
+        content: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,10 +212,23 @@ struct LineSpan {
 #[derive(Debug, Clone)]
 struct FrontmatterField {
     key: String,
+    /// The whole entry: its key line and, for a block value, the indented or
+    /// `- item` lines under it.
     line: LineSpan,
     value_start: usize,
     value_end: usize,
+    /// A block list reads as `[a, b]`; an indented value as its lines joined.
     value: String,
+    /// The value is written on the lines under the key: a replacement of
+    /// `value_start..value_end` needs a space after the colon.
+    block: bool,
+}
+
+impl FrontmatterField {
+    /// `value` as it replaces the field's value range.
+    fn replacement(&self, value: &str) -> String {
+        if self.block { format!(" {value}") } else { value.to_string() }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -830,6 +849,7 @@ fn plan_operation(
             })
         }
         MarkdownOperation::ReplaceText { find, replace } => edit_text(source, find, replace),
+        MarkdownOperation::ReplaceSection { heading, content } => edit_section(source, heading, content),
     }
 }
 
@@ -844,17 +864,20 @@ fn edit_text(source: &str, find: &str, replace: &str) -> Result<EditPlan, Backen
         ));
     }
     let newline = newline_for(source);
-    let find = find.replace('\n', newline);
-    let mut matches = source.match_indices(&find);
-    let Some((start, _)) = matches.next() else {
+    let exact = find.replace('\n', newline);
+    let found = source.match_indices(&exact).map(|(start, _)| (start, start + exact.len())).collect::<Vec<_>>();
+    // Copied from a reading, a table may differ in its padding, trailing
+    // spaces or `<br />`: those are compared loosely when nothing matches.
+    let found = if found.is_empty() { loose_matches(source, find) } else { found };
+    let Some(&(start, end)) = found.first() else {
         return Err(BackendError::invalid_input(
-            "El texto de find no está en el documento: copialo tal cual de la última lectura, con sus mayúsculas, acentos y signos.",
+            "El texto de find no está en el documento: copialo tal cual de la última lectura, con sus mayúsculas, acentos y signos. Para cambiar una tabla o una sección entera usá replaceSection {heading, content}.",
         ));
     };
-    let count = 1 + matches.count();
-    if count > 1 {
+    if found.len() > 1 {
         return Err(BackendError::invalid_input(format!(
-            "El texto de find aparece {count} veces en el documento: agregá las palabras de alrededor para que aparezca una sola vez."
+            "El texto de find aparece {} veces en el documento: agregá las palabras de alrededor para que aparezca una sola vez.",
+            found.len()
         )));
     }
     Ok(EditPlan {
@@ -862,8 +885,132 @@ fn edit_text(source: &str, find: &str, replace: &str) -> Result<EditPlan, Backen
         label: "texto".to_string(),
         ordinal: line_number_at(source, start),
         start,
-        end: start + find.len(),
+        end,
         replacement: replace.replace('\n', newline),
+    })
+}
+
+/// `text` with runs of spaces and tabs as one space, no spaces at the end of
+/// a line, `\r\n` as `\n` and every `<br>`, `<br/>` or `<br />` as `<br>`;
+/// with, for each byte, the range of `text` it comes from.
+fn loose_text(text: &str) -> (String, Vec<(usize, usize)>) {
+    let mut out = String::new();
+    let mut spans = Vec::new();
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < text.len() {
+        let rest = &text[index..];
+        if let Some(length) = line_break_tag(rest) {
+            out.push_str("<br>");
+            spans.extend(std::iter::repeat_n((index, index + length), 4));
+            index += length;
+            continue;
+        }
+        if bytes[index] == b' ' || bytes[index] == b'\t' {
+            let run = rest.bytes().take_while(|byte| *byte == b' ' || *byte == b'\t').count();
+            let next = bytes.get(index + run).copied();
+            if !matches!(next, None | Some(b'\n') | Some(b'\r')) {
+                out.push(' ');
+                spans.push((index, index + run));
+            }
+            index += run;
+            continue;
+        }
+        if rest.starts_with("\r\n") {
+            index += 1;
+            continue;
+        }
+        let character = rest.chars().next().expect("not at the end");
+        out.push(character);
+        spans.extend(std::iter::repeat_n((index, index + character.len_utf8()), character.len_utf8()));
+        index += character.len_utf8();
+    }
+    (out, spans)
+}
+
+/// The length of a `<br>`, `<br/>` or `<br />` at the start of `text`.
+fn line_break_tag(text: &str) -> Option<usize> {
+    let head = text.get(..3)?;
+    if !head.eq_ignore_ascii_case("<br") {
+        return None;
+    }
+    let after = &text[3..];
+    let spaces = after.bytes().take_while(|byte| *byte == b' ').count();
+    let after = &after[spaces..];
+    let close = if after.starts_with("/>") { 2 } else if after.starts_with('>') { 1 } else { return None };
+    Some(3 + spaces + close)
+}
+
+/// The ranges of `source` that match `find` compared loosely (`loose_text`).
+fn loose_matches(source: &str, find: &str) -> Vec<(usize, usize)> {
+    let (find, _) = loose_text(find.trim_matches([' ', '\t']));
+    if find.trim().is_empty() {
+        return Vec::new();
+    }
+    let (text, spans) = loose_text(source);
+    text.match_indices(&find).map(|(start, _)| (spans[start].0, spans[start + find.len() - 1].1)).collect()
+}
+
+/// The heading lines of `source` outside fenced blocks: (line, level, text).
+fn headings(source: &str) -> Vec<(LineSpan, usize, String)> {
+    let mut in_fence: Option<(char, usize)> = None;
+    let mut found = Vec::new();
+    for line in line_spans(source) {
+        if let Some((character, length)) = fence_marker(&line.text) {
+            match in_fence {
+                Some((open, open_length)) if character == open && length >= open_length => in_fence = None,
+                None => in_fence = Some((character, length)),
+                _ => {}
+            }
+            continue;
+        }
+        if in_fence.is_some() {
+            continue;
+        }
+        let level = line.text.bytes().take_while(|byte| *byte == b'#').count();
+        if (1..=6).contains(&level) && line.text[level..].starts_with(' ') {
+            let text = line.text[level..].trim().trim_end_matches('#').trim().to_string();
+            found.push((line, level, text));
+        }
+    }
+    found
+}
+
+fn edit_section(source: &str, heading: &str, content: &str) -> Result<EditPlan, BackendError> {
+    valid_value(content)?;
+    let wanted = heading.trim().trim_start_matches('#').trim();
+    if wanted.is_empty() {
+        return Err(BackendError::invalid_input("replaceSection necesita en heading el texto del encabezado."));
+    }
+    let same = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase() == wanted.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let all = headings(source);
+    let matching = all.iter().enumerate().filter(|(_, (_, _, text))| same(text)).collect::<Vec<_>>();
+    let [(index, (line, level, text))] = matching.as_slice() else {
+        if matching.is_empty() {
+            let names = all.iter().take(30).map(|(_, _, text)| format!("«{text}»")).collect::<Vec<_>>().join(", ");
+            return Err(BackendError::invalid_input(format!("No hay un encabezado «{wanted}» en el documento. Encabezados: {names}.")));
+        }
+        return Err(BackendError::invalid_input(format!(
+            "Hay {} encabezados «{wanted}»: cambiá la sección con replaceText.",
+            matching.len()
+        )));
+    };
+    let end = all[index + 1..].iter().find(|(_, other, _)| other <= level).map(|(next, _, _)| next.start);
+    let newline = newline_for(source);
+    let body = content.trim_matches(['\n', '\r']).replace("\r\n", "\n").replace('\n', newline);
+    let replacement = match (body.is_empty(), end) {
+        (true, Some(_)) => newline.to_string(),
+        (true, None) => String::new(),
+        (false, Some(_)) => format!("{newline}{body}{newline}{newline}"),
+        (false, None) => format!("{newline}{body}{newline}"),
+    };
+    Ok(EditPlan {
+        kind: MarkdownAnchorKind::Document,
+        label: text.clone(),
+        ordinal: line_number_at(source, line.start),
+        start: line.end,
+        end: end.unwrap_or(source.len()),
+        replacement,
     })
 }
 
@@ -910,7 +1057,7 @@ fn edit_tag(source: &str, tag: &str, add: bool) -> Result<EditPlan, BackendError
             ordinal: 0,
             start: field.value_start,
             end: field.value_end,
-            replacement: value,
+            replacement: field.replacement(&value),
         })
     } else {
         let newline = newline_for(source);
@@ -1293,10 +1440,31 @@ pub fn with_context(source: &str, tag: &str) -> Option<String> {
     match metadata {
         Some(metadata) => match metadata.fields.iter().find(|field| field.key == "contexto") {
             Some(field) if field.value.trim().trim_matches('"').eq_ignore_ascii_case(tag) => None,
-            Some(field) => replace_range(source, field.value_start, field.value_end, &value).ok(),
+            Some(field) => replace_range(source, field.value_start, field.value_end, &field.replacement(&value)).ok(),
             None => replace_range(source, metadata.close_start, metadata.close_start, &format!("contexto: {value}{newline}")).ok(),
         },
         None => Some(format!("---{newline}contexto: {value}{newline}---{newline}{source}")),
+    }
+}
+
+/// The note with the top-level `key` set to `value`: the value is replaced,
+/// or the key added (with a frontmatter when there is none). `None` when it
+/// already has that value, for ColdPass vaults and for malformed frontmatter,
+/// which is never rewritten implicitly.
+pub fn with_property(source: &str, key: &str, value: &str) -> Option<String> {
+    if crate::coldpass::is_coldpass_vault(source) {
+        return None;
+    }
+    let metadata = frontmatter(source).ok()?;
+    let newline = newline_for(source);
+    let serialized = serialize_value(value);
+    match metadata {
+        Some(metadata) => match metadata.fields.iter().find(|field| field.key == key) {
+            Some(field) if field.value.trim().trim_matches(['"', '\'']) == value => None,
+            Some(field) => replace_range(source, field.value_start, field.value_end, &field.replacement(&serialized)).ok(),
+            None => replace_range(source, metadata.close_start, metadata.close_start, &format!("{key}: {serialized}{newline}")).ok(),
+        },
+        None => Some(format!("---{newline}{key}: {serialized}{newline}---{newline}{source}")),
     }
 }
 
@@ -1346,7 +1514,8 @@ fn frontmatter(source: &str) -> Result<Option<Frontmatter>, BackendError> {
         .skip(1)
         .find(|line| line.text == "---" || line.text == "...")
         .ok_or_else(|| BackendError::invalid_input("El frontmatter no tiene cierre."))?;
-    let mut fields = Vec::new();
+    let mut fields: Vec<FrontmatterField> = Vec::new();
+    let mut block_items: Vec<String> = Vec::new();
     for line in lines
         .iter()
         .skip(1)
@@ -1355,6 +1524,23 @@ fn frontmatter(source: &str) -> Result<Option<Frontmatter>, BackendError> {
         if line.text.trim().is_empty() || line.text.trim_start().starts_with('#') {
             continue;
         }
+        // A block value (`tags:` and then `  - a`): the line belongs to the
+        // entry above, which must have had no value on its own line.
+        let continues = line.text.starts_with([' ', '\t']) || line.text.starts_with("- ") || line.text == "-";
+        if continues {
+            let Some(field) = fields.last_mut().filter(|field| field.block) else {
+                return Err(BackendError::invalid_input(
+                    "El frontmatter contiene una entrada inválida.",
+                ));
+            };
+            field.line.end = line.end;
+            field.line.text_end = line.text_end;
+            field.value_end = line.text_end;
+            block_items.push(line.text.trim().to_string());
+            field.value = block_value(&block_items);
+            continue;
+        }
+        block_items.clear();
         let Some((key, value)) = line.text.split_once(':') else {
             return Err(BackendError::invalid_input(
                 "El frontmatter contiene una entrada inválida.",
@@ -1367,18 +1553,33 @@ fn frontmatter(source: &str) -> Result<Option<Frontmatter>, BackendError> {
                 .bytes()
                 .take_while(|byte| *byte == b' ' || *byte == b'\t')
                 .count();
+        let value = value.trim();
+        // `key:` alone, or a folded/literal scalar (`>`, `|-`…), takes the
+        // lines under it.
+        let block = value.is_empty() || value.starts_with(['>', '|']);
         fields.push(FrontmatterField {
             key,
             line: line.clone(),
-            value_start,
+            value_start: if block { line.start + line.text.find(':').unwrap_or(0) + 1 } else { value_start },
             value_end: line.text_end,
-            value: value.trim().trim_matches('"').to_string(),
+            value: if block { String::new() } else { value.trim_matches('"').to_string() },
+            block,
         });
     }
     Ok(Some(Frontmatter {
         close_start: close.start,
         fields,
     }))
+}
+
+/// The value of a block entry: `[a, b]` when its lines are `- item`, or
+/// else its lines joined with spaces (a folded scalar).
+fn block_value(items: &[String]) -> String {
+    if items.iter().all(|item| item.starts_with('-')) {
+        let values = items.iter().map(|item| item.trim_start_matches('-').trim().trim_matches(['"', '\'']).to_string()).collect::<Vec<_>>();
+        return format!("[{}]", values.join(", "));
+    }
+    items.join(" ")
 }
 
 fn wikilinks(source: &str) -> Result<Vec<MarkupSpan>, BackendError> {
@@ -1917,6 +2118,21 @@ mod tests {
     }
 
     #[test]
+    fn a_property_is_replaced_or_added() {
+        assert_eq!(
+            with_property("---\npublicado: false\ncreatedAt: 1\n---\nCuerpo\n", "publicado", "true").as_deref(),
+            Some("---\npublicado: true\ncreatedAt: 1\n---\nCuerpo\n")
+        );
+        assert_eq!(
+            with_property("---\ncreatedAt: 1\n---\nCuerpo\n", "nextPage", "[[Curso/dos.md]]").as_deref(),
+            Some("---\ncreatedAt: 1\nnextPage: \"[[Curso/dos.md]]\"\n---\nCuerpo\n")
+        );
+        assert_eq!(with_property("---\nnextPage: \"[[a.md]]\"\n---\n", "nextPage", "[[a.md]]"), None);
+        assert_eq!(with_property("Sin propiedades", "publicado", "false").as_deref(), Some("---\npublicado: false\n---\nSin propiedades"));
+        assert_eq!(with_property("---\npublicado: true\n", "publicado", "false"), None);
+    }
+
+    #[test]
     fn a_note_takes_the_context_of_its_folder() {
         assert_eq!(
             with_context("---\ncreatedAt: 1\ncontexto: \"#Personal\"\n---\nCuerpo\n", "#Laboral").as_deref(),
@@ -2051,6 +2267,35 @@ sin cierre
         .expect("preview");
         assert!(preview.new_content.starts_with("---\ntags: [work]"));
         assert_eq!(preview.old_content, "# title\n");
+    }
+
+    #[test]
+    fn tables_and_sections_can_be_replaced() {
+        let source = "# Doc\n\n## 18. Pagos\n\n| Paso | Detalle |\n|------|---------|\n| 1    | uno<br />dos   |\n\n### 18.1 Nota\n\ntexto\n\n## 19. Cierre\n\nfin\n";
+        // Copied with other padding and `<br>`: it still matches, once.
+        let loose = preview_markdown_edit(source, &request("notes/a.md", MarkdownOperation::ReplaceText { find: "| 1 | uno<br>dos |".into(), replace: "| 1 | tres |".into() })).expect("loose");
+        assert!(loose.new_content.contains("|------|---------|\n| 1 | tres |\n\n### 18.1"), "{}", loose.new_content);
+        let section = preview_markdown_edit(source, &request("notes/a.md", MarkdownOperation::ReplaceSection { heading: "## 18. pagos".into(), content: "| A | B |\n|---|---|\n| 1 | 2 |".into() })).expect("section");
+        assert_eq!(section.new_content, "# Doc\n\n## 18. Pagos\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n## 19. Cierre\n\nfin\n");
+        let last = preview_markdown_edit(source, &request("notes/a.md", MarkdownOperation::ReplaceSection { heading: "19. Cierre".into(), content: "nuevo".into() })).expect("last");
+        assert!(last.new_content.ends_with("## 19. Cierre\n\nnuevo\n"));
+        let missing = preview_markdown_edit(source, &request("notes/a.md", MarkdownOperation::ReplaceSection { heading: "20".into(), content: "x".into() })).expect_err("missing");
+        assert!(missing.message.contains("«18. Pagos»"), "{}", missing.message);
+    }
+
+    #[test]
+    fn a_block_list_in_the_frontmatter_does_not_block_editing() {
+        let source = "---\ntitle: Nota\ntags:\n  - uno\n  - dos\nresumen: >\n  linea larga\n---\n# A\n\nfrase vieja\n";
+        assert!(validate_markdown_format(source).is_ok());
+        let tag = preview_markdown_edit(source, &request("notes/a.md", MarkdownOperation::AddTag { tag: "tres".into() })).expect("tag");
+        assert!(tag.new_content.starts_with("---\ntitle: Nota\ntags: [dos, tres, uno]\nresumen: >\n  linea larga\n---\n"), "{}", tag.new_content);
+        let set = preview_markdown_edit(source, &request("notes/a.md", MarkdownOperation::SetFrontmatter { key: "tags".into(), value: "x".into() })).expect("set");
+        assert!(set.new_content.starts_with("---\ntitle: Nota\ntags: x\nresumen:"), "{}", set.new_content);
+        let removed = preview_markdown_edit(source, &request("notes/a.md", MarkdownOperation::RemoveFrontmatter { key: "tags".into() })).expect("remove");
+        assert!(removed.new_content.starts_with("---\ntitle: Nota\nresumen:"), "{}", removed.new_content);
+        assert_eq!(with_context(source, "#System").as_deref().map(|text| text.contains("contexto: ")), Some(true));
+        // A list line with no key above it is still invalid.
+        assert!(validate_markdown_format("---\n  - suelto\n---\n").is_err());
     }
 
     #[test]

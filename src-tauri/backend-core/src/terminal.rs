@@ -35,6 +35,39 @@ const SAVED_TAIL_CHARS: usize = 12_000;
 /// A line longer than this goes out without waiting for its end.
 const MAX_PARTIAL_CHARS: usize = 4_000;
 
+/// What makes `command` a PowerShell or Windows command, which `sh` would
+/// fail on with a syntax error: a cmdlet (`Test-Path`), `$env:`, a
+/// PowerShell block (`if (…) {`) or a Windows-only program.
+pub fn windows_syntax(command: &str) -> Option<String> {
+    const VERBS: [&str; 16] = [
+        "Get", "Set", "New", "Remove", "Test", "Select", "Where", "ForEach", "Write", "Invoke", "Start", "Stop", "Out", "Resolve", "Format", "Import",
+    ];
+    const PROGRAMS: [&str; 6] = ["netsh", "ipconfig", "tasklist", "taskkill", "powershell", "reg"];
+    if command.contains("$env:") {
+        return Some("$env:".to_string());
+    }
+    for token in command.split(|character: char| character.is_whitespace() || "();|{}".contains(character)) {
+        let token = token.trim_matches(['"', '\'', '&', '.']);
+        if let Some((verb, noun)) = token.split_once('-') {
+            let cmdlet = VERBS.contains(&verb) && noun.chars().next().is_some_and(char::is_uppercase) && noun.chars().all(char::is_alphanumeric);
+            if cmdlet {
+                return Some(token.to_string());
+            }
+        }
+        let program = token.strip_suffix(".exe").unwrap_or(token).to_lowercase();
+        if PROGRAMS.contains(&program.as_str()) && token.len() == program.len() + if token.ends_with(".exe") { 4 } else { 0 } {
+            if program != "reg" || command.trim_start().to_lowercase().starts_with("reg ") {
+                return Some(token.to_string());
+            }
+        }
+    }
+    let compact = command.split_whitespace().collect::<Vec<_>>().join(" ");
+    if ["if (", "foreach (", "} else {"].iter().any(|block| compact.contains(block)) && compact.contains('{') {
+        return Some("un bloque de PowerShell".to_string());
+    }
+    None
+}
+
 /// The shell that runs a command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TerminalShell {
@@ -157,6 +190,13 @@ impl TerminalRequest {
             )));
         }
         let shell = TerminalShell::parse(arguments.get("shell").and_then(Value::as_str))?;
+        if shell == TerminalShell::Sh {
+            if let Some(found) = windows_syntax(command) {
+                return Err(BackendError::invalid_input(format!(
+                    "El comando parece de PowerShell o de Windows ({found}), pero esta computadora no es Windows y corre en sh. Escribilo para sh: por ejemplo test -e en lugar de Test-Path, ls o find en lugar de Get-ChildItem, ip, ss o nmcli en lugar de netsh o ipconfig, y $VAR en lugar de $env:VAR."
+                )));
+            }
+        }
         let cwd = arguments.get("cwd").and_then(Value::as_str).map(str::trim).filter(|cwd| !cwd.is_empty());
         if let Some(cwd) = cwd {
             if !is_absolute_path(cwd) {
@@ -609,7 +649,7 @@ impl TerminalOutcome {
 
 /// What the model reads once the command ended.
 pub fn tool_result(request: &TerminalRequest, cwd: &str, outcome: TerminalOutcome, elapsed: Duration, transcript: &Transcript) -> Value {
-    json!({
+    let mut result = json!({
         "command": request.command,
         "shell": request.shell.id(),
         "cwd": cwd,
@@ -622,7 +662,16 @@ pub fn tool_result(request: &TerminalRequest, cwd: &str, outcome: TerminalOutcom
         "outputChars": transcript.chars(),
         // The command may have changed anything on the PC, the library too.
         "changed": true,
-    })
+    });
+    // A cut command did not fail on its own: say what to do next once.
+    if outcome == TerminalOutcome::TimedOut {
+        result["note"] = Value::String(format!(
+            "No falló: Notia lo cortó al llegar a timeoutSeconds ({} s) y lo que hizo hasta ahí puede haber quedado a medias. Si hace falta que termine, repetilo una sola vez con un timeoutSeconds mayor (hasta {}), según cuánto avanzó la salida.",
+            request.timeout.as_secs(),
+            MAX_TIMEOUT.as_secs()
+        ));
+    }
+    result
 }
 
 /// The chat message that keeps a finished command: what ran, how it ended
@@ -804,6 +853,17 @@ pub fn join_output(last: &mut BackendEvent, next: &BackendEvent) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_windows_command_is_caught_before_sh_runs_it() {
+        assert_eq!(super::windows_syntax("if (Test-Path C:\\x) { Get-ChildItem }").as_deref(), Some("Test-Path"));
+        assert_eq!(super::windows_syntax("netsh advfirewall show allprofiles").as_deref(), Some("netsh"));
+        assert_eq!(super::windows_syntax("$ip = $env:COMPUTERNAME").as_deref(), Some("$env:"));
+        assert_eq!(super::windows_syntax("ipconfig.exe /all").as_deref(), Some("ipconfig.exe"));
+        for command in ["ss -ulpen | grep 4398", "ls -la New-Report.md", "if [ -f x ]; then echo { ok; fi", "git log --oneline", "docker ps --format '{{.Names}}'", "registry=1 echo $registry"] {
+            assert_eq!(super::windows_syntax(command), None, "{command}");
+        }
+    }
     use super::*;
 
     fn decode(parts: &[&[u8]]) -> (String, String) {
@@ -926,6 +986,8 @@ mod tests {
         let timed_out = tool_result(&request, "C:\\repo", TerminalOutcome::TimedOut, Duration::from_secs(600), &transcript);
         assert_eq!(timed_out["timedOut"], true);
         assert!(timed_out["exitCode"].is_null());
+        assert!(timed_out["note"].as_str().is_some_and(|note| note.starts_with("No falló: Notia lo cortó")));
+        assert!(result.get("note").is_none(), "a command that ended has no note");
     }
 
     #[test]

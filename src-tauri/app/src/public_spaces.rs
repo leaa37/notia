@@ -5,13 +5,13 @@
 //! `backend-core::public_spaces`.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::backend::public_spaces::site::{Site, SitePage};
+use crate::backend::public_spaces::site::{Audience, Site, SitePage};
 use crate::backend::public_spaces::{
     free_port, in_items, is_covered, is_public_context, normalize_public_spaces, publishable_path, spaces_of, validate, ItemKind, PublicSpace,
     SpaceItem, PUBLIC_CONTEXT_TAG,
@@ -32,6 +32,21 @@ pub(crate) struct Snapshot {
     generation: i64,
     space: PublicSpace,
     pub(crate) site: Site,
+    /// The notes read, for the Owner's site, built the first time it asks.
+    pages: Vec<SitePage>,
+    images: Vec<String>,
+    owner_site: OnceLock<Site>,
+}
+
+impl Snapshot {
+    /// The site a reader sees, or the Owner's (with the drafts).
+    pub(crate) fn site_for(&self, owner: bool) -> &Site {
+        if !owner {
+            return &self.site;
+        }
+        self.owner_site
+            .get_or_init(|| Site::build_for(&self.space.name, &self.space.items, self.pages.clone(), self.images.clone(), Audience::Owner))
+    }
 }
 
 #[derive(Default)]
@@ -39,7 +54,26 @@ pub(crate) struct PublicSpacesState {
     snapshots: Mutex<HashMap<String, Arc<Snapshot>>>,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     servers: Mutex<HashMap<String, server::Running>>,
+    /// The Owner's sessions on the sites (`sessions.rs`).
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    owner_sessions: Mutex<sessions::OwnerSessions>,
+    /// Turns of the wikis' AI chats that run now: request id → space id
+    /// (`assistant.rs`).
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    assistant_turns: Mutex<HashMap<String, String>>,
+    /// The readers' metrics of each space (`metrics.rs`).
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    metrics: Mutex<metrics::MetricsCache>,
     errors: Mutex<HashMap<String, String>>,
+}
+
+/// Forgets what the spaces of `library_id` read: the next request reads the
+/// library again.
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+fn forget_snapshots(app: &AppHandle, library_id: &str) {
+    if let Ok(mut cache) = app.state::<PublicSpacesState>().snapshots.lock() {
+        cache.retain(|_, snapshot| snapshot.space.library_id != library_id);
+    }
 }
 
 /// Whether the note at `path` is inside a folder that a published space
@@ -97,7 +131,15 @@ fn build_snapshot(app: &AppHandle, space: &PublicSpace) -> Result<Snapshot, Back
         }
         Ok(())
     })?;
-    Ok(Snapshot { built_at: Instant::now(), generation, site: Site::build(&space.name, &space.items, pages, images), space: space.clone() })
+    Ok(Snapshot {
+        built_at: Instant::now(),
+        generation,
+        site: Site::build(&space.name, &space.items, pages.clone(), images.clone()),
+        space: space.clone(),
+        pages,
+        images,
+        owner_site: OnceLock::new(),
+    })
 }
 
 /// What the space `id` shows now, read again when it is older than
@@ -341,6 +383,45 @@ pub(crate) fn public_space_open(app: AppHandle, payload: OpenPayload) -> Result<
     server::open_in_browser(&format!("http://127.0.0.1:{}/", space.port))
 }
 
+/// The note of a wiki's rules, to open it in Notia.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RulesNote {
+    library_id: String,
+    path: String,
+    created: bool,
+}
+
+/// The note of the rules of the saved space `id`, which its chat follows:
+/// Notia creates it, with what it is for, the first time. It is a hidden
+/// note of the library, outside what any space publishes.
+pub(crate) fn public_space_rules(app: AppHandle, payload: OpenPayload) -> Result<RulesNote, BackendError> {
+    use crate::backend::public_spaces::assistant::{rules_path, rules_template};
+    let space = space(&app, &payload.id).ok_or_else(|| BackendError::invalid_input("Guardá el espacio antes de escribir sus reglas."))?;
+    let path = rules_path(&space.id);
+    let created = crate::library_documents::with_documents(&app, &space.library_id, |documents| {
+        if documents.read(&path)?.is_some() {
+            return Ok(false);
+        }
+        documents.write(&path, None, &rules_template(&space.name)).map(|_| true)
+    })?;
+    Ok(RulesNote { library_id: space.library_id, path, created })
+}
+
+/// The rules of the wiki whose chat runs the turn `request_id`, for the
+/// agent's rules of that turn.
+pub(crate) fn assistant_rules(app: &AppHandle, library_id: &str, request_id: &str) -> Result<Option<String>, BackendError> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        assistant::turn_rules(app, library_id, request_id)
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (app, library_id, request_id);
+        Ok(None)
+    }
+}
+
 /// Plugin that publishes the saved spaces when Notia starts (not on a client
 /// of a host, whose library is the host's).
 pub(crate) fn init() -> crate::host::plugin::TauriPlugin<crate::host::Wry> {
@@ -364,6 +445,38 @@ pub(crate) fn init() -> crate::host::plugin::TauriPlugin<crate::host::Wry> {
         .build()
 }
 
+/// Runs a tool of a wiki's AI chat (`wiki_*`), for the wiki of its turn.
+pub(crate) fn assistant_tool(app: &AppHandle, context: &crate::backend::BackendRequestContext, name: &str, arguments: &serde_json::Value) -> Result<serde_json::Value, BackendError> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        assistant::execute_tool(app, context, name, arguments)
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (app, context, name, arguments);
+        Err(BackendError::new(BackendErrorCode::Unsupported, "La wiki se edita desde la computadora que la publica.", false))
+    }
+}
+
+/// The change a tool of a wiki's AI chat asks to confirm.
+pub(crate) fn assistant_preview(
+    app: &AppHandle,
+    context: &crate::backend::BackendRequestContext,
+    call_id: &str,
+    name: &str,
+    arguments: &serde_json::Value,
+) -> Result<crate::backend::MutationPreview, BackendError> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        assistant::preview(app, context, call_id, name, arguments)
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (app, context, call_id, name, arguments);
+        Err(BackendError::new(BackendErrorCode::Unsupported, "La wiki se edita desde la computadora que la publica.", false))
+    }
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn remember_error(app: &AppHandle, id: &str, error: Option<String>) {
     if let Ok(mut errors) = app.state::<PublicSpacesState>().errors.lock() {
@@ -374,6 +487,16 @@ fn remember_error(app: &AppHandle, id: &str, error: Option<String>) {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod assistant;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod metrics;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod owner;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod pending;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod sessions;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod server;
 

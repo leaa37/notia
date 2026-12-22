@@ -46,6 +46,9 @@ pub enum ToolAction {
     /// Lo que comió la persona: se busca su receta en Recetas (o se crea) y
     /// se carga en Salud por la cantidad que comió.
     Meal(MealRequest),
+    /// Una comida ya cargada corregida con lo que la persona contó que
+    /// comió en realidad: la IA vuelve a estimar sus valores.
+    Reestimate { id: String, input: MealInput, description: String },
 }
 
 /// Una comida contada por la persona o vista en una foto.
@@ -145,6 +148,19 @@ fn meal_candidates(meals: &[&super::Meal]) -> String {
 /// follows the dish); without `meal`, the last one logged (that day, with
 /// `date`). Without a single match, the error lists candidates with their
 /// id instead of leaving the agent to search.
+/// The meals that have the most words of `reference` in their name or
+/// category («yogur del desayuno» finds «Yogurt griego con granola» of
+/// the desayuno); none when no meal has any word.
+fn by_words<'a>(meals: impl Iterator<Item = &'a super::Meal>, reference: &str) -> Vec<&'a super::Meal> {
+    let terms = crate::text_search::query_terms(reference);
+    let scored = meals
+        .map(|meal| (crate::text_search::hits(&terms, &fold(&format!("{} {}", meal.name, meal.category.label()))), meal))
+        .filter(|(hits, _)| *hits > 0)
+        .collect::<Vec<_>>();
+    let best = scored.iter().map(|(hits, _)| *hits).max().unwrap_or(0);
+    scored.into_iter().filter(|(hits, _)| *hits == best).map(|(_, meal)| meal).collect()
+}
+
 fn resolve_meal<'a>(data: &'a HealthData, arguments: &Value) -> Result<&'a super::Meal, HealthError> {
     let date = text(arguments, "date");
     let on_date = |meal: &&super::Meal| date.as_deref().is_none_or(|date| meal.date == date);
@@ -173,6 +189,7 @@ fn resolve_meal<'a>(data: &'a HealthData, arguments: &Value) -> Result<&'a super
     } else {
         exact
     };
+    let found = if found.is_empty() { by_words(data.meals.iter().filter(on_date), &reference) } else { found };
     match found.as_slice() {
         [meal] => Ok(meal),
         [] => {
@@ -182,7 +199,7 @@ fn resolve_meal<'a>(data: &'a HealthData, arguments: &Value) -> Result<&'a super
             Err(HealthError::not_found(if recent.is_empty() {
                 format!("No hay comidas cargadas{day}.")
             } else {
-                format!("No hay una comida «{reference}»{day}. Las últimas cargadas: {}. Repetí el pedido con meal = el id que corresponda.", meal_candidates(&recent))
+                format!("No hay una comida «{reference}»{day}. Las últimas cargadas: {}. Repetí el pedido con meal = el id o una palabra de su descripción.", meal_candidates(&recent))
             }))
         }
         several => Err(invalid(format!(
@@ -319,7 +336,11 @@ pub fn tool_action(name: &str, arguments: &Value, data: &HealthData, today: Date
                 recipe_id: meal.recipe_id.clone(),
             };
             meal_nutrition(arguments, &mut input)?;
-            change(HealthMutation::SaveMeal { id: Some(meal.id.clone()), input })
+            let said_values = ["kcal", "proteinG", "carbsG", "fatG", "fiberG"].iter().any(|key| arguments.get(*key).is_some_and(|value| !value.is_null()));
+            match text(arguments, "description") {
+                Some(description) if !said_values => Ok(ToolAction::Reestimate { id: meal.id.clone(), input, description }),
+                _ => change(HealthMutation::SaveMeal { id: Some(meal.id.clone()), input }),
+            }
         }
         "delete_health_record" => match text(arguments, "kind").map(|kind| fold(&kind)).as_deref() {
             Some("weight") | Some("peso") => {
@@ -346,6 +367,19 @@ fn round(value: f64) -> Value {
 }
 
 /// El estado de Salud de hoy para el modelo.
+/// The meals of the last 30 days logged with `recipe_id`, newest first:
+/// they keep the values they were logged with when the recipe changes.
+pub fn meals_with_recipe(data: &HealthData, recipe_id: &str, today: Date) -> Vec<Value> {
+    let since = today.checked_sub(jiff::Span::new().days(30)).unwrap_or(today).to_string();
+    let mut meals = data.meals.iter().filter(|meal| meal.recipe_id.as_deref() == Some(recipe_id) && meal.date >= since).collect::<Vec<_>>();
+    meals.sort_by(|left, right| right.date.cmp(&left.date).then(right.created_at_ms.cmp(&left.created_at_ms)));
+    meals
+        .into_iter()
+        .take(10)
+        .map(|meal| json!({ "id": meal.id, "date": meal.date, "category": meal.category.id(), "name": meal.name, "kcal": round(meal.nutrition.kcal) }))
+        .collect()
+}
+
 pub fn summary_view(data: &HealthData, today: Date) -> Value {
     let vitals = vitals(data, today);
     let Some(profile) = &data.profile else {
@@ -411,13 +445,22 @@ pub fn summary_view(data: &HealthData, today: Date) -> Value {
             "notes": plan.notes,
             "recommendations": plan.recommendations,
         })),
+        // A day without meals has no totals (null), never zeros that read
+        // as a day without eating.
         "todayFood": {
-            "kcal": eaten.kcal,
-            "remainingKcal": plan.map(|plan| plan.kcal - eaten.kcal),
-            "macrosG": MacroKey::ALL.iter().map(|key| (key.id().to_string(), round(eaten.get(*key)))).collect::<Map<_, _>>(),
+            "kcal": (!meals.is_empty()).then_some(eaten.kcal),
+            "remainingKcal": plan.filter(|_| !meals.is_empty()).map(|plan| plan.kcal - eaten.kcal),
+            "macrosG": (!meals.is_empty()).then(|| MacroKey::ALL.iter().map(|key| (key.id().to_string(), round(eaten.get(*key)))).collect::<Map<_, _>>()),
             "meals": meals.iter().map(|meal| json!({ "id": meal.id, "category": meal.category.id(), "name": meal.name, "kcal": meal.nutrition.kcal })).collect::<Vec<_>>(),
+            // A day with nothing loaded is not a day at zero.
+            "logged": !meals.is_empty(),
+            "mainMealsMissing": main_meals_missing(&meals),
+            "note": if meals.is_empty() { Some("Hoy no hay comidas cargadas: el día está sin registro, no en cero. No lo informes como que no comió.") } else { None },
         },
-        "waterTodayMl": data.water.get(&key).copied().unwrap_or_default(),
+        // null: no water loaded today (a missing record, not a day without
+        // drinking).
+        "waterTodayMl": data.water.get(&key).copied(),
+        "missingMeans": "null en comidas, agua, pasos o sueño es un dato sin cargar, no un cero: no lo informes como consumo real; podés proponer cargarlo.",
         "stepsToday": data.steps.get(&key),
         "stepsGoal": super::STEPS_GOAL,
         "sleepLastNightMinutes": data.sleep.get(&key),
@@ -438,6 +481,12 @@ pub fn summary_view(data: &HealthData, today: Date) -> Value {
         })),
         "measurements": data.measurements.len(),
     })
+}
+
+/// The main meals of the day with nothing loaded yet.
+fn main_meals_missing(meals: &[super::Meal]) -> Vec<&'static str> {
+    use super::MealCategory::{Almuerzo, Cena, Desayuno, Merienda};
+    [Desayuno, Almuerzo, Merienda, Cena].into_iter().filter(|category| !meals.iter().any(|meal| meal.category == *category)).map(|category| category.id()).collect()
 }
 
 /// Registros de un tipo entre dos fechas (los últimos 30 días si faltan).

@@ -21,6 +21,7 @@ pub mod browser;
 pub mod speaker_clustering;
 pub mod timed_transcript;
 pub mod catalog;
+pub mod tool_confirmations;
 pub mod chat_agents;
 pub mod chat_attachments;
 pub mod chat_context;
@@ -33,6 +34,8 @@ pub mod connection;
 pub mod mirror_sync;
 pub mod context;
 pub mod continuation;
+pub mod area_router;
+pub mod device_location;
 pub mod device_preferences;
 pub mod control;
 pub mod error;
@@ -79,6 +82,7 @@ pub mod remote_audio;
 pub mod reply_wait;
 pub mod runtime;
 pub mod speech_text;
+pub mod svg_blocks;
 pub mod task_board_actions;
 pub mod task_board_plan;
 pub mod task_board_tool_input;
@@ -101,6 +105,7 @@ pub mod weather;
 pub mod web_search;
 pub mod webhooks;
 pub mod whatsapp;
+pub mod workflows;
 pub mod wiki_links;
 
 pub use agent::{
@@ -119,16 +124,16 @@ pub use paths::{
     normalize_prompt_file_name, validate_agent_path, validate_logical_library_path, AgentPath,
     AgentPathKind, LogicalLibraryPath, ScopedAgentPath, ScopedLibraryPath, AGENT_DIRECTORY,
     DEFAULT_PROMPT_FILE, MEMORY_DIRECTORY, MEMORY_FILE, PROMPTS_DIRECTORY, RULES_FILE,
-    SKILLS_DIRECTORY, THOUGHTS_FILE, BIOGRAPHY_FILE, TALK_FILE, PEOPLE_FILE, IMPROVE_FILE,
+    SKILLS_DIRECTORY, THOUGHTS_FILE, BIOGRAPHY_FILE, TALK_FILE, PEOPLE_FILE, WORDS_FILE, IMPROVE_FILE,
 };
 pub use ports::{
     load_biography_for_context, load_memory_for_context, load_people_for_context, load_prompt_for_context, load_rules_for_context,
-    load_skills_for_context, load_talk_for_context, load_thoughts_for_context, save_memory_for_context, synchronize_default_prompt_for_context,
+    load_skills_for_context, load_talk_for_context, load_thoughts_for_context, load_words_for_context, save_memory_for_context, synchronize_default_prompt_for_context,
     AgentFileRepository, AgentSkill, AgentStateRepository, DocumentRepository, LibraryDescriptor,
     LibraryRepository, ScopedDocumentRepository,
 };
 pub use prompt::{
-    compose_system_prompt, load_prompt_parts, load_prompt_parts_with_request,
+    compose_system_prompt, keep_chosen_contexts, load_prompt_parts, load_prompt_parts_with_request, optional_contexts, PromptContextOption,
     resolve_rules_for_format, response_format_for_channel, strip_frontmatter, PromptLoadRequest,
     PromptParts, base_agent_prompt, CONVERSATION_AGENT_PROMPT, DEFAULT_AGENT_PROMPT, DEFAULT_AGENT_RULES,
 };
@@ -192,7 +197,7 @@ pub use markdown_editing::{
     MultiDocumentMarkdownEditRequest, MultiDocumentMarkdownPreview, SemanticMarkdownPreview,
     MAX_MARKDOWN_HUNKS, MAX_MARKDOWN_TAG_CHARS, MAX_MULTI_DOCUMENT_DOCUMENTS, MAX_MULTI_DOCUMENT_EDITS,
 };
-pub use prompt_guidance::{scope_guidance, XGRAPH_AGENT_GUIDE};
+pub use prompt_guidance::{scope_guidance, MARKDOWN_COMPONENTS_GUIDE, XGRAPH_AGENT_GUIDE};
 pub use protocol::{
     AgentRequest, AgentResponse, AttachmentKind, AttachmentRef, BackendEventEnvelope,
     BackendLimits, BackendMessage, BackendRequest, BackendRequestEnvelope, BackendResponse,

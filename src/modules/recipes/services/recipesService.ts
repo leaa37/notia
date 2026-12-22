@@ -1,3 +1,4 @@
+import { subscribeToSyncedTables } from '../../../services/sync/syncedDataEvents'
 import { callBackend, subscribeBackend, type Unsubscribe } from '../../../services/transport'
 import type { NotiaLibrary } from '../../../types/notia'
 import type { PhotoEdit, RecipeDetail, RecipeGrid, RecipeInput, RecipeQuery, RecipesError } from '../types/recipesTypes'
@@ -41,6 +42,7 @@ export async function subscribeToRecipes(library: NotiaLibrary, listener: () => 
   const stops = await Promise.all([
     subscribeBackend(RECIPES_CHANGED_EVENT, onEvent),
     subscribeBackend(TELEGRAM_LIBRARY_CHANGED_EVENT, onEvent),
+    subscribeToSyncedTables(['recipe'], listener),
   ])
   return () => stops.forEach((stop) => stop())
 }

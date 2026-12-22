@@ -96,9 +96,38 @@ pub(crate) fn read_http_request<S: Read>(stream: &mut S) -> Result<Vec<u8>, &'st
 
 /// Reads one request of at most `max_bytes` (headers and body).
 pub(crate) fn read_http_request_limited<S: Read>(stream: &mut S, max_bytes: usize) -> Result<Vec<u8>, &'static str> {
+    finish_http_request(stream, Vec::with_capacity(8192), max_bytes)
+}
+
+/// Reads until the end of the headers (and whatever part of the body came
+/// with them), up to `max_bytes`: a route that takes a large body reads the
+/// rest itself (`PUT /api/sync/upload` streams it to a file).
+pub(crate) fn read_http_head<S: Read>(stream: &mut S, max_bytes: usize) -> Result<Vec<u8>, &'static str> {
     let mut request = Vec::with_capacity(8192);
     let mut buffer = [0_u8; 8192];
-    let mut expected_size = None;
+    while find_header_end(&request).is_none() {
+        let read = stream.read(&mut buffer).map_err(|_| "400 Bad Request")?;
+        if read == 0 {
+            break;
+        }
+        request.extend_from_slice(&buffer[..read]);
+        if request.len() > max_bytes {
+            return Err("431 Request Header Fields Too Large");
+        }
+    }
+    Ok(request)
+}
+
+/// Reads the rest of a request whose first bytes are `request`.
+pub(crate) fn finish_http_request<S: Read>(stream: &mut S, mut request: Vec<u8>, max_bytes: usize) -> Result<Vec<u8>, &'static str> {
+    let mut buffer = [0_u8; 8192];
+    let mut expected_size = find_header_end(&request).map(|header_end| header_end + 4 + parse_content_length(&request[..header_end]));
+    if request.len() > max_bytes {
+        return Err("413 Payload Too Large");
+    }
+    if expected_size.is_some_and(|size| request.len() >= size) {
+        return Ok(request);
+    }
     loop {
         let read = stream.read(&mut buffer).map_err(|_| "400 Bad Request")?;
         if read == 0 {
@@ -118,6 +147,16 @@ pub(crate) fn read_http_request_limited<S: Read>(stream: &mut S, max_bytes: usiz
         }
     }
     Ok(request)
+}
+
+/// A WebSocket upgrade, from any origin (the loopback daemon authenticates
+/// by its token instead).
+pub(crate) fn is_websocket_upgrade_any_origin(request: &[u8]) -> bool {
+    let header = |name: &str| request_header_value(request, name);
+    header("sec-websocket-key").is_some()
+        && header("upgrade").is_some_and(|upgrade| upgrade.eq_ignore_ascii_case("websocket"))
+        && header("connection").is_some_and(|connection| connection.split(',').any(|value| value.trim().eq_ignore_ascii_case("upgrade")))
+        && header("sec-websocket-version").is_some_and(|version| version.trim() == "13")
 }
 
 pub(crate) fn is_websocket_upgrade(request: &[u8]) -> bool {

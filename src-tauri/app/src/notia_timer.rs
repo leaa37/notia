@@ -58,7 +58,7 @@ impl NotiaTimer {
     }
 }
 
-fn redact_saf_uris(value: &str) -> String {
+pub(crate) fn redact_saf_uris(value: &str) -> String {
     value
         .split_whitespace()
         .map(|token| {

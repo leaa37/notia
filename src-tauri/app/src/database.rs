@@ -12,7 +12,7 @@ use crate::host::{
 
 const NOTIA_DIRECTORY: &str = ".notia";
 const DATABASE_FILE_NAME: &str = "notia.db";
-pub const CURRENT_SCHEMA_VERSION: i64 = 40;
+pub const CURRENT_SCHEMA_VERSION: i64 = 45;
 /// A client's copy that never got its host's database.
 pub(crate) const COPY_WITHOUT_DATABASE: &str =
     "La copia de este equipo no tiene la base de datos de la biblioteca: conectate al host para completarla.";
@@ -102,39 +102,176 @@ pub struct LibraryDatabaseState {
 #[cfg(target_os = "android")]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct MobileDatabaseResult {
+struct MobileImportResult {
     ok: bool,
-    database_path: Option<String>,
     error: Option<String>,
 }
+
+// ---------- Connections kept for the next command ----------
+
+/// A connection to a library database that goes back to a small pool when
+/// dropped, so the next command of a burst (opening Finanzas asks several)
+/// reuses it instead of opening and configuring another. It goes back only
+/// without an open transaction; idle ones close after [`POOL_IDLE`], and
+/// [`release_connections`] closes them at once before the file is replaced
+/// (a connection open on Windows keeps the file from being renamed).
+pub struct LibraryConnection {
+    connection: Option<Connection>,
+    file: String,
+}
+
+impl std::ops::Deref for LibraryConnection {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        self.connection.as_ref().expect("connection kept until dropped")
+    }
+}
+
+impl std::ops::DerefMut for LibraryConnection {
+    fn deref_mut(&mut self) -> &mut Connection {
+        self.connection.as_mut().expect("connection kept until dropped")
+    }
+}
+
+impl Drop for LibraryConnection {
+    fn drop(&mut self) {
+        let Some(connection) = self.connection.take() else { return };
+        if !connection.is_autocommit() {
+            return;
+        }
+        if let Ok(mut pool) = pool().lock() {
+            let idle = pool.entry(std::mem::take(&mut self.file)).or_default();
+            if idle.len() < POOL_PER_FILE {
+                idle.push((connection, std::time::Instant::now()));
+            }
+        }
+    }
+}
+
+impl LibraryConnection {
+    fn new(connection: Connection, file: &Path) -> Self {
+        Self { connection: Some(connection), file: file.to_string_lossy().into_owned() }
+    }
+
+    /// The connection itself, for a holder that keeps it; it does not go
+    /// back to the pool.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub(crate) fn into_inner(mut self) -> Connection {
+        self.connection.take().expect("connection kept until dropped")
+    }
+}
+
+/// Idle connections kept per database file.
+const POOL_PER_FILE: usize = 3;
+/// An idle connection closes after this long without use.
+const POOL_IDLE: std::time::Duration = std::time::Duration::from_secs(20);
+
+type Pool = std::collections::HashMap<String, Vec<(Connection, std::time::Instant)>>;
+
+fn pool() -> &'static std::sync::Mutex<Pool> {
+    static POOL: std::sync::OnceLock<std::sync::Mutex<Pool>> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        // Idle connections close on their own: no file stays open for long.
+        crate::host::async_runtime::every("database-pool", POOL_IDLE, POOL_IDLE, close_idle_connections);
+        Default::default()
+    })
+}
+
+/// An idle connection to `file`, if there is a recent one.
+fn take_pooled(file: &Path) -> Option<LibraryConnection> {
+    let mut pool = pool().lock().ok()?;
+    let idle = pool.get_mut(file.to_string_lossy().as_ref())?;
+    while let Some((connection, since)) = idle.pop() {
+        if since.elapsed() < POOL_IDLE {
+            return Some(LibraryConnection::new(connection, file));
+        }
+    }
+    None
+}
+
+fn close_idle_connections() {
+    if let Ok(mut pool) = pool().lock() {
+        for idle in pool.values_mut() {
+            idle.retain(|(_, since)| since.elapsed() < POOL_IDLE);
+        }
+        pool.retain(|_, idle| !idle.is_empty());
+    }
+}
+
+/// Closes the idle connections to the database at `file` (before the file
+/// is replaced or its folder renamed).
+pub(crate) fn release_connections(file: &Path) {
+    if let Ok(mut pool) = pool().lock() {
+        pool.remove(file.to_string_lossy().as_ref());
+    }
+}
+
+/// Closes every idle connection (another library was opened, or memory is
+/// short).
+pub(crate) fn release_all_connections() {
+    if let Ok(mut pool) = pool().lock() {
+        pool.clear();
+    }
+}
+
+/// Folder of the app's private storage that keeps the Android databases.
+#[cfg(target_os = "android")]
+const MOBILE_DATABASES_DIRECTORY: &str = "library-databases";
 
 #[cfg(target_os = "android")]
 pub fn open_mobile_library_connection(
     app: &crate::host::AppHandle,
     directory_uri: &str,
-) -> Result<Connection, String> {
+) -> Result<LibraryConnection, String> {
+    if let Some(pooled) = mobile_database_path(app, directory_uri).ok().filter(|path| path.is_file()).and_then(|path| take_pooled(&path)) {
+        return Ok(pooled);
+    }
     let path = prepare_mobile_database(app, directory_uri)?;
     // A client works on its copy of the host's database.
     if crate::host_mirror::database_uri_is_copy(directory_uri) {
-        return open_copy_database_file(Path::new(&path));
+        return open_copy_database_file(&path).map(|connection| LibraryConnection::new(connection, &path));
     }
-    let connection = Connection::open(path)
-        .map_err(|error| format!("No se pudo abrir la copia SQLite Android: {error}"))?;
+    let connection = Connection::open(&path)
+        .map_err(|error| format!("No se pudo abrir la base SQLite de Android: {error}"))?;
     migrate(&connection).map_err(|error| format!("No se pudo migrar SQLite Android: {error}"))?;
-    Ok(connection)
+    Ok(LibraryConnection::new(connection, &path))
 }
 
-/// Opens the database of a client's copy kept in the SAF folder `tree_uri`.
+/// Opens the database of a client's copy kept for the SAF folder `tree_uri`.
 #[cfg(target_os = "android")]
 pub(crate) fn open_mobile_copy_database(app: &crate::host::AppHandle, tree_uri: &str) -> Result<Connection, String> {
     let path = prepare_mobile_database(app, tree_uri)?;
-    open_copy_database_file(Path::new(&path))
+    open_copy_database_file(&path)
 }
 
-/// Copies the SAF database of `directory_uri` into the app cache (once) and
-/// returns where the copy is.
+/// Where the database of the Android library `directory_uri` lives: in the
+/// app's private storage, for good, one folder per library (the SHA-256 of
+/// its URI, which is never written in clear). SQLite works on it directly,
+/// with WAL; nothing copies it back to the library's folder.
 #[cfg(target_os = "android")]
-fn prepare_mobile_database(app: &crate::host::AppHandle, directory_uri: &str) -> Result<String, String> {
+pub(crate) fn mobile_database_path(app: &crate::host::AppHandle, directory_uri: &str) -> Result<PathBuf, String> {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(directory_uri.as_bytes());
+    let name: String = digest.iter().take(16).map(|byte| format!("{byte:02x}")).collect();
+    let folder = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| "No se encontró el almacenamiento privado de Notia.".to_string())?
+        .join(MOBILE_DATABASES_DIRECTORY)
+        .join(name);
+    fs::create_dir_all(&folder).map_err(|_| "No se pudo preparar la base SQLite de Android.".to_string())?;
+    Ok(folder.join(DATABASE_FILE_NAME))
+}
+
+/// The private database of `directory_uri`. The first time, the database
+/// the library kept in its folder (`.notia/notia.db`, from before it moved
+/// to private storage) is imported once through SAF.
+#[cfg(target_os = "android")]
+fn prepare_mobile_database(app: &crate::host::AppHandle, directory_uri: &str) -> Result<PathBuf, String> {
+    let path = mobile_database_path(app, directory_uri)?;
+    if path.is_file() {
+        return Ok(path);
+    }
     let state = app
         .try_state::<LibraryDatabaseState>()
         .ok_or_else(|| "El adaptador SQLite Android no está disponible.".to_string())?;
@@ -146,9 +283,9 @@ fn prepare_mobile_database(app: &crate::host::AppHandle, directory_uri: &str) ->
         .as_ref()
         .ok_or_else(|| "El adaptador SQLite Android no está disponible.".to_string())?;
     let result = handle
-        .run_mobile_plugin::<MobileDatabaseResult>(
-            "prepareDatabase",
-            serde_json::json!({ "libraryUri": directory_uri }),
+        .run_mobile_plugin::<MobileImportResult>(
+            "importDatabase",
+            serde_json::json!({ "libraryUri": directory_uri, "targetPath": path.to_string_lossy() }),
         )
         .map_err(|error| format!("No se pudo preparar SQLite en Android: {error}"))?;
     if !result.ok {
@@ -156,61 +293,11 @@ fn prepare_mobile_database(app: &crate::host::AppHandle, directory_uri: &str) ->
             "No se pudo acceder a SQLite. Revisá el permiso de la carpeta de la biblioteca.".into()
         }));
     }
-    result
-        .database_path
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| "El adaptador Android no devolvió la copia SQLite temporal.".to_string())
-}
-
-/// Drops the temporary SQLite copies, so the next use copies the library's
-/// database again (the copy of a client got a new snapshot).
-#[cfg(target_os = "android")]
-pub(crate) fn discard_mobile_database_copies(app: &crate::host::AppHandle) {
-    let Some(state) = app.try_state::<LibraryDatabaseState>() else {
-        return;
-    };
-    let Ok(guard) = state.handle.lock() else {
-        return;
-    };
-    if let Some(handle) = guard.as_ref() {
-        if let Err(error) = handle.run_mobile_plugin::<serde_json::Value>("cleanupDatabases", serde_json::json!({})) {
-            log::error!("[notia:database] temporary SQLite copies were not discarded: {error}");
-        }
-    }
-}
-
-#[cfg(target_os = "android")]
-pub fn sync_mobile_library_connection(
-    app: &crate::host::AppHandle,
-    directory_uri: &str,
-) -> Result<(), String> {
-    let state = app
-        .try_state::<LibraryDatabaseState>()
-        .ok_or_else(|| "El adaptador SQLite Android no está disponible.".to_string())?;
-    let guard = state
-        .handle
-        .lock()
-        .map_err(|_| "No se pudo acceder al adaptador SQLite Android.".to_string())?;
-    let handle = guard
-        .as_ref()
-        .ok_or_else(|| "El adaptador SQLite Android no está disponible.".to_string())?;
-    let result = handle
-        .run_mobile_plugin::<MobileDatabaseResult>(
-            "syncDatabase",
-            serde_json::json!({ "libraryUri": directory_uri }),
-        )
-        .map_err(|error| format!("No se pudo sincronizar SQLite por SAF: {error}"))?;
-    if result.ok {
-        Ok(())
-    } else {
-        Err(result.error.unwrap_or_else(|| {
-            "No se pudo sincronizar SQLite. Volvé a autorizar la carpeta de la biblioteca.".into()
-        }))
-    }
+    Ok(path)
 }
 
 /// Opens the database of a client's copy at `path`, writable: the window
-/// works on it, and its changes reach the host row by row (`row_sync`) on
+/// works on it, and its changes reach the host row by row (`sync_outbox`) on
 /// the next sync.
 pub(crate) fn open_copy_database_file(path: &Path) -> Result<Connection, String> {
     if !path.is_file() {
@@ -218,9 +305,6 @@ pub(crate) fn open_copy_database_file(path: &Path) -> Result<Connection, String>
     }
     let connection = Connection::open(path).map_err(|error| format!("No se pudo abrir la copia de la base de datos: {error}"))?;
     let connection = check_copy_snapshot(connection)?;
-    connection
-        .busy_timeout(std::time::Duration::from_secs(5))
-        .map_err(|error| format!("No se pudo abrir la copia de la base de datos: {error}"))?;
     migrate(&connection).map_err(|error| format!("No se pudo migrar la copia de la base de datos: {error}"))?;
     Ok(connection)
 }
@@ -260,6 +344,31 @@ fn database_path(library_path: &str) -> Result<PathBuf, String> {
         return Err("La ruta de la librería no es un directorio válido.".to_string());
     }
     Ok(library_root.join(NOTIA_DIRECTORY).join(DATABASE_FILE_NAME))
+}
+
+fn table_has_column(
+    connection: &Connection,
+    table: &str,
+    column: &str,
+) -> Result<bool, rusqlite::Error> {
+    connection
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name=?2",
+            params![table, column],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|count| count > 0)
+}
+
+/// The workflow columns of schema 45, repaired however the version reads.
+fn ensure_workflow_columns(connection: &Connection) -> Result<(), rusqlite::Error> {
+    let transaction = connection.unchecked_transaction()?;
+    for table in ["ai_actions", "ai_action_test_requests"] {
+        if !table_has_column(&transaction, table, "workflow_json")? {
+            transaction.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN workflow_json TEXT;"))?;
+        }
+    }
+    transaction.commit()
 }
 
 /// Keeps a copy of a library with Finanzas movements before schema
@@ -513,17 +622,84 @@ const FINANCE_SCHEMA: &str = "
     );
 ";
 
+/// How long a connection waits for another one that writes. Each module's
+/// commands run on their own lane (`command_lanes`), so a wait only holds
+/// that module; a sync that replaces every row of a copy in one transaction
+/// can take several seconds on a phone, and a save that waits is better
+/// than a save that fails with «database is locked».
+const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(15_000);
+
+/// Settings of every connection to a library database:
+/// - `journal_mode = WAL`: readers never wait for a writer, and a writer
+///   waits only for another writer. It stays in the file; an in-memory
+///   database answers `memory`.
+/// - `synchronous = NORMAL`: with WAL, a power cut can lose the last
+///   commits but never corrupts the file.
+/// - `busy_timeout`: a writer waits up to 15 s for the previous one.
+pub(crate) fn configure_connection(connection: &Connection) -> Result<(), rusqlite::Error> {
+    connection.busy_timeout(BUSY_TIMEOUT)?;
+    let mode: String = connection.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+    if !mode.eq_ignore_ascii_case("wal") && !mode.eq_ignore_ascii_case("memory") {
+        log::warn!("[notia:database] the database kept journal mode {mode}");
+    }
+    connection.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")?;
+    // A row entering the outbox wakes the sync (`sync_signal`).
+    crate::sync_signal::watch_outbox(connection);
+    Ok(())
+}
+
 pub fn migrate(connection: &Connection) -> Result<i64, rusqlite::Error> {
-    migrate_to(connection, CURRENT_SCHEMA_VERSION)
+    // Every command opens its connection: the schema is checked in full
+    // once per database file and process, and again only when its schema
+    // changed (another process, or a file replaced by the sync).
+    let file = migrated_key(connection);
+    if let Some(file) = &file {
+        configure_connection(connection)?;
+        let cookie = schema_cookie(connection)?;
+        if migrated_files().lock().ok().and_then(|files| files.get(file).copied()) == Some(cookie) {
+            return Ok(CURRENT_SCHEMA_VERSION);
+        }
+    }
+    let version = migrate_to(connection, CURRENT_SCHEMA_VERSION)?;
+    if let Some(file) = file {
+        let cookie = schema_cookie(connection)?;
+        if let Ok(mut files) = migrated_files().lock() {
+            files.insert(file, cookie);
+        }
+    }
+    Ok(version)
+}
+
+/// Database files already migrated by this process, with the schema cookie
+/// (`PRAGMA schema_version`, which SQLite changes on every schema change)
+/// they had right after.
+fn migrated_files() -> &'static std::sync::Mutex<std::collections::HashMap<String, i64>> {
+    static FILES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, i64>>> = std::sync::OnceLock::new();
+    FILES.get_or_init(Default::default)
+}
+
+fn migrated_key(connection: &Connection) -> Option<String> {
+    connection.path().filter(|path| !path.is_empty() && *path != ":memory:").map(str::to_owned)
+}
+
+fn schema_cookie(connection: &Connection) -> Result<i64, rusqlite::Error> {
+    connection.query_row("PRAGMA schema_version", [], |row| row.get(0))
+}
+
+/// Forgets that the database at `path` was migrated: called after the file
+/// is replaced, so the next connection checks the new one in full.
+pub(crate) fn forget_migrated(path: &Path) {
+    if let Ok(mut files) = migrated_files().lock() {
+        files.retain(|file, _| Path::new(file) != path);
+    }
 }
 
 /// Applies the migrations up to `target`. Only tests stop before the current
 /// version, to build databases as older releases left them.
 fn migrate_to(connection: &Connection, target: i64) -> Result<i64, rusqlite::Error> {
+    configure_connection(connection)?;
     connection.execute_batch(
-        "PRAGMA foreign_keys = ON;
-         PRAGMA journal_mode = DELETE;
-         CREATE TABLE IF NOT EXISTS notia_schema_migrations (
+        "CREATE TABLE IF NOT EXISTS notia_schema_migrations (
              version INTEGER PRIMARY KEY,
              applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
          );",
@@ -1636,28 +1812,104 @@ fn migrate_to(connection: &Connection, target: i64) -> Result<i64, rusqlite::Err
     if current_version < 40 && target >= 40 {
         drop_finance_accounts(connection)?;
     }
+    // 41 to 45 are the versions 34 to 38 of the original repository, which
+    // this one had already used for Salud and Finanzas.
+    if current_version < 41 && target >= 41 {
+        // Captura de cambios (outbox) para sincronizar con el host fila por
+        // fila; `ensure_capture` importa el registro anterior
+        // (`notia_row_changes`) y crea los triggers.
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(crate::sync_outbox::SCHEMA)?;
+        transaction.execute("INSERT INTO notia_schema_migrations (version) VALUES (41)", [])?;
+        transaction.commit()?;
+    }
+    if current_version < 42 && target >= 42 {
+        // What a sync could not reconcile stays visible (`sync_outbox`).
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(crate::sync_outbox::CONFLICTS_SCHEMA)?;
+        transaction.execute("INSERT INTO notia_schema_migrations (version) VALUES (42)", [])?;
+        transaction.commit()?;
+    }
+    if current_version < 43 && target >= 43 {
+        // The outbox keeps the row before the first unsent change, for
+        // merging by columns (`sync_outbox::merge_rows`).
+        let transaction = connection.unchecked_transaction()?;
+        if !table_has_column(&transaction, "_sync_outbox", "base")? {
+            transaction.execute_batch(crate::sync_outbox::BASE_COLUMN)?;
+        }
+        transaction.execute("INSERT INTO notia_schema_migrations (version) VALUES (43)", [])?;
+        transaction.commit()?;
+    }
+    if current_version < 44 && target >= 44 {
+        // «Probar» an AI action on a device that does not run the services:
+        // the prompt waits here, travels with the sync, and the services
+        // computer runs it (`ai_actions::tick`).
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(
+            "CREATE TABLE IF NOT EXISTS ai_action_test_requests (
+                 run_id TEXT PRIMARY KEY,
+                 prompt TEXT NOT NULL,
+                 when_label TEXT NOT NULL,
+                 created_at INTEGER NOT NULL
+             );
+             INSERT INTO notia_schema_migrations (version) VALUES (44);",
+        )?;
+        transaction.commit()?;
+    }
+    if current_version < 45 && target >= 45 {
+        // Workflow runs: the state of each node as JSON decided by
+        // backend-core::workflows::run, kept a week.
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(
+            "CREATE TABLE IF NOT EXISTS workflow_runs (
+                 id TEXT PRIMARY KEY,
+                 workflow TEXT NOT NULL,
+                 status TEXT NOT NULL,
+                 trigger TEXT NOT NULL,
+                 started_at INTEGER NOT NULL,
+                 finished_at INTEGER,
+                 run_json TEXT NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS idx_workflow_runs_workflow
+                 ON workflow_runs(workflow, started_at);",
+        )?;
+        // An AI action may run a workflow (`backend-core::ai_actions::AiActionWorkflow`).
+        if !table_has_column(&transaction, "ai_actions", "workflow_json")? {
+            transaction.execute_batch("ALTER TABLE ai_actions ADD COLUMN workflow_json TEXT;")?;
+        }
+        // «Probar» an action with a workflow elsewhere keeps its workflow too.
+        if !table_has_column(&transaction, "ai_action_test_requests", "workflow_json")? {
+            transaction.execute_batch("ALTER TABLE ai_action_test_requests ADD COLUMN workflow_json TEXT;")?;
+        }
+        transaction.execute("INSERT INTO notia_schema_migrations (version) VALUES (45)", [])?;
+        transaction.commit()?;
+    }
     // Some development builds recorded schema version 18/19 before the
     // association columns were present. Repair the invariant independently
     // of the version marker so existing libraries can load their dashboard.
     if target < CURRENT_SCHEMA_VERSION {
         return Ok(current_version.max(target));
     }
-    // Which rows changed and when, for the copies of a host (`row_sync`).
-    crate::row_sync::ensure_tracking(connection)?;
+    ensure_workflow_columns(connection)?;
+    // Each change of a row enters the outbox, for the host and its copies.
+    crate::sync_outbox::ensure_capture(connection)?;
     Ok(current_version.max(CURRENT_SCHEMA_VERSION))
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn open_library_connection(library_path: &str) -> Result<Connection, String> {
+pub fn open_library_connection(library_path: &str) -> Result<LibraryConnection, String> {
     let path = database_path(library_path)?;
+    if let Some(pooled) = take_pooled(&path) {
+        return Ok(pooled);
+    }
     // A client works on its copy of the host's database.
     if crate::host_mirror::database_is_copy(library_path) {
-        return open_copy_database_file(&path);
+        return open_copy_database_file(&path).map(|connection| LibraryConnection::new(connection, &path));
     }
     let connection =
-        Connection::open(path).map_err(|error| format!("No se pudo abrir SQLite: {error}"))?;
+        Connection::open(&path).map_err(|error| format!("No se pudo abrir SQLite: {error}"))?;
     migrate(&connection).map_err(|error| format!("No se pudo migrar SQLite: {error}"))?;
-    Ok(connection)
+    Ok(LibraryConnection::new(connection, &path))
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1666,8 +1918,10 @@ pub(crate) fn open_existing_library_connection(library_root: &Path) -> Result<Co
     if !path.is_file() {
         return Err("La base de datos de la biblioteca no existe.".to_string());
     }
-    Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|error| format!("No se pudo abrir SQLite: {error}"))
+    let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|error| format!("No se pudo abrir SQLite: {error}"))?;
+    connection.busy_timeout(BUSY_TIMEOUT).map_err(|error| format!("No se pudo abrir SQLite: {error}"))?;
+    Ok(connection)
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1678,7 +1932,22 @@ pub(crate) fn open_existing_library_connection_rw(
     if !path.is_file() {
         return Err("La base de datos de la biblioteca no existe.".to_string());
     }
-    Connection::open(path).map_err(|error| format!("No se pudo abrir SQLite: {error}"))
+    let connection = Connection::open(path).map_err(|error| format!("No se pudo abrir SQLite: {error}"))?;
+    configure_connection(&connection).map_err(|error| format!("No se pudo abrir SQLite: {error}"))?;
+    Ok(connection)
+}
+
+/// Writes a consistent copy of the database at `source` to `destination`
+/// (`VACUUM INTO`): it includes what is still in the WAL and reads while
+/// other connections keep writing.
+pub(crate) fn snapshot_database_file(source: &Path, destination: &Path) -> Result<(), String> {
+    let connection = Connection::open_with_flags(source, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|_| "No se pudo abrir la base de datos para copiarla.".to_string())?;
+    connection.busy_timeout(BUSY_TIMEOUT).map_err(|_| "No se pudo abrir la base de datos para copiarla.".to_string())?;
+    connection
+        .execute("VACUUM INTO ?1", [destination.to_string_lossy().as_ref()])
+        .map(|_| ())
+        .map_err(|_| "No se pudo copiar la base de datos.".to_string())
 }
 
 pub(crate) fn load_backend_operation_record(
@@ -1720,8 +1989,7 @@ pub(crate) fn save_backend_operation_record(
 }
 
 /// Drops the saved operations of `library_user_id` older than a week or
-/// beyond the last ones, and compacts the file when that freed much space
-/// (on Android every change copies the whole file back to the library).
+/// beyond the last ones, and compacts the file when that freed much space.
 fn prune_backend_operation_records(connection: &Connection, library_user_id: &str) -> Result<(), rusqlite::Error> {
     let removed = connection.execute(
         "DELETE FROM backend_operation_journal
@@ -1759,9 +2027,9 @@ pub fn initialize_library_database(
         else {
             return failure("La librería Android no tiene una URI SAF válida.".to_string());
         };
-        // Opening the mobile connection copies the SAF database into the app
-        // cache and runs the schema migration on that copy, so the very first
-        // initialization leaves the cache prepared and the schema current.
+        // Opening the mobile connection imports the library's old database
+        // into private storage the first time and migrates it, so the very
+        // first initialization leaves the schema current.
         let connection = match open_mobile_library_connection(&app, directory_uri) {
             Ok(connection) => connection,
             Err(error) => return failure(error),
@@ -1865,13 +2133,13 @@ fn failure(error: String) -> InitializeLibraryDatabaseResult {
 }
 
 /// Opens the library database for a feature that stores per-user data: the
-/// SAF copy on Android, the library file elsewhere.
+/// private database on Android, the library file elsewhere.
 #[cfg(target_os = "android")]
 pub(crate) fn open_user_data_connection(
     app: &crate::host::AppHandle,
     _library_path: &str,
     android_directory_uri: Option<&str>,
-) -> Result<Connection, String> {
+) -> Result<LibraryConnection, String> {
     let directory_uri = android_directory_uri
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| "La biblioteca perdió su URI SAF. Volvé a seleccionarla.".to_string())?;
@@ -1883,7 +2151,7 @@ pub(crate) fn open_user_data_connection(
     _app: &crate::host::AppHandle,
     _library_path: &str,
     _android_directory_uri: Option<&str>,
-) -> Result<Connection, String> {
+) -> Result<LibraryConnection, String> {
     Err("Esta función todavía no está disponible en iOS.".to_string())
 }
 
@@ -1892,31 +2160,11 @@ pub(crate) fn open_user_data_connection(
     _app: &crate::host::AppHandle,
     library_path: &str,
     _android_directory_uri: Option<&str>,
-) -> Result<Connection, String> {
+) -> Result<LibraryConnection, String> {
     if library_path.trim().is_empty() {
         return Err("La librería es obligatoria.".to_string());
     }
     open_library_connection(library_path)
-}
-
-/// Android works on a cached copy of the database: writes are copied back
-/// through SAF before they are reported as saved. Elsewhere it does nothing.
-pub(crate) fn sync_user_data_connection(
-    app: &crate::host::AppHandle,
-    android_directory_uri: Option<&str>,
-) -> Result<(), String> {
-    #[cfg(target_os = "android")]
-    {
-        let directory_uri = android_directory_uri
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| "La biblioteca perdió su URI SAF. Volvé a seleccionarla.".to_string())?;
-        sync_mobile_library_connection(app, directory_uri)
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        let _ = (app, android_directory_uri);
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -1965,6 +2213,67 @@ mod tests {
         assert!(free_pages < super::COMPACT_FROM_FREE_PAGES, "the file was compacted");
         drop(connection);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn connections_are_reused_until_released() {
+        let folder = std::env::temp_dir().join(format!("notia-pool-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(folder.join(".notia")).expect("library");
+        let library = folder.to_string_lossy().into_owned();
+        let marked = |connection: &Connection| {
+            connection.query_row("SELECT COUNT(*) FROM sqlite_temp_master WHERE name = 'marker'", [], |row| row.get::<_, i64>(0)).expect("temp") == 1
+        };
+        {
+            let first = super::open_library_connection(&library).expect("open");
+            first.execute_batch("CREATE TEMP TABLE marker (x)").expect("mark");
+        }
+        let again = super::open_library_connection(&library).expect("reuse");
+        assert!(marked(&again), "the dropped connection was reused");
+        // One with an open transaction does not go back.
+        again.execute_batch("BEGIN").expect("begin");
+        drop(again);
+        let fresh = super::open_library_connection(&library).expect("fresh");
+        assert!(!marked(&fresh));
+        fresh.execute_batch("CREATE TEMP TABLE marker (x)").expect("mark");
+        drop(fresh);
+        super::release_connections(&folder.join(".notia").join("notia.db"));
+        let after_release = super::open_library_connection(&library).expect("after release");
+        assert!(!marked(&after_release), "release closes the idle ones");
+        drop(after_release);
+        super::release_all_connections();
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_file_is_checked_in_full_once_and_again_when_its_schema_changes() {
+        let path = std::env::temp_dir().join(format!("notia-migrated-{}.db", uuid::Uuid::new_v4()));
+        let triggers = |connection: &Connection| -> i64 {
+            connection
+                .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger'", [], |row| row.get(0))
+                .expect("triggers")
+        };
+        let first = Connection::open(&path).expect("database");
+        migrate(&first).expect("first migration");
+        let expected = triggers(&first);
+        assert!(expected > 0);
+        let name: String = first
+            .query_row("SELECT name FROM sqlite_master WHERE type='trigger' LIMIT 1", [], |row| row.get(0))
+            .expect("a trigger");
+        // Another process changes the schema: the next migration repairs it.
+        first.execute_batch(&format!("DROP TRIGGER \"{name}\"")).expect("drop");
+        drop(first);
+        let second = Connection::open(&path).expect("database");
+        migrate(&second).expect("second migration");
+        assert_eq!(triggers(&second), expected);
+        // Without changes, the next connection skips the full check.
+        let third = Connection::open(&path).expect("database");
+        assert_eq!(migrate(&third).expect("third migration"), CURRENT_SCHEMA_VERSION);
+        assert_eq!(triggers(&third), expected);
+        drop(third);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
     }
 
     #[test]
@@ -2176,6 +2485,48 @@ mod tests {
         assert_eq!(column_count, 1, "the new Finanzas replaces the incomplete one");
     }
 
+    /// A library a development build left at version 38 without the
+    /// workflow columns (2026-11-29): the actions clock failed with «no
+    /// such column: workflow_json».
+    #[test]
+    fn repairs_the_workflow_columns_when_version_38_was_recorded_early() {
+        let connection = Connection::open_in_memory().expect("in-memory SQLite");
+        migrate(&connection).expect("migration");
+        let triggers: Vec<String> = connection
+            .prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND (tbl_name='ai_actions' OR tbl_name='ai_action_test_requests')")
+            .expect("triggers")
+            .query_map([], |row| row.get(0))
+            .expect("triggers")
+            .collect::<Result<_, _>>()
+            .expect("triggers");
+        for trigger in triggers {
+            connection.execute_batch(&format!("DROP TRIGGER \"{trigger}\";")).expect("drop trigger");
+        }
+        connection
+            .execute_batch(
+                "ALTER TABLE ai_actions DROP COLUMN workflow_json;
+                 ALTER TABLE ai_action_test_requests DROP COLUMN workflow_json;",
+            )
+            .expect("the early schema");
+
+        assert_eq!(migrate(&connection).expect("repair"), CURRENT_SCHEMA_VERSION);
+
+        for table in ["ai_actions", "ai_action_test_requests"] {
+            assert!(super::table_has_column(&connection, table, "workflow_json").expect("column"), "missing workflow_json in {table}");
+        }
+        // The outbox captures the repaired table again.
+        connection
+            .execute(
+                "INSERT INTO ai_action_test_requests (run_id, prompt, when_label, created_at, workflow_json) VALUES ('r', 'p', 'ahora', 1, '{}')",
+                [],
+            )
+            .expect("insert");
+        let captured: i64 = connection
+            .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND tbl_name='ai_action_test_requests'", [], |row| row.get(0))
+            .expect("triggers");
+        assert!(captured > 0);
+    }
+
     #[test]
     fn version_40_keeps_every_movement_without_its_account() {
         let connection = Connection::open_in_memory().expect("in-memory SQLite");
@@ -2193,7 +2544,7 @@ mod tests {
                  INSERT INTO notia_row_changes(table_name,row_key,changed_ms) VALUES ('finance_accounts','[\"bank\"]',1),('finance_movements','[\"coto\"]',1);",
             )
             .expect("version 39 data");
-        assert_eq!(migrate(&connection).expect("migration"), CURRENT_SCHEMA_VERSION);
+        assert_eq!(migrate_to(&connection, 40).expect("migration"), 40);
         let (name, category, amount, updated): (String, String, String, String) = connection
             .query_row("SELECT name,category_id,amount,updated_at FROM finance_movements WHERE id='coto'", [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
             .expect("the expense stays");
@@ -2213,6 +2564,10 @@ mod tests {
             .expect("change log");
         assert!(!logged.contains(&"finance_accounts".to_string()), "{logged:?}");
         assert!(logged.contains(&"finance_movements".to_string()), "the movements keep their entries");
+        // The log goes on to the outbox with the rest of the migrations.
+        assert_eq!(migrate(&connection).expect("the rest"), CURRENT_SCHEMA_VERSION);
+        let movements: i64 = connection.query_row("SELECT COUNT(*) FROM finance_movements", [], |row| row.get(0)).expect("movements");
+        assert_eq!(movements, 2);
         // The indexes and references are the same as before.
         assert!(
             connection
@@ -2308,7 +2663,7 @@ mod tests {
             )
             .expect("version 35 finance data");
 
-        assert_eq!(migrate(&connection).expect("migration"), CURRENT_SCHEMA_VERSION);
+        assert_eq!(migrate_to(&connection, 40).expect("migration"), 40);
 
         let count = |sql: &str| connection.query_row(sql, [], |row| row.get::<_, i64>(0)).expect(sql);
         assert_eq!(count("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='finance_transactions'"), 0);
@@ -2317,6 +2672,8 @@ mod tests {
         assert_eq!(count("SELECT COUNT(*) FROM finance_reserves"), 2, "the default reserves");
         assert_eq!(count("SELECT COUNT(*) FROM notia_row_changes WHERE table_name LIKE 'finance%'"), 0, "the copies forget the old rows");
         assert_eq!(count("SELECT COUNT(*) FROM notia_row_changes WHERE table_name='library_users'"), 1);
+        assert_eq!(migrate(&connection).expect("the rest"), CURRENT_SCHEMA_VERSION);
+        assert_eq!(count("SELECT COUNT(*) FROM finance_categories"), 14, "the later migrations keep them");
         assert_eq!(count("SELECT COUNT(*) FROM library_users WHERE id='user-owner'"), 1);
         assert_eq!(count("PRAGMA foreign_keys"), 1, "foreign keys are back on");
     }
@@ -2380,6 +2737,44 @@ mod tests {
     }
 
     #[test]
+    fn an_existing_library_moves_to_wal_and_a_reader_never_blocks_a_writer() {
+        let folder = std::env::temp_dir().join(format!("notia-wal-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).expect("folder");
+        let path = folder.join("notia.db");
+        {
+            // A library as version 33 left it: rollback journal.
+            let old = Connection::open(&path).expect("SQLite");
+            old.execute_batch("PRAGMA journal_mode = DELETE;").expect("delete mode");
+            migrate_to(&old, 33).expect("version 33");
+            old.execute_batch("PRAGMA journal_mode = DELETE;").expect("delete mode again");
+        }
+        let writer = Connection::open(&path).expect("writer");
+        assert_eq!(migrate(&writer).expect("migration"), CURRENT_SCHEMA_VERSION);
+        let mode: String = writer.query_row("PRAGMA journal_mode", [], |row| row.get(0)).expect("mode");
+        assert_eq!(mode, "wal");
+        let synchronous: i64 = writer.query_row("PRAGMA synchronous", [], |row| row.get(0)).expect("synchronous");
+        assert_eq!(synchronous, 1, "NORMAL");
+
+        // A reader in the middle of a read: the writer commits at once.
+        let reader = Connection::open(&path).expect("reader");
+        super::configure_connection(&reader).expect("reader settings");
+        reader.execute_batch("BEGIN;").expect("read transaction");
+        let before: i64 = reader.query_row("SELECT COUNT(*) FROM agenda_notes", [], |row| row.get(0)).expect("read");
+        let started = std::time::Instant::now();
+        writer
+            .execute("INSERT INTO agenda_notes (id, owner_user_id, text, created_at, updated_at) VALUES ('n', 'user-owner', 'x', 'x', 'x')", [])
+            .expect("write while reading");
+        assert!(started.elapsed() < std::time::Duration::from_secs(1), "the writer waited {:?}", started.elapsed());
+        let during: i64 = reader.query_row("SELECT COUNT(*) FROM agenda_notes", [], |row| row.get(0)).expect("read again");
+        assert_eq!(during, before, "the reader keeps its snapshot");
+        reader.execute_batch("COMMIT;").expect("end read");
+        let after: i64 = reader.query_row("SELECT COUNT(*) FROM agenda_notes", [], |row| row.get(0)).expect("read after");
+        assert_eq!(after, before + 1);
+        drop((reader, writer));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
     fn an_offline_copy_without_its_tables_is_reported() {
         let empty = Connection::open_in_memory().expect("in-memory SQLite");
         let error = super::check_copy_snapshot(empty).err().expect("empty copy");
@@ -2401,7 +2796,7 @@ mod tests {
         let copy = super::open_copy_database_file(&path).expect("copy");
         copy.execute("INSERT INTO agenda_notes (id, owner_user_id, text, created_at, updated_at) VALUES ('n', 'user-owner', 'sin conexión', 'x', 'x')", [])
             .expect("offline write");
-        assert!(crate::row_sync::has_pending(&copy).expect("pending"));
+        assert!(crate::sync_outbox::has_pending(&copy).expect("pending"));
         drop(copy);
         let _ = std::fs::remove_dir_all(&folder);
     }

@@ -1,3 +1,4 @@
+import { subscribeToSyncedTables } from '../../../../services/sync/syncedDataEvents'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { subscribeBackend, type Unsubscribe } from '../../../../services/transport'
 import { getHomeDashboard, homeErrorMessage } from '../../../../services/home/homeService'
@@ -65,6 +66,8 @@ export function useHomeDashboard(libraryId: string | null) {
     void subscribeToRoutineDataChanges(scheduleReload).then(keep).catch(() => undefined)
     void subscribeToAgendaDataChanges(scheduleReload).then(keep).catch(() => undefined)
     void subscribeBackend(TASK_MANAGER_CHANGED_EVENT, scheduleReload).then(keep).catch(() => undefined)
+    // Rows a sync brought (Gimnasio, Salud and the rest of the dashboard).
+    void subscribeToSyncedTables([''], scheduleReload).then(keep).catch(() => undefined)
     const stopFinance = subscribeToFinanceDataChanges(scheduleReload)
     window.addEventListener('focus', scheduleReload)
     return () => {

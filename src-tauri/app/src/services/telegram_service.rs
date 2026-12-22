@@ -1,4 +1,3 @@
-use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -187,6 +186,11 @@ pub struct IncomingTelegramUpdate {
 }
 
 fn endpoint(token: &str, method: &str) -> Result<String, String> {
+    endpoint_at(api_base()?, token, method)
+}
+
+/// The URL of `method` for `token` on the API at `base`.
+fn endpoint_at(base: &str, token: &str, method: &str) -> Result<String, String> {
     let token = token.trim();
     if token.is_empty()
         || token.len() > 256
@@ -196,7 +200,7 @@ fn endpoint(token: &str, method: &str) -> Result<String, String> {
     {
         return Err("El token de Telegram tiene un formato invalido.".to_string());
     }
-    Ok(format!("{}/bot{token}/{method}", api_base()?))
+    Ok(format!("{base}/bot{token}/{method}"))
 }
 
 fn identity(user: TelegramUser) -> TelegramIdentity {
@@ -229,7 +233,7 @@ async fn decode<T: for<'de> Deserialize<'de>>(response: reqwest::Response) -> Re
 }
 
 pub async fn check_bot(token: &str) -> Result<TelegramIdentity, String> {
-    let response = Client::builder()
+    let response = crate::http_client::client_builder()
         .timeout(Duration::from_secs(15))
         .build()
         .map_err(|error| error.to_string())?
@@ -251,7 +255,7 @@ pub struct UpdateBatch {
 }
 
 pub async fn get_updates(token: &str, offset: i64) -> Result<UpdateBatch, String> {
-    let response = Client::builder().timeout(Duration::from_secs(35)).build().map_err(|error| error.to_string())?
+    let response = crate::http_client::client_builder().timeout(Duration::from_secs(35)).build().map_err(|error| error.to_string())?
         .post(endpoint(token, "getUpdates")?)
         .json(&serde_json::json!({ "offset": offset, "timeout": 25, "allowed_updates": ["message", "callback_query"] }))
         .send().await.map_err(|_| "Se interrumpio la conexion con Telegram.".to_string())?;
@@ -336,7 +340,7 @@ pub async fn send_message(
         }
         body["parse_mode"] = serde_json::Value::String(parse_mode.to_string());
     }
-    let response = Client::builder()
+    let response = crate::http_client::client_builder()
         .timeout(Duration::from_secs(15))
         .build()
         .map_err(|error| error.to_string())?
@@ -383,7 +387,7 @@ pub async fn edit_message(
         }
         body["parse_mode"] = serde_json::Value::String(parse_mode.to_string());
     }
-    let response = Client::builder()
+    let response = crate::http_client::client_builder()
         .timeout(Duration::from_secs(15))
         .build()
         .map_err(|error| error.to_string())?
@@ -402,7 +406,7 @@ pub async fn send_photo(token: &str, chat_id: i64, file_name: &str, png: Vec<u8>
     if chat_id == 0 || png.is_empty() {
         return Err("La imagen para Telegram no es valida.".to_string());
     }
-    let client = Client::builder()
+    let client = crate::http_client::client_builder()
         .timeout(Duration::from_secs(120))
         .build()
         .map_err(|error| error.to_string())?;
@@ -430,7 +434,7 @@ pub async fn delete_message(token: &str, chat_id: i64, message_id: i64) -> Resul
     if chat_id == 0 || message_id <= 0 {
         return Err("El mensaje de Telegram no es valido.".to_string());
     }
-    let response = Client::builder()
+    let response = crate::http_client::client_builder()
         .timeout(Duration::from_secs(15))
         .build()
         .map_err(|error| error.to_string())?
@@ -460,7 +464,7 @@ pub async fn download_audio(token: &str, audio: &TelegramAudio) -> Result<Vec<u8
             return Err("Por ahora Telegram solo admite notas de voz OGG/Opus.".to_string());
         }
     }
-    let client = Client::builder()
+    let client = crate::http_client::client_builder()
         .timeout(Duration::from_secs(45))
         .build()
         .map_err(|error| error.to_string())?;
@@ -526,7 +530,7 @@ pub async fn download_photo(token: &str, photo: &TelegramPhoto) -> Result<Vec<u8
     {
         return Err("La imagen de Telegram supera el tamaño permitido.".to_string());
     }
-    let client = Client::builder()
+    let client = crate::http_client::client_builder()
         .timeout(Duration::from_secs(45))
         .build()
         .map_err(|error| error.to_string())?;
@@ -595,7 +599,7 @@ pub async fn download_document(
     {
         return Err("El documento de Telegram supera el tamaño permitido.".to_string());
     }
-    let client = reqwest::Client::builder()
+    let client = crate::http_client::client_builder()
         .timeout(Duration::from_secs(45))
         .build()
         .map_err(|_| "No se pudo iniciar la descarga del documento.".to_string())?;
@@ -673,7 +677,7 @@ pub fn extract_pdf_text(bytes: &[u8]) -> Result<String, String> {
 }
 
 pub async fn answer_callback(token: &str, callback_query_id: &str) -> Result<(), String> {
-    let response = Client::builder()
+    let response = crate::http_client::client_builder()
         .timeout(Duration::from_secs(15))
         .build()
         .map_err(|error| error.to_string())?
@@ -790,14 +794,14 @@ mod tests {
 
     #[test]
     fn endpoint_rejects_tokens_with_url_characters() {
-        assert!(endpoint("https://example.com", "getMe").is_err());
-        assert!(endpoint("123:abc/def", "getMe").is_err());
+        assert!(super::endpoint_at(super::TELEGRAM_API_BASE, "https://example.com", "getMe").is_err());
+        assert!(super::endpoint_at(super::TELEGRAM_API_BASE, "123:abc/def", "getMe").is_err());
     }
 
     #[test]
     fn endpoint_accepts_standard_bot_token_shape() {
         assert_eq!(
-            endpoint("123456:ABC_def-9", "getMe").unwrap(),
+            super::endpoint_at(super::TELEGRAM_API_BASE, "123456:ABC_def-9", "getMe").unwrap(),
             "https://api.telegram.org/bot123456:ABC_def-9/getMe"
         );
     }

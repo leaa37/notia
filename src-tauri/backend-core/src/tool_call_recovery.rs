@@ -42,6 +42,17 @@ fn json_tool_call() -> &'static Regex {
     })
 }
 
+/// A stray opening or closing tag of tool-call markup left without its
+/// call (`</tool_calls:6124c78e>`, `<tool_call>`, `</function>`,
+/// `<parameter=x>`) or a special token like `<|tool_call_end|>`.
+fn stray_call_tag() -> &'static Regex {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    PATTERN.get_or_init(|| {
+        Regex::new(r"(?i)</?\s*(?:tool_calls?|tool_results?|function_calls?|function|parameter)\b[^<>\n]{0,120}>|<\|[\w.\-]{1,60}\|>")
+            .expect("valid pattern")
+    })
+}
+
 fn think_block() -> &'static Regex {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
     PATTERN.get_or_init(|| Regex::new(r"(?s)<think>.*?</think>").expect("valid pattern"))
@@ -102,8 +113,38 @@ pub fn recover_tool_calls(text: &str, known_tools: &[&str]) -> Vec<RecoveredTool
     calls
 }
 
+/// An answer that is only a call written as text, `name: {…}` or
+/// `functions.name:0 {…}`, often cut (`_summary: {}`): its head is a
+/// snake_case or dotted name and its rest one JSON object. Nobody writes
+/// that for a person, so it is no answer.
+fn bare_call() -> &'static Regex {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    PATTERN.get_or_init(|| {
+        Regex::new(r"(?s)^([A-Za-z0-9]*[_.][\w.\-]*?)(?::\d+)?\s*:?\s*(\{.*\})$").expect("valid pattern")
+    })
+}
+
+/// Whether `text` is only a call written as text (see [`bare_call`]).
+pub fn is_call_fragment(text: &str) -> bool {
+    let text = text.trim();
+    bare_call()
+        .captures(text)
+        .is_some_and(|capture| serde_json::from_str::<Value>(&capture[2]).is_ok_and(|value| value.is_object()))
+}
+
+/// The call of an answer that is only `name: {…}`, when `name` (without a
+/// `functions.` prefix) is one of `known_tools`.
+pub fn recover_bare_call(text: &str, known_tools: &[&str]) -> Option<RecoveredToolCall> {
+    let capture = bare_call().captures(text.trim())?;
+    let name = capture[1].trim_start_matches("functions.");
+    let name = known_tools.iter().find(|tool| **tool == name)?;
+    let arguments = serde_json::from_str::<Value>(&capture[2]).ok().filter(Value::is_object)?;
+    Some(RecoveredToolCall { name: name.to_string(), arguments })
+}
+
 /// The visible answer without leaked `<think>` blocks, a stray closing
-/// `</think>` or tool-call markup.
+/// `</think>` or tool-call markup, whole or as stray tags. An answer that
+/// was only markup comes back empty, so the agent asks the round again.
 pub fn clean_answer_text(text: &str) -> String {
     let text = think_block().replace_all(text, "");
     let text = match text.find("</think>") {
@@ -111,7 +152,8 @@ pub fn clean_answer_text(text: &str) -> String {
         None => text.into_owned(),
     };
     let text = xml_function().replace_all(&text, "");
-    json_tool_call().replace_all(&text, "").trim().to_string()
+    let text = json_tool_call().replace_all(&text, "");
+    stray_call_tag().replace_all(&text, "").trim().to_string()
 }
 
 #[cfg(test)]
@@ -149,9 +191,41 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_that_is_only_a_call_is_no_answer() {
+        assert!(is_call_fragment("_summary: {}"));
+        assert!(is_call_fragment("functions.read_document:0 {\"path\": \"a.md\"}"));
+        assert!(is_call_fragment("get_finance_summary: {\"month\": \"2026-12\"}"));
+        assert!(!is_call_fragment("Resumen: {}"));
+        assert!(!is_call_fragment("Listo: anoté el gasto."));
+        assert!(!is_call_fragment("{\"ok\": true}"));
+        assert!(!is_call_fragment("get_finance_summary: {roto"));
+    }
+
+    #[test]
+    fn recovers_a_bare_call_to_an_offered_tool() {
+        assert_eq!(
+            recover_bare_call("functions.read_document:0 {\"path\": \"a.md\"}", &TOOLS),
+            Some(RecoveredToolCall { name: "read_document".into(), arguments: json!({ "path": "a.md" }) })
+        );
+        assert_eq!(recover_bare_call("search_library: {}", &TOOLS).map(|call| call.name), Some("search_library".into()));
+        assert_eq!(recover_bare_call("_summary: {}", &TOOLS), None);
+        assert_eq!(recover_bare_call("delete_everything: {}", &TOOLS), None);
+    }
+
+    #[test]
     fn strips_leaked_thinking() {
         assert_eq!(clean_answer_text("<think>plan</think>\nRespuesta"), "Respuesta");
         assert_eq!(clean_answer_text("resto del plan</think> Respuesta"), "Respuesta");
         assert_eq!(clean_answer_text("Respuesta normal"), "Respuesta normal");
+    }
+
+    #[test]
+    fn an_answer_that_is_only_a_stray_call_tag_comes_back_empty() {
+        assert_eq!(clean_answer_text("</tool_calls:6124c78e>"), "");
+        assert_eq!(clean_answer_text("<tool_call>\n"), "");
+        assert_eq!(clean_answer_text("<|tool_calls_section_begin|> <|tool_call_end|>"), "");
+        assert_eq!(clean_answer_text("Listo, anoté el gasto.\n</tool_calls:ab12>"), "Listo, anoté el gasto.");
+        assert_eq!(clean_answer_text("Usá <b>negrita</b> y 3 < 5 > 2"), "Usá <b>negrita</b> y 3 < 5 > 2");
+        assert_eq!(clean_answer_text("La función <code>sum</code> suma"), "La función <code>sum</code> suma");
     }
 }

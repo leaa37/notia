@@ -9,14 +9,14 @@
   --ait-ink: var(--color-heading-text);
   --ait-muted: var(--color-muted-text);
   --ait-teal: var(--color-accent-text);
-  --ait-on-teal: #0f1420;
-  --ait-success: #6fcf97;
-  --ait-error: #ff6b6b;
-  --ait-amber: #ffb86b;
-  --ait-violet: #a78bfa;
-  --ait-periwinkle: #6c8eff;
-  --ait-slate: #64748b;
-  --ait-gold: #d9b44a;
+  --ait-on-teal: var(--color-on-accent, #0f1420);
+  --ait-success: var(--color-sage, #6fcf97);
+  --ait-error: var(--color-coral, #ff6b6b);
+  --ait-amber: var(--color-amber, #ffb86b);
+  --ait-violet: var(--color-violet, #a78bfa);
+  --ait-periwinkle: var(--color-periwinkle, #6c8eff);
+  --ait-slate: var(--color-slate, #64748b);
+  --ait-gold: var(--color-gold, #d9b44a);
   --ait-tint: 18%;
   --ait-touch: 44px;
   --ait-font-display: 'Space Grotesk', 'Segoe UI', system-ui, sans-serif;
@@ -179,7 +179,8 @@
 .ai-tasks-view [data-status='running'] { --ait-state: var(--ait-teal); }
 .ai-tasks-view [data-status='reviewing'] { --ait-state: var(--ait-violet); }
 .ai-tasks-view [data-status='awaiting-approval'] { --ait-state: var(--ait-amber); }
-.ai-tasks-view [data-status='waiting'] { --ait-state: var(--ait-gold); }
+.ai-tasks-view [data-status='waiting'],
+.ai-tasks-view [data-status='paused'] { --ait-state: var(--ait-gold); }
 .ai-tasks-view [data-status='completed'],
 .ai-tasks-view [data-status='done'] { --ait-state: var(--ait-success); }
 .ai-tasks-view [data-status='failed'] { --ait-state: var(--ait-error); }
@@ -210,7 +211,8 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
-  max-width: 980px;
+  width: 100%;
+  box-sizing: border-box;
   padding: 20px 24px 32px;
 }
 
@@ -407,6 +409,14 @@
 .ait-graph .pending :is(rect, polygon, path, circle) { stroke: var(--ait-slate) !important; stroke-dasharray: 4 3; }
 .ait-graph .failed :is(rect, polygon, path, circle) { stroke: var(--ait-error) !important; }
 .ait-graph .rework :is(rect, polygon, path, circle) { stroke: var(--ait-violet) !important; }
+.ait-graph .paused :is(rect, polygon, path, circle) { stroke: var(--ait-gold) !important; stroke-dasharray: 6 3; }
+
+/* Tocar un nodo lo elige para el chat lateral; el elegido se marca en teal. */
+.ait-graph[data-selectable='true'] g.node { cursor: pointer; }
+.ait-graph g.node.is-focused :is(rect, polygon, path, circle) {
+  stroke: var(--ait-teal) !important;
+  stroke-width: 4px !important;
+}
 
 /* ── Approval ─────────────────────────────────────────── */
 .ait-approval {
@@ -592,7 +602,9 @@
   }
 }
 
-/* Thinking de la fase en curso: el final del texto, con su propio scroll. */
+/* Thinking de la fase en curso: el final del texto, con su propio scroll.
+   Sin `overscroll-behavior: contain`: al llegar al borde, la rueda o el
+   dedo siguen desplazando el panel. */
 .ait-thinking {
   border-left: 3px solid var(--ait-state, var(--ait-teal));
 }
@@ -609,7 +621,6 @@
 .ait-thinking__content {
   max-height: min(320px, 45vh);
   overflow-y: auto;
-  overscroll-behavior: contain;
   scrollbar-width: thin;
   color: var(--ait-muted);
   font-size: 13px;
@@ -686,4 +697,84 @@
   list-style: none;
   color: var(--ait-muted);
   font-size: 13px;
+}
+
+/* Chat lateral: de qué parte de la tarea habla. */
+.ait-focus {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: flex-end;
+  padding: 12px 16px;
+  border: 1px solid var(--ait-line);
+  border-left: 3px solid var(--ait-teal);
+  border-radius: 10px;
+  background: var(--ait-panel);
+}
+
+.ait-focus__field {
+  display: grid;
+  flex: 1 1 220px;
+  gap: 4px;
+  min-width: 0;
+  color: var(--ait-muted);
+  font-size: 12.5px;
+}
+
+.ait-focus__field select {
+  min-height: var(--ait-touch);
+  padding: 0 10px;
+  border: 1px solid var(--ait-line);
+  border-radius: 8px;
+  background: var(--ait-elevated);
+  color: var(--ait-ink);
+  font: inherit;
+  font-size: 13.5px;
+}
+
+.ait-focus__field select:focus-visible {
+  outline: 2px solid var(--ait-teal);
+  outline-offset: 2px;
+}
+
+.ait-focus__hint {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--ait-muted);
+  font-size: 12px;
+}
+
+.ait-step[data-focused='true'] {
+  border-color: var(--ait-teal);
+}
+
+.ait-badge--pause {
+  color: var(--ait-gold);
+}
+
+.ait-step__pause {
+  margin: 0 0 8px;
+}
+
+.ait-guidance {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-left: 2px solid var(--ait-teal);
+  border-radius: 0 8px 8px 0;
+  background: var(--ait-elevated);
+  font-size: 13px;
+}
+
+.ait-guidance__label {
+  margin: 0 0 4px;
+  color: var(--ait-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ait-guidance ul {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding-left: 18px;
 }

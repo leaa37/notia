@@ -206,7 +206,6 @@ export function MarkdownPenBar({ tool, onToolChange, pen, onPenChange, canUndo, 
           {icon(<path d="M11.5 6.5h-6a3 3 0 000 6H9M9.5 4L12 6.5 9.5 9" />)}
         </button>
         <span className="notia-pen-spacer" />
-        {error ? <span className="notia-pen-status is-error" role="alert">{error}</span> : null}
         {!error && inking ? (
           <span className="notia-pen-status" role="status"><span aria-hidden="true" />Dibujando sobre la nota</span>
         ) : null}
@@ -223,6 +222,8 @@ export function MarkdownPenBar({ tool, onToolChange, pen, onPenChange, canUndo, 
         <span className="notia-pen-tool-label">Opciones</span>
       </button>
       {optionsOpen && pen ? <PenOptions pen={pen} onPenChange={onPenChange} onClose={closeOptions} /> : null}
+      {/* Under the bar, not in its sideways scroll: a narrow editor hid it there. */}
+      {error ? <p className="notia-pen-error" role="alert">{error}</p> : null}
     </div>
   )
 }

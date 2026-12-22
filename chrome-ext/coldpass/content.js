@@ -242,7 +242,7 @@
     const answer = await credentials(true)
     if (menuField !== field) return
     if (answer.locked) {
-      menu.append(element('div', 'note', 'ColdPass está bloqueado. Desbloquealo desde el ícono de Notia ColdPass.'))
+      menu.append(element('div', 'note', 'ColdPass está bloqueado: iniciá sesión con el Owner en Notia, en la computadora host.'))
     } else if (answer.error) {
       menu.append(element('div', 'note', answer.error))
     } else {
@@ -274,7 +274,7 @@
     const result = await send('generate')
     closeMenu()
     if (!result?.data?.password) {
-      notice(result?.locked ? 'ColdPass está bloqueado.' : result?.error || 'No se pudo generar la contraseña.')
+      notice(result?.locked ? 'ColdPass está bloqueado: iniciá sesión en Notia.' : result?.error || 'No se pudo generar la contraseña.')
       return
     }
     // The new password and its confirmation: the form's empty or new-password fields.
@@ -442,7 +442,7 @@
         known = null
         notice('Guardada en ColdPass.')
       } else {
-        notice(reply?.locked ? 'ColdPass está bloqueado: no se guardó.' : reply?.error || 'No se pudo guardar.')
+        notice(reply?.locked ? 'ColdPass está bloqueado: iniciá sesión en Notia. No se guardó.' : reply?.error || 'No se pudo guardar.')
       }
     }
     later.addEventListener('click', () => void answer(false))

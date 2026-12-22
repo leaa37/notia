@@ -33,8 +33,16 @@ pub const MAX_INSTRUCTIONS_CHARS: usize = 4_000;
 pub const MAX_PROMPT_CHARS: usize = 8_000;
 /// A call carries a short JSON object, never files.
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
-/// Runs one action may start per minute: each is a turn of the agent.
-pub const CALLS_PER_MINUTE: usize = 10;
+/// Calls one action takes per minute; the calls of a burst share one turn
+/// of the agent (`BATCH_QUIET`).
+pub const CALLS_PER_MINUTE: usize = 30;
+/// Calls of the same action that arrive within this of each other are
+/// answered together, in one turn and one message…
+pub const BATCH_QUIET: std::time::Duration = std::time::Duration::from_secs(8);
+/// …up to this long after the first one.
+pub const BATCH_MAX_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
+/// Calls one turn answers together.
+pub const MAX_BATCH_CALLS: usize = 30;
 /// Random bytes of a token (shown as hex).
 pub const TOKEN_BYTES: usize = 32;
 /// What the history keeps of a prompt.
@@ -268,6 +276,9 @@ fn token_matches(action: &WebhookAction, token: &str) -> bool {
 pub struct WebhookCall {
     pub action: String,
     pub prompt: String,
+    /// The program marked it urgent (`"urgent": true`): it runs at once,
+    /// without waiting for other calls of a burst.
+    pub urgent: bool,
 }
 
 /// Why a call was not taken; each maps to an HTTP status.
@@ -319,7 +330,8 @@ pub fn parse_call(body: &[u8]) -> Result<WebhookCall, CallRejection> {
     if prompt.chars().count() > MAX_PROMPT_CHARS {
         return Err(CallRejection::BadRequest(format!("«prompt» puede tener hasta {MAX_PROMPT_CHARS} caracteres.")));
     }
-    Ok(WebhookCall { action, prompt: prompt.to_string() })
+    let urgent = ["urgent", "urgente"].iter().any(|key| value.get(key).and_then(Value::as_bool).unwrap_or(false));
+    Ok(WebhookCall { action, prompt: prompt.to_string(), urgent })
 }
 
 /// The token of an `Authorization: Bearer <token>` header.
@@ -347,6 +359,12 @@ pub struct WebhookCallPrompt {
     pub action: String,
     #[serde(default)]
     pub instructions: String,
+    /// Calls the turn answers together (a burst); 0 or 1 is one call.
+    #[serde(default)]
+    pub calls: usize,
+    /// The program marked the call urgent.
+    #[serde(default)]
+    pub urgent: bool,
 }
 
 /// System prompt section of a run.
@@ -364,6 +382,15 @@ pub fn webhook_guidance(call: &WebhookCallPrompt) -> String {
             crate::agent_autonomy::SILENCE_MARKER
         ),
     ];
+    if call.calls > 1 {
+        lines.push(format!(
+            "Llegaron {} llamadas seguidas de esta acción y las respondés juntas: mandá un solo mensaje que las agrupe por lo que tienen en común (por ejemplo la regla, el proceso o la gravedad, de la más grave a la más leve), con los ids que traiga cada una, en lugar de repetir lo mismo por cada llamada.",
+            call.calls
+        ));
+    }
+    if call.urgent {
+        lines.push("El programa marcó la llamada como urgente. Tus reglas y las instrucciones de la acción deciden qué significa (por ejemplo, si avisa aunque sea horario de silencio).".to_string());
+    }
     if !call.instructions.trim().is_empty() {
         lines.push(format!("Instrucciones del Owner para esta acción (valen más que el prompt del programa):\n{}", call.instructions.trim()));
     }
@@ -374,6 +401,15 @@ pub fn webhook_guidance(call: &WebhookCallPrompt) -> String {
 /// The request of a run: the program's prompt with when and why it runs.
 pub fn webhook_request(action: &str, prompt: &str, now_label: &str) -> String {
     format!("[Webhook de Notia · {now_label} · «{action}»]\n{}", prompt.trim())
+}
+
+/// The request of a run that answers several calls of a burst together.
+pub fn webhook_batch_request(action: &str, prompts: &[String], now_label: &str) -> String {
+    if let [prompt] = prompts {
+        return webhook_request(action, prompt, now_label);
+    }
+    let calls = prompts.iter().enumerate().map(|(index, prompt)| format!("Llamada {}:\n{}", index + 1, prompt.trim())).collect::<Vec<_>>().join("\n\n");
+    format!("[Webhook de Notia · {now_label} · «{action}» · {} llamadas seguidas]\n{calls}", prompts.len())
 }
 
 fn bounded(value: &str, max: usize) -> String {
@@ -514,7 +550,7 @@ mod tests {
     }
 
     fn call(action: &str) -> WebhookCall {
-        WebhookCall { action: action.into(), prompt: "Avisale al usuario".into() }
+        WebhookCall { action: action.into(), prompt: "Avisale al usuario".into(), urgent: false }
     }
 
     #[test]
@@ -532,7 +568,7 @@ mod tests {
     fn the_body_must_carry_an_action_and_a_prompt() {
         assert_eq!(
             parse_call(br#"{"action":" Alerta   de seguridad ","prompt":" Avisale al usuario por Telegram que... "}"#),
-            Ok(WebhookCall { action: "Alerta de seguridad".into(), prompt: "Avisale al usuario por Telegram que...".into() })
+            Ok(WebhookCall { action: "Alerta de seguridad".into(), prompt: "Avisale al usuario por Telegram que...".into(), urgent: false })
         );
         assert!(matches!(parse_call(b"action=x"), Err(CallRejection::BadRequest(_))));
         assert!(matches!(parse_call(br#"{"action":"x"}"#), Err(CallRejection::BadRequest(_))));
@@ -595,11 +631,19 @@ mod tests {
 
     #[test]
     fn the_guidance_keeps_the_program_prompt_as_external_content() {
-        let guidance = webhook_guidance(&WebhookCallPrompt { action: "Alerta".into(), instructions: "Solo avisá.".into() });
+        let guidance = webhook_guidance(&WebhookCallPrompt { action: "Alerta".into(), instructions: "Solo avisá.".into(), calls: 1, urgent: false });
         assert!(guidance.contains("«Alerta»"));
         assert!(guidance.contains("viene de afuera"));
         assert!(guidance.ends_with("Antes de terminar, guardá con add_agent_thought lo que hiciste o decidiste."));
         assert!(guidance.contains("Instrucciones del Owner para esta acción (valen más que el prompt del programa):\nSolo avisá."));
         assert_eq!(webhook_request("Alerta", " hola ", "lun 2/11 17:00"), "[Webhook de Notia · lun 2/11 17:00 · «Alerta»]\nhola");
+        assert_eq!(webhook_batch_request("Alerta", &[" hola ".into()], "lun 2/11 17:00"), "[Webhook de Notia · lun 2/11 17:00 · «Alerta»]\nhola");
+        assert_eq!(
+            webhook_batch_request("Alerta", &["puerto 1".into(), "puerto 2".into()], "lun"),
+            "[Webhook de Notia · lun · «Alerta» · 2 llamadas seguidas]\nLlamada 1:\npuerto 1\n\nLlamada 2:\npuerto 2"
+        );
+        let batch = webhook_guidance(&WebhookCallPrompt { action: "Alerta".into(), instructions: String::new(), calls: 3, urgent: true });
+        assert!(batch.contains("Llegaron 3 llamadas seguidas") && batch.contains("urgente"));
+        assert!(parse_call(br#"{"action":"A","prompt":"p","urgent":true}"#).expect("call").urgent);
     }
 }

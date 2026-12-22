@@ -136,9 +136,49 @@ function normalizePerformanceMeta(meta: Record<string, unknown> | undefined): Re
   return safeEntries.length > 0 ? Object.fromEntries(safeEntries) : undefined
 }
 
+/** A measurement this slow reaches the backend's log (Diagnóstico). */
+export const SLOW_MEASUREMENT_MS = 800
+/** A main-thread task this long froze the interface: it is logged too. */
+export const LONG_TASK_MS = 300
+
+/** Sends a line to the backend's log, which «Exportar diagnóstico» saves. */
+function logSlowToHost(module: string, message: string, data: string): void {
+  if (typeof window === 'undefined') return
+  import('../window/windowRuntime')
+    .then(({ logToHost }) => logToHost({ level: 'warn', module, message, data }))
+    .catch(() => undefined)
+}
+
+let longTasksWatched = false
+
+/**
+ * Logs the tasks that hold the main thread for {@link LONG_TASK_MS} or more
+ * (the interface does not answer meanwhile), where the WebView reports
+ * them (Chromium on Android and WebView2 on Windows).
+ */
+export function watchLongTasks(): void {
+  if (longTasksWatched || typeof PerformanceObserver === 'undefined') return
+  if (!PerformanceObserver.supportedEntryTypes?.includes('longtask')) return
+  longTasksWatched = true
+  try {
+    new PerformanceObserver((list) => {
+      for (const task of list.getEntries()) {
+        if (task.duration >= LONG_TASK_MS) {
+          logSlowToHost('longtask', 'main thread blocked', `durationMs=${Math.round(task.duration)} device=${resolveRuntimeDeviceSafe()}`)
+        }
+      }
+    }).observe({ type: 'longtask', buffered: true })
+  } catch {
+    longTasksWatched = false
+  }
+}
+
 function recordEntry(entry: NotiaPerformanceMeasurementEntry): void {
   if (!isPerformanceBaselineEnabled()) {
     return
+  }
+  if (entry.durationMs >= SLOW_MEASUREMENT_MS && entry.status !== 'error') {
+    logSlowToHost('slow', redactDiagnosticText(entry.name), `durationMs=${Math.round(entry.durationMs)} device=${entry.device}`)
   }
 
   const entries = getStoredEntries()

@@ -11,6 +11,7 @@ base64 = "0.22"
 regex = "1.10"
 # The agent's turn lines (`notia_turn`), which the server enables.
 log = "0.4"
+unicode-normalization = "0.1"
 # Markdown exports: the note is parsed, laid out and written as PDF or DOCX.
 pulldown-cmark = { version = "0.13", default-features = false }
 pdf-writer = "0.12"
@@ -27,7 +28,9 @@ jiff = "0.2"
 sha2 = "0.10"
 # Properties of the Obsidian notes the Task Manager imports.
 serde_yaml_ng = "0.10"
+# SVG blocks of the notes and the wiki: the SVG is checked and its SMIL
+# taken out of a static block (also reads the DOCX of the export tests).
+quick-xml = "0.38"
 
 [dev-dependencies]
 lopdf = "0.45"
-quick-xml = "0.38"

@@ -548,6 +548,11 @@ impl MeetingRecord {
             + self.ai_notes.notes.tasks.iter().filter(|task| !task.sent).count()
     }
 
+    /// Each speaker's id and name, in order.
+    pub fn speaker_names(&self) -> Vec<(String, String)> {
+        self.speakers.iter().map(|speaker| (speaker.id.clone(), speaker.name.clone())).collect()
+    }
+
     pub fn speaker_count(&self) -> usize {
         self.speakers.len()
     }

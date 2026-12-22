@@ -94,10 +94,18 @@ export interface AiActionsDashboard {
 }
 
 /** El formulario tal como se escribe; Rust valida cada campo. */
+/** El workflow que corre la acción; Rust convierte cada entrada a su tipo. */
+export interface AiActionWorkflow {
+  name: string
+  inputs: Record<string, unknown>
+}
+
 export interface AiActionInput {
   kind: AiActionKind | null
   name: string
   prompt: string
+  /** «Qué hace»: Workflow cuando está, Prompt cuando no. */
+  workflow?: AiActionWorkflow | null
   date: string | null
   time: string | null
   every: string | null

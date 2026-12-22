@@ -1,4 +1,4 @@
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 mod windows {
     use crate::services::speech_model_repository::ResolvedDiarizationModel;
     use notia_backend_core::speaker_clustering::{cluster_speakers, ClusteringOptions, SpeakerPiece};
@@ -663,7 +663,7 @@ mod windows {
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 pub use windows::{
     process, DiarizationResult, DiarizationSegment, SpeakerEmbedding, SpeakerEmbeddingExtractor,
 };

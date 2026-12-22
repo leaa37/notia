@@ -901,10 +901,26 @@ pub fn message_summary(message: &Value, labels: &[GmailLabel]) -> Value {
         "to": header(message, "To").unwrap_or_default(),
         "subject": header(message, "Subject").unwrap_or_default(),
         "date": header(message, "Date").unwrap_or_default(),
-        "snippet": decode_entities(message.get("snippet").and_then(Value::as_str).unwrap_or_default()),
+        "snippet": clean_snippet(&decode_entities(message.get("snippet").and_then(Value::as_str).unwrap_or_default())),
+        "category": ids.iter().find(|id| id.starts_with("CATEGORY_")).and_then(|id| system_label_name(id)),
         "labels": label_display(&ids, labels),
         "unread": ids.iter().any(|id| id == "UNREAD"),
     })
+}
+
+/// A snippet without the invisible characters newsletters pad their
+/// preview with (zero width spaces, joiners, soft hyphens…), its spaces
+/// collapsed.
+pub fn clean_snippet(snippet: &str) -> String {
+    snippet
+        .chars()
+        .filter(|character| {
+            !matches!(character, '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{3164}' | '\u{FEFF}' | '\u{FFA0}')
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// «Remitente · Asunto» of a message, for confirmations.
@@ -965,11 +981,18 @@ pub fn find_attachment(message: &Value, filename: &str) -> Result<AttachmentRef,
     let exact = parts.iter().filter(|part| fold(&name_of(part)) == wanted).collect::<Vec<_>>();
     let candidates = if exact.is_empty() { parts.iter().filter(|part| fold(&name_of(part)).contains(&wanted)).collect() } else { exact };
     let names = || parts.iter().map(|part| name_of(part)).collect::<Vec<_>>().join(", ");
-    let part = match candidates.as_slice() {
-        [part] => **part,
-        [] if parts.is_empty() => return Err(BackendError::new(BackendErrorCode::NotFound, "Ese correo no tiene adjuntos.", false)),
-        [] => return Err(BackendError::new(BackendErrorCode::NotFound, format!("Ese correo no tiene un adjunto «{filename}». Sus adjuntos son: {}.", names()), false)),
-        _ => return Err(invalid(format!("Hay varios adjuntos con «{filename}»: usá el nombre completo ({}).", names()))),
+    // Its number in the list (from 1), or the only attachment there is
+    // when the name was guessed.
+    let by_number = wanted.parse::<usize>().ok().and_then(|number| number.checked_sub(1)).and_then(|index| parts.get(index));
+    let part = match (by_number, candidates.as_slice()) {
+        (Some(part), _) => *part,
+        (None, [part]) => **part,
+        (None, []) if parts.len() == 1 => parts[0],
+        (None, candidates) => match candidates {
+            [] if parts.is_empty() => return Err(BackendError::new(BackendErrorCode::NotFound, "Ese correo no tiene adjuntos.", false)),
+            [] => return Err(BackendError::new(BackendErrorCode::NotFound, format!("Ese correo no tiene un adjunto «{filename}». Sus adjuntos son: {}.", names()), false)),
+            _ => return Err(invalid(format!("Hay varios adjuntos con «{filename}»: usá el nombre completo ({}).", names()))),
+        },
     };
     if part.pointer("/body/size").and_then(Value::as_u64).unwrap_or(0) > MAX_ATTACHMENT_BYTES {
         return Err(invalid("El adjunto es demasiado grande para leerlo (más de 15 MB)."));
@@ -1065,7 +1088,30 @@ pub fn readable_text(text: &str) -> bool {
         return true;
     }
     let wordlike = words.iter().filter(|word| word.chars().any(|character| "aeiouáéíóúüAEIOUÁÉÍÓÚÜyY".contains(character))).count();
-    wordlike as f64 >= words.len() as f64 * WORDLIKE_SHARE
+    wordlike as f64 >= words.len() as f64 * WORDLIKE_SHARE && speaks_a_language(text)
+}
+
+/// Words that any text in Spanish or English (an invoice too) has.
+const COMMON_WORDS: [&str; 41] = [
+    "de", "la", "el", "en", "que", "los", "las", "del", "por", "con", "para", "un", "una", "se", "al", "es", "su",
+    "total", "subtotal", "iva", "cuit", "fecha", "factura", "precio", "cantidad", "importe", "cliente", "pago", "nro", "detalle",
+    "the", "and", "of", "to", "in", "for", "is", "on", "with", "your", "you",
+];
+/// Words of a text before it is judged by its common words.
+const MIN_WORDS_FOR_LANGUAGE: usize = 25;
+/// Share of its words a readable text has among `COMMON_WORDS`.
+const COMMON_WORD_SHARE: f64 = 0.03;
+
+/// A font whose glyphs are shifted (`Factura` → `)DFWXUD`) still has
+/// vowels and usual characters, but none of the words every text uses.
+fn speaks_a_language(text: &str) -> bool {
+    // Single letters are left out: shifted glyphs make many of them.
+    let words = text.split(|character: char| !character.is_alphabetic()).filter(|word| word.chars().count() >= 2).map(str::to_lowercase).collect::<Vec<_>>();
+    if words.len() < MIN_WORDS_FOR_LANGUAGE {
+        return true;
+    }
+    let common = words.iter().filter(|word| COMMON_WORDS.contains(&word.as_str())).count();
+    common as f64 >= words.len() as f64 * COMMON_WORD_SHARE
 }
 
 /// The links of an HTML body (a button «Iniciar sesión», «Ver pedido»):
@@ -1491,6 +1537,7 @@ pub fn mail_guidance(tool_names: &[&str], now: &str, accounts: &[MailAccountRef]
 
 #[cfg(test)]
 mod tests {
+    const RAPPI_GARBLED: &str = ">Gopl>\n \n“\nKGR>\n“»»\n->{b_“.aGS>]\n“>mola_a^S>“^ilK_I“..\na^SGS]Sa“a^KlGS>]\n“ 7-9“\"-““iSma\n0K]\na_ISGSb_“6\n“6“Ga_mp^SIal“~_>]\nﬁ1ﬁﬁ0ﬁ\n“\n_QlKmam“lpoam\n“\nKGR>“_SGSa“IK“GoSuSI>I\n“ﬁﬁ\n]SK_oK\n.K‘al»Km\na_mp^SIal“S_>]\nSlKGGSb_\na_ISGSb_“6\n“6“Ga_mp^SIal“~_>]\n »10\na_ISGSa_Km“IK“6K_o>\n“*>Qa“IK\na_o>Ia\na_KI>\n“*Kma“>lQK_oS_a\n “IK“*KISIa\n“\n*KlUaIa“P>Gopl>Ia“IKmIK\n*KlUaIa“P>Gopl>Ia“R>mo>\naIﬁ\n>_oﬁ\nKmGlSiGSb_\n*ﬁ“1_Soﬁ\n*ﬁ“0ao>]\n\n\n-6;“ “\"-\" “*\"--\" “8““\n\n\n\n\n\"“-6;“10-“ \n\n\n\n\n9\"1-“ 01-“. “;1-\n\n\n\n\n “ “ “0\".0\"“. “*““\n\n\n\n\n\"-“1--0“8““-ﬁ\n\n\n\n\n-.0“\"-“ -\"“\n\n\n\n\n0\"0.“--9“ “\nﬁ\nﬁ\nKo>]]K“IK“^ipKmoa\n\"FmKlu>GSa_Km“a^KlGS>]Km\nbISQa\n^ipKmoa\n\"olam“S^ipKmoam“_>GSa_>]Km\nS_ISlKGoam\nª“\n6“\nª“ﬁ\n6“ﬁ\nª“ﬁ\n-LQS^K_“IK“0l>_mi>lK_GS>“SmG>]“>]\na_mp^SIal“ˆKx“ﬁ˜\n.pFoao>]\nª“ﬁ\nKmGpK_oam\nª“ﬁ\nKmGpK_oa“->iiSlKISoam\nª“ﬁ\n^ialoK“0ao>]\nª“ﬁ\n0Sia“IK“G>^FSa\n“ªﬂ\na_oa“K_“]Kol>m\n\n“\n6 0..““.0 0\".“;“*.\".“- 0 \".“\" “0- 0“9“.0“ 06\".\nKGR>“6oa\n“";
     use super::*;
 
     #[test]
@@ -1505,6 +1552,9 @@ mod tests {
         let missing = find_attachment(&message, "resumen").expect_err("missing");
         assert!(missing.message.contains("Factura Rappi 27-10.pdf, logo.png"), "{}", missing.message);
         assert!(find_attachment(&json!({ "payload": {} }), "x").expect_err("none").message.contains("no tiene adjuntos"));
+        assert_eq!(find_attachment(&message, "2").expect("by its number").attachment_id, "a2");
+        let only = json!({ "payload": { "parts": [{ "mimeType": "application/pdf", "filename": "AR19790377.pdf", "body": { "attachmentId": "a9", "size": 10 } }] } });
+        assert_eq!(find_attachment(&only, "factura.pdf").expect("the only one").attachment_id, "a9", "a guessed name reads the only attachment");
 
         let view = attachment_view(&found, b"%PDF", |_| Ok("Total $ 12.345,67".into())).expect("pdf");
         assert_eq!(view["text"], "Total $ 12.345,67");
@@ -1555,6 +1605,13 @@ $ 9.000");
         assert!(!readable_text(&"\u{3}\u{11}\u{e012}\u{1f}#$\u{2}".repeat(20)));
         assert!(!readable_text("Gsffbsb BS19178159 Ttdl Pgkrz Bwnmt Krtsd Lmnpq Rstvw Xzcvb Nmlkj Hgfds Qwrtp"));
         assert!(readable_text("corto"));
+        // Shifted glyphs: usual characters and vowels, but no common word.
+        let shifted = ")DFWXUD HOHFWUóQLFD % 1UR 0012-00045678 )HFKD GH HPLVLóQ 19/11/2026 5DSSL $UJHQWLQD 6.$. &8,7 30-71234567-8 'HWDOOH GH SURGXFWRV &DQWLGDG 3UHFLR XQLWDULR 6XEWRWDO &RFD &ROD 1,5 OLWURV 2 2.500,00 5.000,00 3DSDV IULWDV /D\\V 1 1.800,00 7RWDO D SDJDU 6.800,00 *UDFLDV SRU WX FRPSUD";
+        assert!(!readable_text(shifted));
+        // What a Rappi invoice (a font with its own encoding) came out as.
+        assert!(!readable_text(RAPPI_GARBLED));
+        assert!(readable_text("Factura electrónica B Nro 0012-00045678 Fecha de emisión 19/11/2026 Rappi Argentina S.A. CUIT 30-71234567-8 Detalle de productos Cantidad Precio unitario Subtotal Coca Cola 1,5 litros 2 2.500,00 5.000,00 Papas fritas Lays 1 1.800,00 Total a pagar 6.800,00 Gracias por tu compra"));
+        assert!(readable_text("FACTURA B RAPPI ARGENTINA SA CUIT 30712345678 FECHA 19/11/2026 COCA COLA 1,5 L 2 UNIDADES PAPAS FRITAS LAYS 1 UNIDAD ENVIO SERVICIO PROPINA DESCUENTO CUPON TOTAL 6800 MEDIO DE PAGO TARJETA VISA TERMINADA 1234"));
         let links = html_links(r#"<p>Hola</p><a href="https://login.ejemplo.com/magic?t=1&amp;u=2" style="x"><b>Iniciar sesión</b></a> <a href='mailto:a@b.c'>Mail</a> <a href="https://login.ejemplo.com/magic?t=1&amp;u=2">otra vez</a> <a href="javascript:x">x</a>"#);
         assert_eq!(links, vec![json!({ "text": "Iniciar sesión", "url": "https://login.ejemplo.com/magic?t=1&u=2" })]);
     }
@@ -1614,6 +1671,7 @@ $ 9.000");
         });
         let summary = message_summary(&message, &labels());
         assert_eq!(summary["snippet"], "Hola Ana 'hoy'");
+        assert_eq!(clean_snippet("Tus novedades \u{034F}\u{200C} \u{034F}\u{200C} \u{00A0}\u{2007} de hoy\u{FEFF}"), "Tus novedades de hoy");
         assert_eq!(summary["labels"], json!(["Recibidos", "Facturas"]));
         assert_eq!(summary["unread"], true);
         let detail = message_detail(&message, &labels());

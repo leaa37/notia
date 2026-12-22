@@ -5,7 +5,6 @@
 //! clients' «Probar conexión».
 
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::backend::connection::RunMode;
@@ -17,7 +16,7 @@ const SERVER_DIRECTORY: &str = "host-server";
 
 struct Running {
     port: u16,
-    stop: Arc<AtomicBool>,
+    stop: crate::server::stop::StopSignal,
 }
 
 #[derive(Default)]
@@ -38,7 +37,7 @@ pub(crate) fn reconfigure(app: &AppHandle) {
         return;
     }
     if let Some(server) = running.take() {
-        server.stop.store(true, Ordering::SeqCst);
+        server.stop.stop();
     }
     *state.error.lock().unwrap_or_else(|error| error.into_inner()) = None;
     let Some(port) = wanted else {
@@ -64,7 +63,7 @@ fn start(app: &AppHandle, port: u16) -> Result<Running, String> {
         .map_err(|_| format!("El puerto {port} está en uso por otro programa."))?;
     let hub = app.state::<crate::server::SharedEventHub>().inner().0.clone();
     let server = Arc::new(ApiServer::new(app.clone(), hub, None, ServerKind::Host, None, None));
-    let stop = Arc::clone(&server.stop);
+    let stop = server.stop.clone();
     std::thread::Builder::new()
         .name("notia-host-server".into())
         .spawn(move || crate::server::api::run(listener, server, tls))

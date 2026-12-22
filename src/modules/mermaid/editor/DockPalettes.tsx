@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Icon, addCollection } from '@iconify/react'
 import type { IconifyJSON } from '@iconify/types'
+import { loadIconifyPack } from 'virtual:notia-iconify-packs'
 import { Search } from 'lucide-react'
 import { Glyph } from './editorParts'
 import { CARDINALITIES, RELATION_KINDS, SHAPE_CATEGORIES, SHAPES } from './diagramMeta'
@@ -48,11 +49,11 @@ interface PackDef {
 }
 
 const PACKS: PackDef[] = [
-  { prefix: 'fa', set: 'fa', loader: () => import('@iconify-json/fa').then((module) => module.icons as IconifyJSON).catch(() => null) },
-  { prefix: 'fa-solid', set: 'fa', loader: () => import('@iconify-json/fa-solid').then((module) => module.icons as IconifyJSON).catch(() => null) },
-  { prefix: 'fa-brands', set: 'fa', loader: () => import('@iconify-json/fa-brands').then((module) => module.icons as IconifyJSON).catch(() => null) },
-  { prefix: 'gcp', set: 'gcp', loader: () => import('@iconify-json/gcp').then((module) => module.icons as IconifyJSON).catch(() => null) },
-  { prefix: 'simple-icons', set: 'si', loader: () => import('@iconify-json/simple-icons').then((module) => module.icons as IconifyJSON).catch(() => null) },
+  { prefix: 'fa', set: 'fa', loader: () => loadIconifyPack('fa') },
+  { prefix: 'fa-solid', set: 'fa', loader: () => loadIconifyPack('fa-solid') },
+  { prefix: 'fa-brands', set: 'fa', loader: () => loadIconifyPack('fa-brands') },
+  { prefix: 'gcp', set: 'gcp', loader: () => loadIconifyPack('gcp') },
+  { prefix: 'simple-icons', set: 'si', loader: () => loadIconifyPack('simple-icons') },
 ]
 const SETS: Array<{ id: 'all' | PackDef['set']; label: string }> = [
   { id: 'all', label: 'Todos' },

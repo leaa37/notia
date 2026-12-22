@@ -7,6 +7,7 @@
 //! van por nombre (la categoría, la tarjeta, el servicio…); el asistente no
 //! necesita ids salvo para editar o borrar algo que ya leyó.
 
+use notia_backend_core::{BackendError, BackendErrorCode};
 use rusqlite::Connection;
 use serde_json::{json, Map, Value};
 
@@ -276,11 +277,11 @@ pub(crate) fn execute(app: &crate::host::AppHandle, context: &FinanceContext, na
         };
     }
     match name {
-        "get_finance_dollar_quotes" => external(crate::host::async_runtime::block_on(crate::services::finance_external::dollar_quotes())),
-        "get_finance_inflation_indices" => external(crate::host::async_runtime::block_on(crate::services::finance_external::inflation_indices())),
+        "get_finance_dollar_quotes" => external(crate::services::finance_external::dollar_quotes()),
+        "get_finance_inflation_indices" => external(crate::services::finance_external::inflation_indices()),
         "get_finance_historical_dollar_quotes" => {
             let (from, to) = (text(arguments, "from"), text(arguments, "to"));
-            external(crate::host::async_runtime::block_on(crate::services::finance_external::historical_dollar_quotes(from.as_deref(), to.as_deref())))
+            external(async move { crate::services::finance_external::historical_dollar_quotes(from.as_deref(), to.as_deref()).await })
         }
         _ => {
             let connection = crate::finance::validate_context(context, app).map_err(ToolFailure::Unavailable)?;
@@ -289,8 +290,15 @@ pub(crate) fn execute(app: &crate::host::AppHandle, context: &FinanceContext, na
     }
 }
 
-fn external<T: serde::Serialize>(result: Result<T, String>) -> ToolResult<Value> {
-    let value = result.map_err(ToolFailure::Unavailable)?;
+/// Asks an external service and waits for its answer.
+fn external<T, Fut>(request: Fut) -> ToolResult<Value>
+where
+    T: serde::Serialize + Send + 'static,
+    Fut: std::future::Future<Output = Result<T, String>> + Send + 'static,
+{
+    let unavailable = |message: String| BackendError::new(BackendErrorCode::ProviderUnavailable, message, true);
+    let value = crate::async_wait::wait(async move { request.await.map_err(unavailable) })
+        .map_err(|error| ToolFailure::Unavailable(error.message))?;
     serde_json::to_value(value).map_err(|error| ToolFailure::Unavailable(error.to_string()))
 }
 

@@ -1,7 +1,10 @@
 /**
  * Visual touches of a page the server already wrote: tabs that switch,
+ * spoilers that unblur when touched,
  * code colours and the buttons of its frame (numbers, wrap, copy), KaTeX
- * formulas, Mermaid diagrams and XGraph boards. Nothing here decides what
+ * formulas, Mermaid diagrams, XGraph boards and the IDE blocks (their tree
+ * and Monaco, `ideEnhancer.ts`), and the questions and exams, answered as
+ * in the editor (`quizControls.ts`). Nothing here decides what
  * the page contains: the server writes every block and its frame.
  *
  * It runs again on the same article when the visitor changes the theme, so
@@ -10,6 +13,9 @@
 
 import { adaptBlockColours, buildMermaidThemeVariables } from '../../mermaid/engines/mermaidTheme'
 import type { XGraphTheme } from '../../../engines/markdown/xgraphEngine'
+import { drawIdes, wireIdes } from './ideEnhancer'
+import { nameQuizOptions, wireQuizzes } from '../../../engines/markdown/quizControls'
+import { wireSvgBlocks } from '../../../engines/markdown/svgBlocks'
 
 type HastNode =
   | { type: 'text'; value: string }
@@ -182,6 +188,25 @@ function wireTabs(root: HTMLElement): void {
   }
 }
 
+/** A spoiler's cover, pressed: its blocks unblur and become reachable. */
+function wireSpoilers(root: HTMLElement): void {
+  if (root.dataset.spoilersWired) return
+  root.dataset.spoilersWired = 'true'
+  root.addEventListener('click', (event) => {
+    const cover = (event.target as Element | null)?.closest<HTMLButtonElement>('button.ps-spoiler-cover')
+    const spoiler = cover?.parentElement
+    if (!cover || !spoiler?.classList.contains('ps-spoiler') || !root.contains(spoiler)) return
+    spoiler.dataset.revealed = 'true'
+    cover.setAttribute('aria-expanded', 'true')
+    const body = spoiler.querySelector<HTMLElement>(':scope > .ps-spoiler-body')
+    if (!body) return
+    body.removeAttribute('inert')
+    // The cover disappears: the focus goes on to what it was hiding.
+    body.tabIndex = -1
+    body.focus({ preventScroll: true })
+  })
+}
+
 async function renderMath(root: HTMLElement): Promise<void> {
   const formulas = Array.from(root.querySelectorAll<HTMLElement>('.ps-math:not([data-rendered])'))
   if (formulas.length === 0) return
@@ -323,8 +348,13 @@ function renderBoards(root: HTMLElement, dark: boolean): void {
 /** Applies the touches to the article just written, or draws its diagrams and boards again for the theme. */
 export async function enhanceArticle(root: HTMLElement, dark: boolean): Promise<void> {
   wireTabs(root)
+  wireSpoilers(root)
   wireCodeButtons(root)
+  wireIdes(root, copyText)
+  wireQuizzes(root)
+  wireSvgBlocks(root)
+  nameQuizOptions(root, 'ps-choice')
   renderBoards(root, dark)
   // One touch failing to load leaves the others in place.
-  await Promise.allSettled([highlightCode(root), renderMath(root), renderDiagrams(root, dark)])
+  await Promise.allSettled([highlightCode(root), renderMath(root), renderDiagrams(root, dark), drawIdes(root)])
 }

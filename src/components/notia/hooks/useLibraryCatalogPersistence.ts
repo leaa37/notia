@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useAppDispatch, useAppSelector } from '../../../store/hooks'
 import { hydrateLibraryCatalog, setLibraryError } from '../../../features/library/librarySlice'
-import { loadLibraryCatalog, saveLibraryCatalog } from '../../../services/libraries/libraryStorage'
+import { lastShownLibraryCatalog, loadLibraryCatalog, saveLibraryCatalog } from '../../../services/libraries/libraryStorage'
 
 /**
  * Loads the library catalog from the backend on start and stores every later
@@ -20,6 +20,12 @@ export function useLibraryCatalogPersistence(): void {
 
   useEffect(() => {
     let cancelled = false
+    // What the last start showed paints now; the backend's answer replaces it.
+    const shown = lastShownLibraryCatalog()
+    if (shown) {
+      hydratedSnapshotRef.current = shown
+      dispatch(hydrateLibraryCatalog(shown))
+    }
     void loadLibraryCatalog()
       .then((catalog) => {
         if (cancelled) return

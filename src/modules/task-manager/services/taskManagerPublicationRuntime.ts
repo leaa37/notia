@@ -1,4 +1,5 @@
 import { callBackend } from '../../../services/transport'
+import type { NotiaTheme } from '../../../services/preferences/themeStorage'
 
 export interface TaskManagerPublicationStatusSnapshot {
   active: boolean
@@ -33,7 +34,7 @@ export interface TaskManagerPublicationStatusSnapshot {
  * what is served from the Task Manager store (`task_manager_publication_source.rs`)
  * and announces every later change to the published clients itself.
  */
-export async function publishTaskManagerBoards(libraryId: string, theme: 'dark' | 'light'): Promise<string> {
+export async function publishTaskManagerBoards(libraryId: string, theme: NotiaTheme): Promise<string> {
   return callBackend<string>('backend_publish_task_manager', { payload: { libraryId, theme } })
 }
 

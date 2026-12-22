@@ -5,6 +5,7 @@ import type { ReactNode } from 'react'
 import { Provider } from 'react-redux'
 import { configureStore } from '@reduxjs/toolkit'
 import documentsReducer, { GYM_WORKSPACE_TAB_PATH, HOME_WORKSPACE_TAB_PATH, setActiveTabPath } from '../../../features/documents/documentsSlice'
+import uiReducer, { setWindowTabsMode } from '../../../features/ui/uiSlice'
 import type { NotiaLibrary } from '../../../types/notia'
 import { useResumeWorkout } from './useResumeWorkout'
 
@@ -14,7 +15,7 @@ vi.mock('../services/gymService', () => service)
 const library = { id: 'library-1' } as NotiaLibrary
 
 function setup() {
-  const store = configureStore({ reducer: { documents: documentsReducer } })
+  const store = configureStore({ reducer: { documents: documentsReducer, ui: uiReducer } })
   const wrapper = ({ children }: { children: ReactNode }) => <Provider store={store}>{children}</Provider>
   return { store, wrapper }
 }
@@ -23,6 +24,18 @@ describe('useResumeWorkout', () => {
   afterEach(() => {
     cleanup()
     vi.resetAllMocks()
+  })
+
+  it('leaves a window opened for other tabs alone', async () => {
+    service.getResumableWorkout.mockResolvedValue('routine-1')
+    const { store, wrapper } = setup()
+    store.dispatch(setWindowTabsMode('secondary'))
+
+    renderHook(() => useResumeWorkout(library), { wrapper })
+    await act(async () => { await Promise.resolve() })
+
+    expect(store.getState().documents.activeTabPath).toBe(HOME_WORKSPACE_TAB_PATH)
+    expect(store.getState().documents.specialTabs.gym).toBe(false)
   })
 
   it('opens Gimnasio when a workout is in progress', async () => {

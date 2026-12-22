@@ -100,7 +100,7 @@ pub fn speech_remote_audio_cancel(
     Ok(())
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn transcribe(app: &AppHandle, samples: &[f32]) -> Result<String, String> {
     use crate::host::Manager;
     use crate::services::speech_service::{self, SpeechRuntimeState};
@@ -114,7 +114,7 @@ fn transcribe(app: &AppHandle, samples: &[f32]) -> Result<String, String> {
         .map_err(|error| error.replace("en el audio de Telegram", "en la grabación"))
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "android")))]
+#[cfg(not(any(target_os = "windows", target_os = "android", target_os = "linux")))]
 fn transcribe(_app: &AppHandle, _samples: &[f32]) -> Result<String, String> {
     Err("El reconocimiento de voz no está disponible en esta plataforma.".to_string())
 }

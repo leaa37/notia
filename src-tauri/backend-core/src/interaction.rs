@@ -751,7 +751,7 @@ mod tests {
             operation: token(1),
             preview: preview(),
         };
-        let decision = ConfirmationDecision {
+        let decision = ConfirmationDecision { expired: false,
             operation_id: "operation-1".into(),
             accepted: true,
             hunk_ids: vec!["hunk-1".into()],
@@ -789,7 +789,7 @@ mod tests {
         second.id = "hunk-2".into();
         request.preview.hunks.push(second);
         let revisions = BTreeMap::from([(String::from("note.md"), 4)]);
-        let decide = |hunk_ids: &[&str]| ConfirmationDecision {
+        let decide = |hunk_ids: &[&str]| ConfirmationDecision { expired: false,
             operation_id: "operation-1".into(),
             accepted: true,
             hunk_ids: hunk_ids.iter().map(|id| id.to_string()).collect(),

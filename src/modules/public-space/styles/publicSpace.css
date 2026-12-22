@@ -55,6 +55,17 @@ html, body {
   background: #0F1420;
 }
 
+/* The site scrolls the document. The Owner's editor brings the app's sheets,
+   whose global rules pin html, body and #root to the window with the body's
+   overflow hidden (the app scrolls inside its panels); they stay once loaded,
+   so the site states its own scroll above them, for the preview too. */
+html:has(.ps-root),
+html:has(.ps-root) body,
+html:has(.ps-root) #root {
+  height: auto;
+  overflow: visible;
+}
+
 html:has(.ps-root[data-theme="light"]),
 html:has(.ps-root[data-theme="light"]) body {
   background: #F7F9FC;
@@ -516,12 +527,31 @@ html:has(.ps-root[data-theme="light"]) body {
   display: block;
 }
 
+/* Text wraps inside its cell, so a table fits the page. White space is set
+   here because the app's sheet (loaded with the Owner's editor) keeps
+   every cell on one line. Words stay whole; an address or a piece of code
+   without spaces breaks before it widens the table. */
 .ps-article-body th,
 .ps-article-body td {
   padding: 10px 12px;
   border: 1px solid var(--ps-hairline);
   text-align: left;
   vertical-align: top;
+  white-space: normal;
+  overflow-wrap: break-word;
+  hyphens: auto;
+}
+
+/* A phone: tighter cells, so a table of a few columns fits without scrolling. */
+@media (max-width: 599px) {
+  .ps-article-body table {
+    font-size: 14px;
+  }
+
+  .ps-article-body th,
+  .ps-article-body td {
+    padding: 8px;
+  }
 }
 
 .ps-article-body th {
@@ -532,9 +562,15 @@ html:has(.ps-root[data-theme="light"]) body {
 .ps-article-body [data-align="center"] { text-align: center; }
 .ps-article-body [data-align="right"] { text-align: right; }
 
+.ps-article-body td a,
+.ps-article-body th a {
+  overflow-wrap: anywhere;
+}
+
 .ps-article-body td code,
 .ps-article-body th code {
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* Cards (`<table data-view="cards">`) */
@@ -758,6 +794,115 @@ pre.ps-code code {
   color: var(--ps-danger);
 }
 
+/* SVG blocks (```svg still, ```svg-animated with SMIL): an image, as in the editor. */
+
+.ps-svg {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  margin: 20px 0;
+  padding: 18px 16px;
+  border: 1px solid var(--ps-hairline);
+  border-radius: 12px;
+  background: var(--ps-panel);
+}
+
+.ps-svg img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.ps-svg img[data-fluid='true'] {
+  width: 100%;
+}
+
+.ps-svg-stage {
+  width: 100%;
+  overflow: hidden;
+  contain: paint;
+}
+
+.ps-svg img[hidden] {
+  display: none;
+}
+
+.ps-svg-controls {
+  display: none;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+
+.ps-svg[data-svg-live='on'] .ps-svg-controls {
+  display: flex;
+}
+
+.ps-svg-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 4px 12px;
+  border: 1px solid var(--ps-hairline);
+  border-radius: 8px;
+  background: var(--ps-elevated);
+  color: var(--ps-text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ps-svg-control > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ps-svg-control svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ps-svg[data-svg-state='playing'] [data-svg-when='paused'],
+.ps-svg[data-svg-state='paused'] [data-svg-when='playing'] {
+  display: none;
+}
+
+.ps-svg-control:hover:not(:disabled),
+.ps-svg-control[aria-pressed='true'] {
+  border-color: var(--ps-accent);
+  color: var(--ps-accent);
+}
+
+.ps-svg-control:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.ps-svg-control:focus-visible {
+  outline: 2px solid var(--ps-accent);
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .ps-svg-control {
+    min-height: 44px;
+  }
+}
+
+.ps-svg-error {
+  color: var(--ps-danger);
+}
+
+
 /* Tasks: the editor's boxes, teal when done, and a done task struck through. */
 
 .ps-article-body li:has(> .ps-task, > p:first-child > .ps-task) {
@@ -916,6 +1061,76 @@ pre.ps-code code {
   margin-bottom: 0;
 }
 
+/* A spoiler: blurred and out of reach until its cover is pressed. */
+.ps-spoiler {
+  margin: 0 0 20px;
+  position: relative;
+  border: 1px solid var(--ps-hairline);
+  border-radius: 12px;
+  background: var(--ps-panel);
+  overflow: hidden;
+}
+
+.ps-spoiler-body {
+  padding: 14px 16px;
+  transition: filter 160ms ease;
+}
+
+.ps-spoiler-body > :last-child {
+  margin-bottom: 0;
+}
+
+.ps-spoiler[data-revealed="false"] .ps-spoiler-body {
+  filter: blur(7px);
+  user-select: none;
+}
+
+.ps-spoiler-cover {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: color-mix(in srgb, var(--ps-bg) 25%, transparent);
+  color: var(--ps-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.ps-spoiler[data-revealed="true"] .ps-spoiler-cover {
+  display: none;
+}
+
+.ps-spoiler-label {
+  padding: 6px 14px;
+  border: 1px solid var(--ps-hairline);
+  border-radius: 999px;
+  background: var(--ps-elevated);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ps-spoiler-cover:hover .ps-spoiler-label,
+.ps-spoiler-cover:focus-visible .ps-spoiler-label {
+  border-color: var(--ps-accent);
+  color: var(--ps-accent);
+}
+
+.ps-spoiler-cover:focus-visible {
+  outline: 2px solid var(--ps-accent);
+  outline-offset: -2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ps-spoiler-body {
+    transition: none;
+  }
+}
+
 .ps-tabs {
   margin: 0 0 20px;
   border: 1px solid var(--ps-hairline);
@@ -957,6 +1172,240 @@ pre.ps-code code {
 
 .ps-tab-panel > :last-child {
   margin-bottom: 0;
+}
+
+/* Multicode: the same code in several languages, one tab per language.
+   The tab names the language, so the code drops its frame and its chip. */
+
+.ps-multicode .ps-tab {
+  font-family: var(--ps-mono);
+  font-size: 13px;
+}
+
+.ps-multicode > .ps-tab-panel {
+  padding: 0;
+}
+
+.ps-multicode > .ps-tab-panel > .ps-code-block {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
+
+.ps-multicode > .ps-tab-panel > .ps-code-block .ps-code-lang {
+  display: none;
+}
+
+/* IDE: the example's files on the left and the open one on the right. The
+   `--ide-*` colours are plain tokens because Monaco reads them (`monacoIde.ts`). */
+.ps-ide {
+  --ide-bg: var(--ps-panel);
+  --ide-text: var(--ps-text);
+  --ide-muted: var(--ps-muted);
+  --ide-hairline: var(--ps-hairline);
+  --ide-accent: var(--ps-accent);
+  --ide-keyword: var(--ps-info);
+  --ide-string: var(--ps-success);
+  --ide-number: var(--ps-warning);
+  --ide-type: var(--ps-violet);
+  --ide-property: var(--ps-pink);
+  container-type: inline-size;
+  margin: 0 0 20px;
+  border: 1px solid var(--ps-hairline);
+  border-radius: 12px;
+  background: var(--ps-panel);
+  overflow: hidden;
+}
+
+.ps-ide-head {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--ps-hairline);
+  background: var(--ps-elevated);
+  font-weight: 600;
+}
+
+.ps-ide-body {
+  display: grid;
+  grid-template-columns: minmax(150px, 28%) minmax(0, 1fr);
+  min-height: 280px;
+}
+
+.ps-ide-files {
+  min-width: 0;
+  padding: 6px;
+  border-right: 1px solid var(--ps-hairline);
+  background: color-mix(in srgb, var(--ps-bg) 50%, var(--ps-panel));
+  overflow: auto;
+}
+
+.ps-ide-tree,
+.ps-ide-tree ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ps-ide-tree ul {
+  padding-left: 14px;
+}
+
+.ps-ide-file,
+.ps-ide-folder {
+  display: block;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 8px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ps-text);
+  font: 13px/32px var(--ps-mono);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ps-ide-folder {
+  color: var(--ps-muted);
+}
+
+.ps-ide-folder::before {
+  content: '▾ ';
+  color: var(--ps-warning);
+}
+
+.ps-ide-folder[aria-expanded="false"]::before {
+  content: '▸ ';
+}
+
+.ps-ide-file:hover,
+.ps-ide-folder:hover {
+  background: var(--ps-elevated);
+}
+
+.ps-ide-file[aria-current="true"] {
+  background: color-mix(in srgb, var(--ps-accent) var(--ps-tint), transparent);
+  color: var(--ps-accent);
+  font-weight: 600;
+}
+
+.ps-ide-file:focus-visible,
+.ps-ide-folder:focus-visible,
+.ps-ide-copy:focus-visible {
+  outline: 2px solid var(--ps-accent);
+  outline-offset: -2px;
+}
+
+.ps-ide-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ps-ide-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--ps-hairline);
+  font-size: 13px;
+}
+
+.ps-ide-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--ps-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ps-ide-language {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ps-info) var(--ps-tint), transparent);
+  color: var(--ps-info);
+  font-size: 12px;
+}
+
+.ps-ide-copy {
+  flex: none;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--ps-hairline);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ps-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.ps-ide-copy:hover {
+  color: var(--ps-text);
+}
+
+.ps-ide-panel > .ps-code-block {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
+
+.ps-ide-panel > .ps-code-block .ps-code-lang {
+  display: none;
+}
+
+.ps-ide-monaco {
+  height: clamp(240px, 50vh, 480px);
+  background: var(--ps-panel);
+}
+
+/* With Monaco drawn, the server's code stays only for copying. */
+.ps-ide-body[data-monaco] .ps-ide-panel > .ps-code-block {
+  display: none;
+}
+
+/* The variants' tabs sit under the title, like a multicode's. */
+.ps-ide-variants {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
+
+.ps-ide-variants > .ps-tabs-list {
+  background: var(--ps-elevated);
+}
+
+.ps-ide-variants > .ps-tab-panel {
+  padding: 0;
+}
+
+/* Narrow: the tree goes above the code. */
+@container (max-width: 560px) {
+  .ps-ide-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ps-ide-files {
+    max-height: 180px;
+    border-right: 0;
+    border-bottom: 1px solid var(--ps-hairline);
+  }
+}
+
+@media (pointer: coarse) {
+  .ps-ide-file,
+  .ps-ide-folder,
+  .ps-ide-copy {
+    min-height: 44px;
+    line-height: 44px;
+  }
 }
 
 .ps-stepper {
@@ -1510,6 +1959,778 @@ pre.ps-mermaid.ps-diagram-error::before {
   }
 }
 
+/* The Owner: sign-in, the page's bar, the index's «+» and the editor */
+
+.ps-button {
+  min-height: 36px;
+  padding: 0 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid var(--ps-hairline);
+  border-radius: 10px;
+  background: var(--ps-panel);
+  color: var(--ps-text);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ps-button:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--ps-accent) 45%, var(--ps-hairline));
+}
+
+.ps-button:focus-visible,
+.ps-owner-link:focus-visible,
+.ps-add-menu button:focus-visible {
+  outline: 2px solid var(--ps-accent);
+  outline-offset: 2px;
+}
+
+.ps-button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ps-button--primary {
+  border-color: var(--ps-accent);
+  background: var(--ps-accent);
+  color: var(--ps-bg);
+}
+
+.ps-button--danger {
+  border-color: color-mix(in srgb, var(--ps-danger) 55%, var(--ps-hairline));
+  color: var(--ps-danger);
+}
+
+.ps-account {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ps-account-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ps-accent) var(--ps-tint), transparent);
+  color: var(--ps-accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* A page that readers do not see: its title in amber. */
+.ps-nav-link--draft,
+.ps-nav-row[data-active] .ps-nav-link--draft,
+.ps-article-title--draft {
+  color: var(--ps-warning);
+}
+
+/* The Owner's tags: a page, or one inside a folder or group, waits for
+   Merge or to be published. */
+.ps-nav-tags {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 3px;
+  max-width: 50%;
+  padding-right: 4px;
+}
+
+.ps-nav-tag {
+  --ps-tag: var(--ps-warning);
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ps-tag) var(--ps-tint), transparent);
+  color: var(--ps-tag);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0;
+  text-transform: none;
+  white-space: nowrap;
+}
+
+.ps-nav-tag[data-tag="merge"] {
+  --ps-tag: var(--ps-info);
+}
+
+.ps-nav-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.ps-nav-group-head .ps-nav-group-title {
+  flex: 1;
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+.ps-add {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.ps-add-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 25;
+  min-width: 168px;
+  padding: 4px;
+  display: grid;
+  border: 1px solid var(--ps-hairline);
+  border-radius: 10px;
+  background: var(--ps-elevated);
+  box-shadow: 0 12px 32px color-mix(in srgb, #0F1420 35%, transparent);
+}
+
+.ps-add-menu button {
+  min-height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--ps-text);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ps-add-menu button:hover {
+  background: var(--ps-panel);
+}
+
+/* The right-click menu of the index: where it was asked for, over everything. */
+.ps-context-menu {
+  position: fixed;
+  right: auto;
+  z-index: 70;
+}
+
+.ps-add-menu .ps-menu-danger {
+  color: var(--ps-danger);
+}
+
+.ps-add-menu .ps-menu-danger:hover {
+  background: color-mix(in srgb, var(--ps-danger) var(--ps-tint), transparent);
+}
+
+.ps-nav-owner-actions {
+  margin-top: 24px;
+  padding-top: 12px;
+  display: grid;
+  gap: 2px;
+  border-top: 1px solid var(--ps-hairline);
+}
+
+.ps-owner-link {
+  min-height: 34px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--ps-muted);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ps-owner-link:hover {
+  background: var(--ps-panel);
+  color: var(--ps-text);
+}
+
+.ps-owner-link svg,
+.ps-add-button svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+
+.ps-owner-bar {
+  max-width: 768px;
+  margin: 0 auto 24px;
+  padding: 8px 8px 8px 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: 1px solid var(--ps-hairline);
+  border-radius: 12px;
+  background: var(--ps-panel);
+}
+
+.ps-main[data-editing] .ps-owner-bar {
+  max-width: none;
+}
+
+.ps-owner-bar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ps-status {
+  color: var(--ps-success);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ps-status[data-draft] {
+  color: var(--ps-warning);
+}
+
+/* Changes of a published page that readers do not see until Merge. */
+.ps-pending {
+  max-width: 768px;
+  margin: -12px auto 24px;
+  padding: 10px 10px 10px 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  border: 1px solid var(--ps-warning);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--ps-warning) 12%, transparent);
+}
+
+.ps-main[data-editing] .ps-pending {
+  max-width: none;
+}
+
+.ps-pending-text {
+  flex: 1 1 280px;
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.ps-pending-text strong {
+  color: var(--ps-warning);
+}
+
+.ps-pending-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* While editing, the column is as tall as the window under the header: the
+   bar, the Merge warning and the trail take what they need and the app's
+   editor fills the rest, scrolling inside, so its end is always in view.
+   A window too short for it scrolls the page instead. */
+.ps-main[data-editing] {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - var(--ps-header-height));
+  height: calc(100dvh - var(--ps-header-height));
+  padding-top: 20px;
+  padding-bottom: 16px;
+}
+
+.ps-main[data-editing] > * {
+  flex: none;
+}
+
+.ps-main[data-editing] .ps-owner-bar,
+.ps-main[data-editing] .ps-pending {
+  margin: 0 0 12px;
+}
+
+.ps-editor-breadcrumb {
+  margin-bottom: 8px;
+}
+
+.ps-main[data-editing] > .ps-owner-editor {
+  flex: 1 1 auto;
+  min-height: 320px;
+}
+
+.ps-owner-editor {
+  display: flex;
+  border: 1px solid var(--ps-hairline);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.ps-owner-editor > .notia-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* While editing, the outline gives its column to the editor. */
+.ps-main[data-editing] + .ps-aside {
+  display: none;
+}
+
+@media (min-width: 1280px) {
+  .ps-layout:has(.ps-main[data-editing]) {
+    grid-template-columns: 288px minmax(0, 1fr);
+  }
+}
+
+.ps-notice {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  z-index: 45;
+  max-width: min(560px, calc(100vw - 32px));
+  padding: 10px 16px;
+  transform: translateX(-50%);
+  border: 1px solid var(--ps-hairline);
+  border-radius: 10px;
+  background: var(--ps-elevated);
+  color: var(--ps-text);
+  font-size: 14px;
+  box-shadow: 0 12px 32px color-mix(in srgb, #0F1420 35%, transparent);
+}
+
+/* Dialogs */
+
+.ps-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  padding: 12vh 16px 16px;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  background: color-mix(in srgb, #0F1420 60%, transparent);
+}
+
+.ps-dialog {
+  width: min(440px, 100%);
+  padding: 20px;
+  border: 1px solid var(--ps-hairline);
+  border-radius: 14px;
+  background: var(--ps-elevated);
+  box-shadow: 0 24px 60px color-mix(in srgb, #0F1420 45%, transparent);
+}
+
+.ps-dialog-title {
+  margin: 0 0 12px;
+  font-size: 18px;
+}
+
+.ps-dialog-form {
+  display: grid;
+  gap: 14px;
+}
+
+.ps-dialog-text {
+  margin: 0;
+  color: var(--ps-muted);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.ps-field {
+  display: grid;
+  gap: 6px;
+  font-size: 14px;
+}
+
+.ps-field input {
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--ps-hairline);
+  border-radius: 10px;
+  background: var(--ps-panel);
+  color: var(--ps-text);
+  font: inherit;
+}
+
+.ps-field input:focus {
+  outline: 2px solid var(--ps-accent);
+  outline-offset: 1px;
+}
+
+.ps-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 44px;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.ps-check input {
+  width: 20px;
+  height: 20px;
+  margin: 1px 0 0;
+  flex: none;
+  accent-color: var(--ps-accent);
+}
+
+.ps-check span {
+  display: grid;
+  gap: 2px;
+}
+
+.ps-check small {
+  color: var(--ps-muted);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.ps-check input:focus-visible {
+  outline: 2px solid var(--ps-accent);
+  outline-offset: 2px;
+}
+
+.ps-dialog-error {
+  margin: 0;
+  color: var(--ps-danger);
+  font-size: 14px;
+}
+
+.ps-dialog-actions {
+  margin-top: 4px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* The Owner's metrics of the wiki's readers, in a page of their own: tiles
+   with the totals and tables, which scroll sideways on a narrow screen. The
+   page takes the column of «En esta página», which it does not have. */
+@media (min-width: 1280px) {
+  .ps-root[data-view="metrics"] .ps-layout {
+    grid-template-columns: 288px minmax(0, 1fr);
+  }
+
+  .ps-root[data-view="metrics"] .ps-aside {
+    display: none;
+  }
+}
+
+.ps-metrics-page {
+  max-width: 1080px;
+  margin: 0 auto;
+  display: grid;
+  gap: 16px;
+}
+
+.ps-metrics-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ps-metrics-title {
+  margin: 0;
+  font-size: 28px;
+}
+
+.ps-metrics-intro {
+  margin: 0;
+  color: var(--ps-muted);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.ps-metrics-toggle[aria-current="page"] {
+  border-color: color-mix(in srgb, var(--ps-accent) 45%, var(--ps-hairline));
+  background: color-mix(in srgb, var(--ps-accent) var(--ps-tint), transparent);
+  color: var(--ps-accent);
+}
+
+.ps-metrics-devices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+  align-items: start;
+}
+
+.ps-metrics-search {
+  max-width: 360px;
+}
+
+.ps-metrics-search input {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.ps-metrics-note {
+  min-width: 160px;
+}
+
+.ps-metrics-note span {
+  display: block;
+  margin-bottom: 4px;
+  overflow-wrap: anywhere;
+}
+
+/* A visible button, also for a finger: no hover needed. */
+.ps-metrics-note-button {
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+
+@media (pointer: coarse) {
+  .ps-metrics-note-button {
+    min-height: 44px;
+  }
+}
+
+.ps-field textarea {
+  padding: 10px 12px;
+  border: 1px solid var(--ps-hairline);
+  border-radius: 10px;
+  background: var(--ps-panel);
+  color: var(--ps-text);
+  font: inherit;
+  resize: vertical;
+}
+
+.ps-field textarea:focus {
+  outline: 2px solid var(--ps-accent);
+  outline-offset: 1px;
+}
+
+.ps-metrics-toggle {
+  gap: 6px;
+}
+
+.ps-metrics-toggle svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+
+.ps-metrics {
+  display: grid;
+  gap: 24px;
+}
+
+.ps-metrics-tiles {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 10px;
+}
+
+.ps-metrics-tile {
+  padding: 12px 14px;
+  border: 1px solid var(--ps-hairline);
+  border-radius: 10px;
+  background: var(--ps-panel);
+}
+
+.ps-metrics-tile dt {
+  color: var(--ps-muted);
+  font-size: 13px;
+}
+
+.ps-metrics-tile dd {
+  margin: 4px 0 0;
+  font-size: 24px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.ps-metrics-section {
+  display: grid;
+  gap: 8px;
+}
+
+.ps-metrics-heading {
+  margin: 0;
+  font-size: 18px;
+}
+
+.ps-metrics-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--ps-hairline);
+  border-radius: 10px;
+}
+
+.ps-metrics-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.ps-metrics-table th,
+.ps-metrics-table td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--ps-hairline);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.ps-metrics-table th {
+  color: var(--ps-muted);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ps-metrics-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.ps-metrics-table td:nth-child(n + 3) {
+  font-variant-numeric: tabular-nums;
+}
+
+.ps-metrics-table code {
+  font-family: var(--ps-mono);
+  font-size: 13px;
+  color: var(--ps-muted);
+}
+
+.ps-metrics-coverage {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.ps-metrics-coverage small {
+  color: var(--ps-muted);
+}
+
+.ps-metrics-bar {
+  flex: none;
+  width: 64px;
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ps-accent) var(--ps-tint), transparent);
+  overflow: hidden;
+}
+
+.ps-metrics-bar span {
+  display: block;
+  height: 100%;
+  background: var(--ps-accent);
+}
+
+/* Moving pages in the Owner's index: a grip on each page, where a drag
+   starts (a finger on it does not scroll the index), and a line or a frame
+   where the page would go. */
+.ps-nav-grip {
+  flex: none;
+  width: 22px;
+  height: 28px;
+  margin-left: 2px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ps-muted);
+  cursor: grab;
+  touch-action: none;
+  opacity: 0.55;
+}
+
+/* A row without a grip: its title lines up with the others'. */
+.ps-nav-grip-space {
+  flex: none;
+  width: 22px;
+  margin-left: 2px;
+}
+
+.ps-nav-row:hover .ps-nav-grip,
+.ps-nav-group-head:hover .ps-nav-grip,
+.ps-nav-grip:focus-visible {
+  opacity: 1;
+}
+
+.ps-nav-grip:hover {
+  background: var(--ps-elevated);
+  color: var(--ps-text);
+}
+
+.ps-nav-grip:focus-visible {
+  outline: 2px solid var(--ps-accent);
+  outline-offset: 1px;
+}
+
+.ps-nav-grip svg {
+  width: 14px;
+  height: 14px;
+  fill: currentColor;
+}
+
+.ps-nav[data-dragging],
+.ps-nav[data-dragging] * {
+  cursor: grabbing;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.ps-nav-row[data-dragging],
+.ps-nav-group-head[data-dragging] {
+  opacity: 0.45;
+}
+
+.ps-nav-row[data-drop="before"] {
+  box-shadow: inset 0 2px 0 var(--ps-accent);
+}
+
+.ps-nav-row[data-drop="after"] {
+  box-shadow: inset 0 -2px 0 var(--ps-accent);
+}
+
+.ps-nav-group-head[data-drop="before"] {
+  box-shadow: inset 0 2px 0 var(--ps-accent);
+}
+
+.ps-nav-group-head[data-drop="after"] {
+  box-shadow: inset 0 -2px 0 var(--ps-accent);
+}
+
+.ps-nav-row[data-drop="inside"],
+.ps-nav-group-head[data-drop="inside"] {
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ps-accent) var(--ps-tint), transparent);
+  box-shadow: inset 0 0 0 1px var(--ps-accent);
+}
+
+.ps-drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 60;
+  max-width: 240px;
+  padding: 6px 10px;
+  border: 1px solid var(--ps-accent);
+  border-radius: 8px;
+  background: var(--ps-elevated);
+  color: var(--ps-text);
+  font-size: 13px;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  box-shadow: 0 8px 24px color-mix(in srgb, #0F1420 35%, transparent);
+}
+
 /* Fingers need bigger targets than a pointer. */
 @media (pointer: coarse) {
   .ps-nav-row {
@@ -1520,6 +2741,22 @@ pre.ps-mermaid.ps-diagram-error::before {
   .ps-icon-button,
   .ps-search-trigger {
     min-width: 44px;
+    min-height: 44px;
+  }
+
+  .ps-nav-grip {
+    width: 36px;
+    min-height: 44px;
+    opacity: 1;
+  }
+
+  .ps-nav-grip-space {
+    width: 36px;
+  }
+
+  .ps-button,
+  .ps-owner-link,
+  .ps-add-menu button {
     min-height: 44px;
   }
 
@@ -1547,4 +2784,370 @@ pre.ps-mermaid.ps-diagram-error::before {
   .ps-loading span {
     animation: none;
   }
+}
+
+/* The Owner's AI chat: a panel at the right, under the header. On wide
+   windows the page makes room for it; on narrower ones it covers the page
+   (a phone gets it whole). It stays loaded while hidden, with its turn. */
+
+.ps-chat-toggle {
+  gap: 6px;
+}
+
+.ps-chat-toggle svg {
+  width: 16px;
+  height: 16px;
+  fill: currentColor;
+  stroke: none;
+}
+
+.ps-chat-toggle[aria-expanded="true"] {
+  border-color: color-mix(in srgb, var(--ps-accent) 45%, var(--ps-hairline));
+  background: color-mix(in srgb, var(--ps-accent) var(--ps-tint), transparent);
+  color: var(--ps-accent);
+}
+
+.ps-root {
+  --ps-chat-width: 420px;
+}
+
+.ps-chat-panel {
+  position: fixed;
+  top: var(--ps-header-height);
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+  width: min(var(--ps-chat-width), 100vw);
+  display: flex;
+  border-left: 1px solid var(--ps-hairline);
+  background: var(--ps-bg);
+  box-shadow: -12px 0 32px color-mix(in srgb, #0F1420 22%, transparent);
+}
+
+.ps-chat-panel[hidden] {
+  display: none;
+}
+
+.ps-chat-panel > .ps-loading {
+  margin: auto;
+}
+
+/* The app's shell fills the window; here it fills the panel. */
+.ps-chat-panel > .ps-wiki-chat-shell {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  height: auto;
+  display: flex;
+}
+
+/* The app's side chat, as wide as the wiki's panel. */
+.ps-chat-panel .ps-wiki-chat-panel {
+  flex: 1 1 auto;
+  width: 100%;
+  border-left: 0;
+}
+
+@media (min-width: 1280px) {
+  .ps-root[data-chat-open] .ps-layout {
+    margin-right: var(--ps-chat-width);
+    grid-template-columns: 272px minmax(0, 1fr);
+  }
+
+  .ps-root[data-chat-open] .ps-aside {
+    display: none;
+  }
+}
+
+@media (max-width: 599px) {
+  .ps-chat-toggle-label,
+  .ps-metrics-toggle-label,
+  .ps-account-badge {
+    display: none;
+  }
+
+  .ps-chat-toggle,
+  .ps-metrics-toggle {
+    padding: 0 10px;
+  }
+
+  .ps-chat-panel {
+    border-left: 0;
+  }
+}
+
+/* Multiple choice and exams: answered by the page script (`quizControls.ts`), as in
+   the editor. Each question is a card; an exam is a card that holds them. */
+.ps-choice,
+.ps-exam {
+  margin: 0 0 20px;
+  border: 1px solid var(--ps-hairline);
+  border-radius: 14px;
+  background: var(--ps-panel);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--ps-bg) 45%, transparent);
+}
+
+.ps-choice {
+  --quiz-card: var(--ps-panel);
+  padding: 16px 18px 18px;
+}
+
+.ps-choice-question {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.ps-choice-question > :last-child {
+  margin-bottom: 0;
+}
+
+.ps-choice-hint {
+  margin: 6px 0 0;
+  color: var(--ps-muted);
+  font-size: 13px;
+}
+
+.ps-article-body .ps-choice-options {
+  display: grid;
+  gap: 8px;
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ps-article-body .ps-choice-options > li {
+  margin: 0;
+}
+
+.ps-choice-option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 46px;
+  box-sizing: border-box;
+  padding: 8px 14px;
+  border: 1px solid var(--ps-hairline);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ps-text) 4%, transparent);
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.ps-choice-option:hover {
+  border-color: color-mix(in srgb, var(--ps-accent) 55%, var(--ps-hairline));
+}
+
+.ps-choice-option:has(input:checked) {
+  border-color: var(--ps-accent);
+  background: color-mix(in srgb, var(--ps-accent) 10%, transparent);
+}
+
+.ps-choice-option:has(input:focus-visible) {
+  outline: 2px solid var(--ps-accent);
+  outline-offset: 1px;
+}
+
+.ps-choice-option:has(input:disabled) {
+  cursor: default;
+}
+
+.ps-choice-option input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--ps-accent);
+}
+
+.ps-choice-option[data-result="correct"] {
+  border-color: var(--ps-success);
+  background: color-mix(in srgb, var(--ps-success) 14%, transparent);
+}
+
+.ps-choice-option[data-result="wrong"] {
+  border-color: var(--ps-danger);
+  background: color-mix(in srgb, var(--ps-danger) 14%, transparent);
+}
+
+.ps-choice-option[data-result="missed"] {
+  border-style: dashed;
+  border-color: var(--ps-success);
+}
+
+.ps-choice-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.ps-choice-foot:has(.ps-choice-result:empty):not(:has(.ps-choice-check)):not(:has(.ps-quiz-ring:not([hidden]))) {
+  display: none;
+}
+
+.ps-choice-result,
+.ps-exam-score {
+  margin: 0;
+  color: var(--ps-muted);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.ps-choice-result[data-result="correct"] {
+  color: var(--ps-success);
+}
+
+.ps-choice-result[data-result="incorrect"],
+.ps-choice-result[data-result="unanswered"] {
+  color: var(--ps-danger);
+}
+
+/* The grade: a ring filled up to the score, green, amber or red. */
+@property --quiz-score {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+
+.ps-quiz-ring {
+  --quiz-tone: var(--ps-accent);
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background:
+    radial-gradient(closest-side, var(--quiz-card, var(--ps-panel)) calc(100% - 5px), transparent calc(100% - 4px)),
+    conic-gradient(var(--quiz-tone) calc(var(--quiz-score) * 1%), var(--ps-hairline) 0);
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  transition: --quiz-score 500ms ease-out;
+}
+
+.ps-quiz-ring[hidden] {
+  display: none;
+}
+
+.ps-quiz-ring[data-level="high"] { --quiz-tone: var(--ps-success); }
+.ps-quiz-ring[data-level="mid"] { --quiz-tone: var(--ps-warning); }
+.ps-quiz-ring[data-level="low"] { --quiz-tone: var(--ps-danger); }
+
+.ps-exam-ring {
+  width: 60px;
+  height: 60px;
+  font-size: 14px;
+}
+
+/* Buttons: «Enviar» is the main action, the others go along with it. */
+.ps-choice-check,
+.ps-exam-submit,
+.ps-exam-retry {
+  min-height: 44px;
+  padding: 0 20px;
+  border: 1px solid var(--ps-hairline);
+  border-radius: 10px;
+  background: var(--ps-elevated);
+  color: var(--ps-text);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.ps-choice-check:hover,
+.ps-exam-retry:hover {
+  border-color: var(--ps-accent);
+  color: var(--ps-accent);
+}
+
+.ps-exam-submit {
+  border-color: var(--ps-accent);
+  background: var(--ps-accent);
+  color: var(--ps-bg);
+}
+
+.ps-exam-submit:hover {
+  background: color-mix(in srgb, var(--ps-accent) 85%, var(--ps-text));
+}
+
+.ps-choice-check:focus-visible,
+.ps-exam-submit:focus-visible,
+.ps-exam-retry:focus-visible {
+  outline: 2px solid var(--ps-accent);
+  outline-offset: 2px;
+}
+
+.ps-exam-head {
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--ps-hairline);
+}
+
+.ps-exam-title {
+  font-size: 17px;
+  font-weight: 700;
+}
+
+/* Inside an exam the questions are cards of their own, numbered. */
+.ps-exam-body {
+  counter-reset: ps-quiz-question;
+  padding: 16px 18px 2px;
+}
+
+.ps-exam-body .ps-choice {
+  --quiz-card: var(--ps-elevated);
+  background: var(--quiz-card);
+  counter-increment: ps-quiz-question;
+}
+
+.ps-exam-body .ps-choice::before {
+  content: "Pregunta " counter(ps-quiz-question);
+  display: block;
+  margin-bottom: 8px;
+  color: var(--ps-muted);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.ps-exam-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 18px;
+  border-top: 1px solid var(--ps-hairline);
+}
+
+.ps-exam-foot [hidden] {
+  display: none;
+}
+
+/* An exercise of an exam: its title, the statement under it and its questions, numbered again. */
+.ps-exercise {
+  margin: 0 0 20px;
+  border: 1px solid var(--ps-hairline);
+  border-left: 3px solid var(--ps-accent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--ps-text) 2%, transparent);
+}
+
+.ps-exercise-title {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--ps-hairline);
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.ps-exercise-body {
+  counter-reset: ps-quiz-question;
+  padding: 14px 16px 0;
+}
+
+.ps-exercise-body > p:first-child {
+  margin-top: 0;
 }

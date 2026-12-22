@@ -67,3 +67,15 @@ export function readPublicSpaceCandidates(libraryId: string, items: PublicSpaceI
 export async function openPublicSpace(id: string): Promise<void> {
   await callBackend('public_space_open', { payload: { id } })
 }
+
+/** The hidden note of a space's rules, which Rust creates the first time. */
+export interface PublicSpaceRulesNote {
+  libraryId: string
+  path: string
+  created: boolean
+}
+
+/** The note of the rules the space's AI chat follows, to open it in Notia. */
+export function openPublicSpaceRules(id: string): Promise<PublicSpaceRulesNote> {
+  return callBackend<PublicSpaceRulesNote>('public_space_rules', { payload: { id } })
+}

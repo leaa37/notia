@@ -1,3 +1,4 @@
+import { subscribeToSyncedTables } from '../../../services/sync/syncedDataEvents'
 import { callBackend, subscribeBackend, type Unsubscribe } from '../../../services/transport'
 import type { NotiaLibrary } from '../../../types/notia'
 import type {
@@ -74,6 +75,7 @@ export async function subscribeToAiActions(library: NotiaLibrary, listener: () =
   const stops = await Promise.all([
     subscribeBackend(AI_ACTION_CHANGED_EVENT, onEvent),
     subscribeBackend(AI_RUN_UPDATED_EVENT, onEvent),
+    subscribeToSyncedTables(['ai_action'], listener),
   ])
   return () => stops.forEach((stop) => stop())
 }

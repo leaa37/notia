@@ -17,7 +17,7 @@ interface AiModelSelectProps {
   onSelect: (name: string) => void
 }
 
-/** Ollama models with what each one can do; it only shows and picks. */
+/** The provider's models with what each one can do; it only shows and picks. */
 export function AiModelSelect({ id, label, value, models, isLoading, emptyOption, onSelect }: AiModelSelectProps) {
   const [isOpen, setIsOpen] = useState(false)
   const { triggerRef, panelRef } = useSubmenuEngine<HTMLButtonElement, HTMLDivElement>({

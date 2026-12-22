@@ -2872,7 +2872,9 @@ version = "1.0.12"
 dependencies = [
  "android_logger",
  "env_logger",
+ "jni 0.21.1",
  "log",
+ "ndk-context",
  "notia-app",
  "serde",
  "serde_json",
@@ -2890,6 +2892,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "btleplug",
+ "bytes",
  "cbc 0.1.2",
  "chrono",
  "cpal",
@@ -2899,6 +2902,7 @@ dependencies = [
  "image",
  "ipconfig",
  "jiff",
+ "libc",
  "libloading 0.8.9",
  "log",
  "lopdf",
@@ -2927,6 +2931,7 @@ dependencies = [
  "tungstenite",
  "unicode-normalization",
  "uuid",
+ "webpki-root-certs",
  "windows 0.61.3",
  "zip",
 ]
@@ -2951,6 +2956,7 @@ dependencies = [
  "sha2 0.10.9",
  "subsetter",
  "ttf-parser",
+ "unicode-normalization",
  "zip",
 ]
 

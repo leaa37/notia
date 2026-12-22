@@ -2,14 +2,14 @@
 //! index, the search and the JSON each route of the site answers. The app
 //! only reads the notes from the library and answers HTTP.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use serde_json::{json, Value};
 
 use super::index::{build_index, IndexedPage, NavEntry, NavGroup, SpaceIndex};
 use super::render::{links, render_page, SpacePages};
 use super::search::{plain_text, search, SearchDocument};
-use super::SpaceItem;
+use super::{ItemKind, SpaceItem};
 use crate::gitbook_blocks::document_title;
 use crate::page_links::{extract_link_path, frontmatter_value, resolve_link_path};
 
@@ -21,20 +21,44 @@ pub struct SitePage {
     pub modified_at: Option<i64>,
 }
 
+/// Who the site is built for: a reader sees the published pages; the Owner,
+/// signed in, also the drafts (`publicado: false`) and what editing needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Audience {
+    Reader,
+    Owner,
+}
+
 struct Page {
     path: String,
     title: String,
     source: String,
     modified_at: Option<i64>,
+    draft: bool,
+}
+
+/// A page of the site as [`Site::listed_pages`] lists it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListedPage<'a> {
+    pub path: &'a str,
+    pub title: &'a str,
+    pub source: &'a str,
+    pub draft: bool,
 }
 
 pub struct Site {
     name: String,
+    audience: Audience,
+    /// The space's folders: where the Owner adds pages and groups.
+    roots: Vec<String>,
     pages: BTreeMap<String, Page>,
     files: BTreeMap<String, String>,
     index: SpaceIndex,
     documents: Vec<SearchDocument>,
 }
+
+/// Longest run of drafts a reader's `nextPage` steps over.
+const MAX_SKIPPED_DRAFTS: usize = 64;
 
 fn stem(path: &str) -> &str {
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -67,34 +91,105 @@ fn next_page(source: &str, path: &str) -> Option<String> {
     resolve_link_path(&reference, path)
 }
 
-fn nav_entries(entries: &[NavEntry]) -> Vec<Value> {
-    entries
-        .iter()
-        .map(|entry| json!({ "url": entry.path.as_deref().map(links::page_url), "title": entry.title, "children": nav_entries(&entry.children) }))
-        .collect()
+/// What waits for the Owner in an entry of the index, its own or in a page
+/// inside it: a page not published yet, or changes of a published page
+/// waiting for Merge. The index shows them as tags, also on the folders.
+#[derive(Debug, Clone, Copy, Default)]
+struct Waiting {
+    unpublished: bool,
+    merge: bool,
 }
 
-fn nav_groups(groups: &[NavGroup]) -> Value {
-    Value::Array(groups.iter().map(|group| json!({ "title": group.title, "entries": nav_entries(&group.entries) })).collect())
+impl Waiting {
+    fn with(self, other: Waiting) -> Waiting {
+        Waiting { unpublished: self.unpublished || other.unpublished, merge: self.merge || other.merge }
+    }
+
+    fn mark(self, value: &mut Value) {
+        value["unpublished"] = json!(self.unpublished);
+        value["merge"] = json!(self.merge);
+    }
+}
+
+/// The entries of the index and what waits in them. `pending` holds the
+/// pages with a pending version (lower case); only the Owner's index says it.
+fn nav_entries(entries: &[NavEntry], audience: Audience, pending: &HashSet<String>) -> (Vec<Value>, Waiting) {
+    let mut all = Waiting::default();
+    let values = entries
+        .iter()
+        .map(|entry| {
+            let (children, inside) = nav_entries(&entry.children, audience, pending);
+            let mut value = json!({ "url": entry.path.as_deref().map(links::page_url), "title": entry.title, "children": children });
+            if audience == Audience::Owner {
+                value["draft"] = json!(entry.draft);
+                value["folder"] = json!(entry.folder);
+                value["path"] = json!(entry.path);
+                let own = Waiting { unpublished: entry.draft, merge: entry.path.as_ref().is_some_and(|path| pending.contains(&path.to_lowercase())) };
+                let waiting = own.with(inside);
+                waiting.mark(&mut value);
+                all = all.with(waiting);
+            }
+            value
+        })
+        .collect();
+    (values, all)
+}
+
+fn nav_groups(groups: &[NavGroup], audience: Audience, pending: &HashSet<String>) -> Value {
+    Value::Array(
+        groups
+            .iter()
+            .map(|group| {
+                let (entries, waiting) = nav_entries(&group.entries, audience, pending);
+                let mut value = json!({ "title": group.title, "entries": entries });
+                if audience == Audience::Owner {
+                    value["folder"] = json!(group.folder);
+                    waiting.mark(&mut value);
+                }
+                value
+            })
+            .collect(),
+    )
 }
 
 impl Site {
-    /// The site of a space named `name` publishing `items`, over the
-    /// published `pages` and image `files` (logical paths).
+    /// The site a reader sees of a space named `name` publishing `items`,
+    /// over its public `pages` and image `files` (logical paths).
     pub fn build(name: &str, items: &[SpaceItem], pages: Vec<SitePage>, files: Vec<String>) -> Self {
-        let pages: BTreeMap<String, Page> = pages
+        Self::build_for(name, items, pages, files, Audience::Reader)
+    }
+
+    /// The site for `audience`. A reader's has no drafts, and a `nextPage`
+    /// that points to a draft goes on to the page after it.
+    pub fn build_for(name: &str, items: &[SpaceItem], pages: Vec<SitePage>, files: Vec<String>, audience: Audience) -> Self {
+        let all: BTreeMap<String, Page> = pages
             .into_iter()
-            // `publicado: false` keeps a note out of the site.
-            .filter(|page| !super::is_unpublished(&page.source))
             .map(|page| {
                 let title = unescaped(&document_title(&page.source, &page.path));
-                (page.path.to_lowercase(), Page { title, path: page.path, source: page.source, modified_at: page.modified_at })
+                let draft = super::is_unpublished(&page.source);
+                (page.path.to_lowercase(), Page { title, path: page.path, source: page.source, modified_at: page.modified_at, draft })
             })
             .collect();
-        let indexed: Vec<IndexedPage> = pages
+        let next_shown = |page: &Page| -> Option<String> {
+            let mut next = next_page(&page.source, &page.path);
+            for _ in 0..MAX_SKIPPED_DRAFTS {
+                match next.as_ref().and_then(|path| all.get(&path.to_lowercase())) {
+                    Some(target) if target.draft && audience == Audience::Reader => next = next_page(&target.source, &target.path),
+                    _ => break,
+                }
+            }
+            next
+        };
+        let indexed: Vec<IndexedPage> = all
             .values()
-            .map(|page| IndexedPage { path: page.path.clone(), title: page.title.clone(), created_at: created_at(&page.source), next: next_page(&page.source, &page.path) })
+            .filter(|page| audience == Audience::Owner || !page.draft)
+            .map(|page| IndexedPage { path: page.path.clone(), title: page.title.clone(), created_at: created_at(&page.source), next: next_shown(page), draft: page.draft })
             .collect();
+        let mut pages = all;
+        // `publicado: false` keeps a note out of a reader's site.
+        if audience == Audience::Reader {
+            pages.retain(|_, page| !page.draft);
+        }
         let index = build_index(items, &indexed);
         let documents = index
             .order
@@ -102,34 +197,88 @@ impl Site {
             .filter_map(|path| pages.get(&path.to_lowercase()))
             .map(|page| SearchDocument { path: page.path.clone(), title: page.title.clone(), text: plain_text(&page.source) })
             .collect();
-        Self { name: name.to_string(), pages, files: files.into_iter().map(|path| (path.to_lowercase(), path)).collect(), index, documents }
+        let roots = items.iter().filter(|item| item.kind == ItemKind::Folder).map(|item| item.path.clone()).collect();
+        Self { name: name.to_string(), audience, roots, pages, files: files.into_iter().map(|path| (path.to_lowercase(), path)).collect(), index, documents }
     }
 
     pub fn page_count(&self) -> usize {
         self.index.order.len()
     }
 
-    /// `/api/space`: the name, the index and the first page.
+    /// Every page in the order the index shows them.
+    pub fn order(&self) -> &[String] {
+        &self.index.order
+    }
+
+    /// Every page in the order the index shows them, with what the wiki's
+    /// assistant reads of it.
+    pub fn listed_pages(&self) -> Vec<ListedPage<'_>> {
+        self.index
+            .order
+            .iter()
+            .filter_map(|path| self.pages.get(&path.to_lowercase()))
+            .map(|page| ListedPage { path: &page.path, title: &page.title, source: &page.source, draft: page.draft })
+            .collect()
+    }
+
+    /// The space's name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The space's folders: where pages are created.
+    pub fn roots(&self) -> &[String] {
+        &self.roots
+    }
+
+    /// `/api/space`: the name, the index and the first page; for the Owner,
+    /// also the space's folders.
     pub fn space_view(&self) -> Value {
-        json!({
+        self.space_view_with(&HashSet::new())
+    }
+
+    /// `/api/space` for the Owner, whose pages in `pending` (lower case
+    /// paths) have changes waiting for Merge: the index tags them, and the
+    /// folders that hold them or an unpublished page. A reader's index
+    /// says neither.
+    pub fn space_view_with(&self, pending: &HashSet<String>) -> Value {
+        let mut view = json!({
             "name": self.name,
-            "groups": nav_groups(&self.index.groups),
+            "groups": nav_groups(&self.index.groups, self.audience, pending),
             "home": self.index.order.first().map(|path| links::page_url(path)),
             "pageCount": self.page_count(),
-        })
+        });
+        if self.audience == Audience::Owner {
+            view["roots"] = json!(self.roots);
+        }
+        view
     }
 
     fn link(&self, path: &str) -> Option<Value> {
         Some(json!({ "url": links::page_url(path), "title": self.title(path)? }))
     }
 
+    /// The note behind `url_path`, if the site shows it.
+    pub fn page_path(&self, url_path: &str) -> Option<String> {
+        let path = links::page_path_of_url(url_path)?;
+        self.pages.get(&path.to_lowercase()).map(|page| page.path.clone())
+    }
+
     /// `/api/page`: the page behind `url_path`; `None` when not published.
     pub fn page_view(&self, url_path: &str) -> Option<Value> {
+        self.page_view_with(url_path, None)
+    }
+
+    /// `/api/page` for the Owner of a page with a pending version: the page
+    /// shows `pending` instead of its published text, and says so. A
+    /// reader's site ignores it.
+    pub fn page_view_with(&self, url_path: &str, pending: Option<&str>) -> Option<Value> {
         let path = links::page_path_of_url(url_path)?;
         let page = self.pages.get(&path.to_lowercase())?;
-        let rendered = render_page(&page.source, &page.path, self);
+        let pending = pending.filter(|_| self.audience == Audience::Owner);
+        let rendered = render_page(pending.unwrap_or(&page.source), &page.path, self);
         let (previous, next) = self.index.neighbours(&page.path);
-        Some(json!({
+        let mut view = json!({
             "url": links::page_url(&page.path),
             "title": rendered.title,
             "description": rendered.description,
@@ -139,7 +288,14 @@ impl Site {
             "previous": previous.and_then(|path| self.link(path)),
             "next": next.and_then(|path| self.link(path)),
             "modifiedAt": page.modified_at,
-        }))
+        });
+        if self.audience == Audience::Owner {
+            view["path"] = json!(page.path);
+            view["draft"] = json!(page.draft);
+            view["folder"] = json!(super::editing::parent_folder(&page.path));
+            view["pending"] = json!(pending.is_some());
+        }
+        Some(view)
     }
 
     /// `/api/search`.
@@ -215,6 +371,78 @@ mod tests {
         assert_eq!(site.page_count(), 1);
         assert!(site.page_view("/Curso/borrador").is_none());
         assert_eq!(site.search_view("borrador")["results"], json!([]));
+    }
+
+    #[test]
+    fn the_owner_sees_drafts_and_readers_step_over_them() {
+        let pages = || {
+            vec![
+                note("Curso/uno.md", "createdAt: 1\nnextPage: \"[[Curso/borrador.md]]\"\n---\n# Uno\n"),
+                note("Curso/borrador.md", "createdAt: 2\npublicado: false\nnextPage: \"[[Curso/dos.md]]\"\n---\n# Borrador\n"),
+                note("Curso/dos.md", "createdAt: 3\n---\n# Dos\n"),
+                note("Curso/tres.md", "createdAt: 0\n---\n# Tres\n"),
+            ]
+        };
+        let items = [SpaceItem { path: "Curso".into(), kind: ItemKind::Folder }];
+        let reader = Site::build("Curso", &items, pages(), vec![]);
+        assert_eq!(reader.page_view("/Curso/uno").expect("page")["next"]["url"], "/Curso/dos");
+        assert!(reader.page_view("/Curso/borrador").is_none());
+        assert!(reader.space_view().get("roots").is_none());
+        assert!(reader.page_view("/Curso/uno").expect("page").get("path").is_none());
+        let owner = Site::build_for("Curso", &items, pages(), vec![], Audience::Owner);
+        let page = owner.page_view("/Curso/borrador").expect("draft");
+        assert_eq!(page["draft"], true);
+        assert_eq!(page["path"], "Curso/borrador.md");
+        assert_eq!(page["folder"], "Curso");
+        assert_eq!(owner.page_view("/Curso/uno").expect("page")["next"]["url"], "/Curso/borrador");
+        let view = owner.space_view();
+        assert_eq!(view["roots"], json!(["Curso"]));
+        let entries = view["groups"][0]["entries"].as_array().expect("entries");
+        assert!(entries.iter().any(|entry| entry["url"] == "/Curso/borrador" && entry["draft"] == true));
+        assert_eq!(owner.page_count(), 4);
+        assert_eq!(reader.page_count(), 3);
+        assert!(reader.space_view()["groups"][0]["entries"][0].get("merge").is_none());
+
+        // The Owner reads a page's pending version; a reader never does.
+        let pending = "---\ncontexto: \"#Publico\"\n---\n# Uno\n\nTexto sin publicar.\n";
+        let mine = owner.page_view_with("/Curso/uno", Some(pending)).expect("pending");
+        assert_eq!(mine["pending"], true);
+        assert!(mine["html"].as_str().expect("html").contains("Texto sin publicar."));
+        assert_eq!(owner.page_view("/Curso/uno").expect("page")["pending"], false);
+        let theirs = reader.page_view_with("/Curso/uno", Some(pending)).expect("page");
+        assert!(!theirs["html"].as_str().expect("html").contains("Texto sin publicar."));
+        assert!(theirs.get("pending").is_none());
+        assert_eq!(owner.page_path("/Curso/borrador").as_deref(), Some("Curso/borrador.md"));
+        assert!(reader.page_path("/Curso/borrador").is_none());
+    }
+
+    #[test]
+    fn the_owner_index_tags_what_waits_and_the_folders_that_hold_it() {
+        let pages = vec![
+            note("Curso/uno.md", "createdAt: 1\nnextPage: \"[[Curso/guias/a.md]]\"\n---\n# Uno\n"),
+            note("Curso/guias/a.md", "createdAt: 2\nnextPage: \"[[Curso/guias/sub/b.md]]\"\n---\n# A\n"),
+            note("Curso/guias/sub/b.md", "createdAt: 3\npublicado: false\nnextPage: \"[[Curso/temas/c.md]]\"\n---\n# B\n"),
+            note("Curso/temas/c.md", "createdAt: 4\n---\n# C\n"),
+        ];
+        let items = [SpaceItem { path: "Curso".into(), kind: ItemKind::Folder }];
+        let owner = Site::build_for("Curso", &items, pages, vec![], Audience::Owner);
+        let pending: HashSet<String> = ["curso/guias/a.md".to_string(), "curso/temas/c.md".to_string()].into();
+        let view = owner.space_view_with(&pending);
+        let tags = |value: &Value| (value["unpublished"].as_bool().expect("unpublished"), value["merge"].as_bool().expect("merge"));
+        let groups = view["groups"].as_array().expect("groups");
+        // The loose page waits for nothing.
+        assert_eq!(tags(&groups[0]), (false, false));
+        assert_eq!(tags(&groups[0]["entries"][0]), (false, false));
+        // «guias»: a page to merge and, inside «sub», one to publish.
+        let guides = &groups[1];
+        assert_eq!(guides["folder"], "Curso/guias");
+        assert_eq!(tags(guides), (true, true));
+        let entries = guides["entries"].as_array().expect("entries");
+        let entry = |title: &str| entries.iter().find(|entry| entry["title"] == title).expect(title);
+        assert_eq!(tags(entry("A")), (false, true));
+        assert_eq!(tags(entry("Sub")), (true, false));
+        assert_eq!(tags(&entry("Sub")["children"][0]), (true, false));
+        assert_eq!(tags(&groups[2]), (false, true));
     }
 
     #[test]

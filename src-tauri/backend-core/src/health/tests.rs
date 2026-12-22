@@ -145,6 +145,15 @@ fn changes_write_what_the_summary_says() {
     let measured = plan_change(&data, &HealthMutation::SaveMeasurement { input: scale }, TODAY, &ids()).expect("measurement");
     assert!(matches!(&measured.ops[1], StoreOp::PutWeight(entry) if entry.kg == 82.6));
     assert!(measured.summary.starts_with("Registrar la medición de la balanza del 27 sept 2026: 82,6 kg"));
+    let mut measured_day = data.clone();
+    measured_day.measurements.push(Measurement { date: "2026-09-27".into(), weight: 83.0, values: Default::default() });
+    let again = MeasurementInput { date: "2026-09-27".into(), weight: Some(82.6), values: Default::default() };
+    let replaced = plan_change(&measured_day, &HealthMutation::SaveMeasurement { input: again }, TODAY, &ids()).expect("measurement");
+    assert!(
+        replaced.summary.starts_with("Reemplazar la medición que ya había (83 kg; queda una por día) por la medición de la balanza del 27 sept 2026: 82,6 kg"),
+        "{}",
+        replaced.summary
+    );
 
     let less = plan_change(&data, &HealthMutation::AddWater { date: "2026-09-28".into(), delta_ml: -2_000 }, TODAY, &ids()).expect("water");
     assert_eq!(less.ops, vec![StoreOp::PutWater { date: "2026-09-28".into(), ml: 0 }]);
@@ -430,12 +439,28 @@ fn tools_read_arguments_into_the_same_changes() {
     };
     let newest = data.meals.iter().max_by_key(|meal| meal.created_at_ms).expect("meal");
     assert_eq!(last, newest.id);
+    // By words of the name and the category, and corrected in words.
+    let ToolAction::Reestimate { id, input, description } =
+        tool_action("update_meal", &json!({ "meal": "fideos del almuerzo", "description": "fideos con salsa, sin queso" }), &data, TODAY, 13).expect("by words")
+    else {
+        panic!()
+    };
+    assert_eq!((id.as_str(), input.name.as_str(), description.as_str()), ("m3", "Fideos con bolognesa", "fideos con salsa, sin queso"));
+    assert!(matches!(
+        tool_action("update_meal", &json!({ "meal": "m3", "description": "fideos", "kcal": 500 }), &data, TODAY, 13),
+        Ok(ToolAction::Change(HealthMutation::SaveMeal { .. }))
+    ));
     let update = tool_action("update_meal", &json!({ "meal": "m2", "kcal": 600 }), &data, TODAY, 13).expect("update");
     let ToolAction::Change(HealthMutation::SaveMeal { id: Some(id), input }) = update else { panic!() };
     assert_eq!((id.as_str(), input.kcal, input.protein_g), ("m2", Some(600.0), Some(20.0)));
 
     let summary = summary_view(&data, TODAY);
     assert_eq!(summary["todayFood"]["kcal"], json!(840.0));
+    assert_eq!(summary["todayFood"]["logged"], json!(true));
+    assert!(summary["todayFood"]["mainMealsMissing"].is_array());
+    // A day with nothing loaded has no totals, not zeros.
+    let empty_day = summary_view(&data, date(2030, 1, 1));
+    assert!(empty_day["todayFood"]["kcal"].is_null() && empty_day["todayFood"]["macrosG"].is_null() && empty_day["waterTodayMl"].is_null());
     assert_eq!(summary["plan"]["kind"], json!("maintenance"));
     assert_eq!(summary["lastMeasurement"]["values"]["grasaPct"]["state"], json!("Alto"));
     assert!(summary_view(&HealthData::default(), TODAY)["message"].as_str().unwrap_or_default().contains("save_health_profile"));
@@ -693,4 +718,15 @@ fn the_sleeping_pulse_warns_when_it_rises() {
     data.sleep_bpm.insert(TODAY.to_string(), 52.0);
     assert!(!sleep_heart(&data.sleep_bpm, TODAY).expect("heart").elevated());
     assert!(build_dashboard(&data, &DashboardQuery::default(), TODAY, 13).steps.heart.is_none());
+}
+
+#[test]
+fn a_changed_recipe_lists_the_meals_logged_with_it() {
+    let mut data = overweight();
+    data.meals[1].recipe_id = Some("r1".into());
+    data.meals[2].recipe_id = Some("r1".into());
+    let meals = super::tools::meals_with_recipe(&data, "r1", TODAY);
+    let ids = meals.iter().map(|meal| meal["id"].as_str().unwrap_or_default()).collect::<Vec<_>>();
+    assert_eq!(ids, ["m2", "m3"], "newest first");
+    assert!(super::tools::meals_with_recipe(&data, "otra", TODAY).is_empty());
 }

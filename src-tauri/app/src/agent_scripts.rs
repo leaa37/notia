@@ -36,7 +36,7 @@ fn unavailable(_app: &AppHandle) -> BackendError {
     BackendError::new(BackendErrorCode::Unsupported, "Los scripts de soporte corren solo en las computadoras con Notia, no en Android.", false)
 }
 
-fn library_root(app: &AppHandle, library_id: &str) -> Result<PathBuf, BackendError> {
+pub(crate) fn library_root(app: &AppHandle, library_id: &str) -> Result<PathBuf, BackendError> {
     app.state::<LibraryBindingRegistry>()
         .lookup(library_id)
         .ok()
@@ -48,13 +48,13 @@ fn library_root(app: &AppHandle, library_id: &str) -> Result<PathBuf, BackendErr
         .ok_or_else(|| BackendError::new(BackendErrorCode::Unsupported, "La biblioteca no está en una carpeta de esta PC: los scripts no pueden correr.", false))
 }
 
-fn scripts_folder(root: &Path) -> PathBuf {
+pub(crate) fn scripts_folder(root: &Path) -> PathBuf {
     scripts::SCRIPTS_DIRECTORY.split('/').fold(root.to_path_buf(), |path, part| path.join(part))
 }
 
 /// The scripts of the folder, by name, and the files that are not one
 /// (with why).
-fn load(app: &AppHandle, library_id: &str) -> (Vec<AgentScript>, Vec<String>) {
+pub(crate) fn load(app: &AppHandle, library_id: &str) -> (Vec<AgentScript>, Vec<String>) {
     let Ok(root) = library_root(app, library_id) else {
         return (Vec::new(), Vec::new());
     };
@@ -120,9 +120,14 @@ pub(crate) fn preview(app: &AppHandle, context: &BackendRequestContext, argument
     Ok((request.summary(exists), request.detail()))
 }
 
-pub(crate) fn execute_tool(app: &AppHandle, control: &RequestControl, context: &BackendRequestContext, name: &str, arguments: &Value) -> Result<Value, BackendError> {
+/// `read_only`: the run may not change anything, so it saves no script and
+/// runs only the ones marked `readonly: true`.
+pub(crate) fn execute_tool(app: &AppHandle, control: &RequestControl, context: &BackendRequestContext, name: &str, arguments: &Value, read_only: bool) -> Result<Value, BackendError> {
     if !is_available(app) {
         return Err(unavailable(app));
+    }
+    if read_only && name == scripts::SAVE_TOOL {
+        return Err(BackendError::invalid_input("Esta corrida solo lee: no puede guardar scripts."));
     }
     match name {
         scripts::LIST_TOOL => {
@@ -130,7 +135,7 @@ pub(crate) fn execute_tool(app: &AppHandle, control: &RequestControl, context: &
             Ok(scripts::list_result(&found, &unreadable))
         }
         scripts::SAVE_TOOL => save(app, &context.library_id, &SaveRequest::from_arguments(arguments)?),
-        scripts::RUN_TOOL => run(app, control, &context.library_id, &RunRequest::from_arguments(arguments)?),
+        scripts::RUN_TOOL => run(app, control, &context.library_id, &RunRequest::from_arguments(arguments)?, read_only),
         _ => Err(BackendError::invalid_input("La herramienta no es de los scripts de soporte.")),
     }
 }
@@ -149,22 +154,45 @@ fn save(app: &AppHandle, library_id: &str, request: &SaveRequest) -> Result<Valu
     Ok(scripts::saved_result(request, replaced))
 }
 
-fn run(app: &AppHandle, control: &RequestControl, library_id: &str, request: &RunRequest) -> Result<Value, BackendError> {
+fn run(app: &AppHandle, control: &RequestControl, library_id: &str, request: &RunRequest, read_only: bool) -> Result<Value, BackendError> {
     let root = library_root(app, library_id)?;
     let (found, _) = load(app, library_id);
     let script = found.iter().find(|script| script.name == request.script).ok_or_else(|| {
         BackendError::invalid_input(format!("No hay un script {} en .agent/scripts: mirá list_agent_scripts.", request.script))
     })?;
+    if read_only {
+        scripts::check_read_only_run(script)?;
+    }
     script.check_arguments(&request.arguments)?;
+    let finished = run_script(control, &root, script, &request.arguments, request.timeout, None)?;
+    Ok(scripts::run_result(script, finished.end, finished.elapsed, &finished.stdout, &finished.stderr))
+}
+
+/// How a script run ended, with what it printed.
+pub(crate) struct FinishedRun {
+    pub end: RunEnd,
+    pub elapsed: Duration,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Runs a script of the library's folder with its arguments on stdin;
+/// `run_folder` is the workflow run's folder (`NOTIA_WORKFLOW_RUN`), where
+/// a script writes the images it returns. `Err(cancelled)` when the
+/// request is cancelled.
+pub(crate) fn run_script(control: &RequestControl, root: &Path, script: &AgentScript, arguments: &Value, timeout: Duration, run_folder: Option<&Path>) -> Result<FinishedRun, BackendError> {
     let python = python()?;
-    let folder = scripts_folder(&root);
+    let folder = scripts_folder(root);
     let mut command = Command::new(python.program);
+    if let Some(run_folder) = run_folder {
+        command.env("NOTIA_WORKFLOW_RUN", run_folder);
+    }
     command
         .args(python.args)
         .args(["-X", "utf8"])
         .arg(folder.join(&script.file))
-        .current_dir(&root)
-        .env("NOTIA_LIBRARY", &root)
+        .current_dir(root)
+        .env("NOTIA_LIBRARY", root)
         .env("NOTIA_SCRIPTS", &folder)
         .env("PYTHONIOENCODING", "utf-8")
         .env("PYTHONUTF8", "1")
@@ -186,11 +214,11 @@ fn run(app: &AppHandle, control: &RequestControl, library_id: &str, request: &Ru
         .map_err(|_| BackendError::new(BackendErrorCode::Internal, "No se pudo iniciar Python en la PC host.", true))?;
     if let Some(mut stdin) = child.stdin.take() {
         // A script that does not read its arguments closes stdin first.
-        let _ = stdin.write_all(request.arguments.to_string().as_bytes());
+        let _ = stdin.write_all(arguments.to_string().as_bytes());
     }
     let stdout = capture(child.stdout.take());
     let stderr = capture(child.stderr.take());
-    let end = wait(&mut child, request.timeout, control);
+    let end = wait(&mut child, timeout, control);
     let (stdout, stderr) = (collected(stdout), collected(stderr));
     let Some(end) = end else {
         log::info!("[notia:scripts] script cancelado");
@@ -198,7 +226,7 @@ fn run(app: &AppHandle, control: &RequestControl, library_id: &str, request: &Ru
     };
     let elapsed = started.elapsed();
     log::info!("[notia:scripts] script terminado ({:?}) en {} s", end, elapsed.as_secs());
-    Ok(scripts::run_result(&script.name, end, elapsed, &stdout, &stderr))
+    Ok(FinishedRun { end, elapsed, stdout, stderr })
 }
 
 /// Waits for the script until it ends, its time is up (it is stopped) or
@@ -330,7 +358,7 @@ mod tests {
         child.stdin.take().expect("stdin").write_all(br#"{"numeros":[1,2,3.5]}"#).expect("arguments");
         let (stdout, stderr) = (capture(child.stdout.take()), capture(child.stderr.take()));
         let end = wait(&mut child, Duration::from_secs(30), &RequestControl::new(None)).expect("ended");
-        let result = scripts::run_result(&script.name, end, Duration::ZERO, &collected(stdout), &collected(stderr));
+        let result = scripts::run_result(&script, end, Duration::ZERO, &collected(stdout), &collected(stderr));
         assert_eq!(result["ok"], true, "{result}");
         assert_eq!(result["result"]["total"], 6.5);
         assert_eq!(result["result"]["acá"], "ñ");

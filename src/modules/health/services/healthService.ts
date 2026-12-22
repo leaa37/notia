@@ -1,3 +1,4 @@
+import { subscribeToSyncedTables } from '../../../services/sync/syncedDataEvents'
 import { callBackend, subscribeBackend, type Unsubscribe } from '../../../services/transport'
 import type { NotiaLibrary } from '../../../types/notia'
 import type { DashboardQuery, HealthContext, HealthDashboard, HealthError, HealthMutation, MealEstimate } from '../types/healthTypes'
@@ -36,6 +37,7 @@ export async function subscribeToHealth(library: NotiaLibrary, listener: () => v
   const stops = await Promise.all([
     subscribeBackend(HEALTH_CHANGED_EVENT, onEvent),
     subscribeBackend(TELEGRAM_LIBRARY_CHANGED_EVENT, onEvent),
+    subscribeToSyncedTables(['health_'], listener),
   ])
   return () => stops.forEach((stop) => stop())
 }

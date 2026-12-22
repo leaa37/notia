@@ -1,61 +1,90 @@
-// Popup: unlocks ColdPass with the Owner's password and shows the state.
-// The password goes to the background worker, which sends it to Notia and
-// keeps only the session token; nothing here stores it.
+// Popup: shows whether ColdPass is ready and where Notia runs (this computer
+// or another one of the same local network). There is no sign-in: the vault
+// is open while the Owner is signed in to Notia on that computer.
 
 const $ = (id) => document.getElementById(id)
 
-function show({ unlocked, offline, library, port, username }) {
-  $('unlock').hidden = Boolean(unlocked)
-  $('unlocked').hidden = !unlocked
-  $('state').dataset.state = unlocked ? 'unlocked' : offline ? 'offline' : 'locked'
-  $('state').textContent = unlocked ? 'Desbloqueado' : offline ? 'Sin conexión' : 'Bloqueado'
-  $('library').textContent = unlocked && library ? `Biblioteca: ${library}` : 'Notia'
-  $('host').textContent = port || ''
-  if (!unlocked) {
-    if (!$('port').value) $('port').value = port || ''
-    if (!$('username').value) $('username').value = username || ''
-    ;($('username').value ? $('password') : $('username')).focus()
-  }
+let editing = false
+// The address panel opens by itself only the first time Notia is not reachable.
+let opened = false
+
+function setState(state, text) {
+  $('state').dataset.state = state
+  $('state').textContent = text
 }
 
-function showError(result) {
-  const offline = Boolean(result?.unreachable)
-  $('error').textContent = offline
-    ? 'No se pudo conectar. Revisá que Notia esté abierto en esta computadora, en modo Host y con ese puerto.'
-    : result?.error || 'No se pudo desbloquear ColdPass.'
-  $('error').hidden = false
-  $('state').dataset.state = offline ? 'offline' : 'locked'
-  $('state').textContent = offline ? 'Sin conexión' : 'Bloqueado'
+function showError(message) {
+  $('error').textContent = message || ''
+  $('error').hidden = !message
+}
+
+function problemOf({ host, port, unreachable, needsPermission, error }) {
+  if (needsPermission) return `Chrome todavía no permite a ColdPass conectarse con ${host}. Tocá «Guardar» para permitirlo.`
+  if (unreachable) return `No se pudo conectar con Notia en ${host}:${port}. Revisá que esté abierto en modo Host en esa computadora y que estén en la misma red.`
+  return error || 'No se pudo conectar con Notia.'
+}
+
+function show(status) {
+  const { connected, unlocked, library, host, port } = status
+  $('where-label').textContent = host ? `${host}:${port}` : ''
+  if (!editing) {
+    $('host').value = host || ''
+    $('port').value = port || ''
+  }
+  $('library').textContent = connected && library ? `Biblioteca: ${library}` : 'Notia'
+  $('ready').hidden = !(connected && unlocked)
+  if (!connected) {
+    setState('offline', status.needsPermission ? 'Sin permiso' : 'Sin conexión')
+    showError(problemOf(status))
+    if (!opened) $('where').open = true
+    opened = true
+    return
+  }
+  if (!unlocked) {
+    setState('locked', 'Bloqueado')
+    showError(library
+      ? 'Iniciá sesión con el Owner en Notia, en la computadora host, para usar ColdPass.'
+      : 'Notia no tiene una biblioteca abierta.')
+    return
+  }
+  setState('unlocked', 'Listo')
+  showError('')
 }
 
 async function refresh() {
   const result = await chrome.runtime.sendMessage({ type: 'status' })
-  show({ ...(result?.data || {}), offline: Boolean(result?.unreachable) })
+  show(result?.data || {})
 }
 
-$('unlock').addEventListener('submit', async (event) => {
-  event.preventDefault()
-  $('error').hidden = true
-  $('submit').disabled = true
-  $('submit').textContent = 'Desbloqueando…'
-  const result = await chrome.runtime.sendMessage({
-    type: 'unlock',
-    port: $('port').value,
-    username: $('username').value,
-    password: $('password').value,
-  })
-  $('password').value = ''
-  $('submit').disabled = false
-  $('submit').textContent = 'Desbloquear'
-  if (result?.data) await refresh()
-  else showError(result)
-})
+$('host').addEventListener('input', () => { editing = true })
+$('port').addEventListener('input', () => { editing = true })
 
-$('lock').addEventListener('click', async () => {
-  $('lock').disabled = true
-  await chrome.runtime.sendMessage({ type: 'lock' })
-  $('lock').disabled = false
-  await refresh()
+$('address').addEventListener('submit', async (event) => {
+  event.preventDefault()
+  const parsed = parseAddress($('host').value, $('port').value)
+  if (parsed.error) {
+    showError(parsed.error)
+    return
+  }
+  $('submit').disabled = true
+  try {
+    // Asked within the click: Chrome only shows its prompt then.
+    const allowed = await chrome.permissions.request({ origins: [originPattern(parsed.host)] })
+    if (!allowed) {
+      showError(`Sin el permiso de Chrome, ColdPass no puede conectarse con ${parsed.host}.`)
+      return
+    }
+    const result = await chrome.runtime.sendMessage({ type: 'configure', ...parsed })
+    if (result?.error) {
+      showError(result.error)
+      return
+    }
+    editing = false
+    await refresh()
+  } finally {
+    $('submit').disabled = false
+  }
 })
 
 void refresh()
+setInterval(() => void refresh(), 3000)

@@ -10,6 +10,7 @@ export type AiTaskStatus =
   | 'failed'
   | 'cancelled'
   | 'interrupted'
+  | 'paused'
 
 export type AiTaskStepStatus = 'pending' | 'running' | 'waiting' | 'done' | 'failed'
 
@@ -44,9 +45,17 @@ export interface AiTaskStepView {
   detail: string
   status: AiTaskStepStatus
   statusLabel: string
+  /** El agente de `.agent/promps` que hace el paso en lugar del Ejecutor. */
+  agentLabel: string | null
   report: string | null
   /** Lo que hizo antes de cada espera y cómo terminó cada una. */
   notes: string[]
+  /** Lo que la persona le indicó al agente sobre este paso. */
+  guidance: string[]
+  /** La tarea se pausa al llegar a este paso. */
+  pauseBefore: boolean
+  /** El paso falta: se puede marcar para pausar antes. */
+  canPauseBefore: boolean
   timeLabel: string | null
 }
 
@@ -77,6 +86,12 @@ export interface AiTaskApprovalView {
   options: string[]
 }
 
+/** Un nodo del flujo: su id en el diagrama y cómo lo nombra el chat lateral. */
+export interface AiTaskNodeView {
+  id: string
+  label: string
+}
+
 export interface AiTaskDetail extends AiTaskCard {
   goal: string
   steps: AiTaskStepView[]
@@ -87,7 +102,13 @@ export interface AiTaskDetail extends AiTaskCard {
   error: string | null
   /** El flujo de la tarea como diagrama Mermaid, armado por Rust. */
   workflow: string
+  /** Las partes del flujo de las que puede hablar el chat lateral, con su nombre. */
+  nodes: AiTaskNodeView[]
+  /** Lo que la persona les indicó a los agentes sobre toda la tarea. */
+  guidance: string[]
   canCancel: boolean
+  /** Un agente la trabaja: «Pausar» la detiene donde está. */
+  canPause: boolean
   canResume: boolean
   /** «Reanudar» o «Seguir sin esperar». */
   resumeLabel: string

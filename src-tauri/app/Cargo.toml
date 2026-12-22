@@ -22,10 +22,17 @@ sha2 = "0.10"
 ring = "0.17"
 uuid = { version = "1", features = ["v4"] }
 reqwest = { version = "0.13.2", default-features = false, features = ["json", "rustls", "stream", "multipart"] }
+# Root certificates for HTTPS on Android, where the platform verifier of
+# reqwest is not initialized (see src/http_client.rs).
+webpki-root-certs = "1"
 ogg = "0.9.2"
 ropus = "0.12.18"
 anyhow = "1"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.32", features = ["bundled", "hooks"] }
+# Bounded parallel transfers of the copy's sync (`host_mirror`), everywhere.
+futures = "0.3"
+# Upload bodies shared without copying (`host_client::upload_file`).
+bytes = "1"
 hound = "3.5"
 # Audio of the files Meeting transcribes (MP3, WAV, AAC in M4A/MP4/MOV, OGG,
 # MKV/WEBM, FLAC); Opus goes through ropus.
@@ -54,6 +61,9 @@ rustls = "0.23"
 tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
+# The server module also builds on Android, for the backend's own process
+# (`server::android_process`); its certificate code needs it to compile.
+rcgen = "0.13"
 android_logger = "0.14"
 lru = "0.12"
 cpal = "0.16"
@@ -63,9 +73,14 @@ aes = "0.8"
 btleplug = { version = "0.11.7", optional = true }
 cbc = "0.1"
 env_logger = "0.11"
-futures = "0.3"
 notify = "6.1.1"
 rcgen = "0.13"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = "0.16"
+
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+libc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 cpal = "0.16"
@@ -84,6 +99,7 @@ windows = { version = "0.61", features = [
   "Win32_System_LibraryLoader",
   "Win32_System_Memory",
   "Win32_System_SystemInformation",
+  "Win32_System_Threading",
   "Win32_Storage_FileSystem",
   "Win32_UI_Shell_PropertiesSystem",
 ] }

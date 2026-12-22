@@ -1,3 +1,4 @@
+import type { NotiaTheme } from '../../services/preferences/themeStorage'
 import type { AiPreferences } from '../../services/preferences/aiSettingsStorage'
 import type { InkMathPreferences } from '../../services/preferences/inkMathSettingsStorage'
 import type { TelegramPreferences } from '../../services/preferences/telegramSettingsStorage'
@@ -7,7 +8,7 @@ import type { TaskManagerPublicationPreferences } from '../../services/preferenc
 import type { EditorPagePreferences, EditorPageSetup, PenPreferences } from '../../services/preferences/editorPreferences'
 
 export interface PreferencesState {
-  theme: 'dark' | 'light'
+  theme: NotiaTheme
   aiSettings: AiPreferences
   inkMathPreferences: InkMathPreferences
   explorerRefreshIntervalMs: number

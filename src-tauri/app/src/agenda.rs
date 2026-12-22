@@ -89,7 +89,7 @@ impl AgendaContext {
     }
 }
 
-fn open_connection(context: &AgendaContext, app: &crate::host::AppHandle) -> AgendaResult<Connection> {
+fn open_connection(context: &AgendaContext, app: &crate::host::AppHandle) -> AgendaResult<crate::database::LibraryConnection> {
     if context.owner().is_empty() {
         return Err(AgendaCommandError::validation(
             "El usuario de la biblioteca es obligatorio para usar la Agenda.",
@@ -363,9 +363,6 @@ pub(crate) fn with_transaction<T>(
     let value = work(&transaction, context.owner(), today)?;
     if commit {
         transaction.commit()?;
-        drop(connection);
-        crate::database::sync_user_data_connection(app, context.android_directory_uri.as_deref())
-            .map_err(AgendaCommandError::storage)?;
     }
     Ok(value)
 }

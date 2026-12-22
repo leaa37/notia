@@ -1,6 +1,6 @@
 //! Addresses under which other devices of the network reach this computer.
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// An IPv4 address another device can use: not loopback, unspecified or
 /// link-local.
@@ -9,6 +9,29 @@ pub(crate) fn is_usable_ipv4(address: IpAddr) -> bool {
         return false;
     };
     !address.is_loopback() && !address.is_unspecified() && !address.is_link_local()
+}
+
+/// Whether `address` is this computer or a device of its local network:
+/// loopback, the private IPv4 ranges (10/8, 172.16/12, 192.168/16),
+/// link-local, or IPv6 unique-local (fc00::/7) and link-local (fe80::/10).
+/// A public address never is, even when a router forwards it.
+pub(crate) fn is_local_network(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(address) => is_local_ipv4(address),
+        IpAddr::V6(address) => match address.to_ipv4_mapped() {
+            Some(mapped) => is_local_ipv4(mapped),
+            None => is_local_ipv6(address),
+        },
+    }
+}
+
+fn is_local_ipv4(address: Ipv4Addr) -> bool {
+    address.is_loopback() || address.is_private() || address.is_link_local()
+}
+
+fn is_local_ipv6(address: Ipv6Addr) -> bool {
+    let first = address.segments()[0];
+    address.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
 }
 
 /// Address of the interface that routes outside traffic. Connecting a UDP
@@ -65,7 +88,7 @@ pub(crate) fn local_network_ip() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::is_usable_ipv4;
+    use super::{is_local_network, is_usable_ipv4};
 
     #[test]
     fn rejects_loopback_and_link_local_addresses() {
@@ -73,5 +96,15 @@ mod tests {
         assert!(!is_usable_ipv4("169.254.10.20".parse().expect("link-local address")));
         assert!(is_usable_ipv4("192.168.1.42".parse().expect("LAN address")));
         assert!(!is_usable_ipv4("::1".parse().expect("IPv6 loopback address")));
+    }
+
+    #[test]
+    fn the_local_network_is_this_computer_and_the_private_ranges() {
+        for local in ["127.0.0.1", "10.0.0.7", "172.16.0.1", "172.31.255.254", "192.168.1.42", "169.254.1.1", "::1", "fd12::1", "fe80::1", "::ffff:192.168.0.10"] {
+            assert!(is_local_network(local.parse().expect("address")), "{local}");
+        }
+        for public in ["8.8.8.8", "172.32.0.1", "100.64.0.1", "0.0.0.0", "2001:4860::8888", "::ffff:8.8.8.8", "::"] {
+            assert!(!is_local_network(public.parse().expect("address")), "{public}");
+        }
     }
 }

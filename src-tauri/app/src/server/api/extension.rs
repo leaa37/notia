@@ -1,22 +1,27 @@
 //! What Notia's Chrome extensions (`chrome-ext/`) share on the Host mode
-//! server: every request of theirs comes from an extension page
-//! (`Origin: chrome-extension://…`), which no web page can send, and after
-//! the sign-in carries its session's token as `Authorization: Bearer`, never
-//! a cookie, because every extension shares the browser's cookies but not
-//! each other's storage.
+//! server. They are used on this computer or on another of the same local
+//! network (the same Wi-Fi), so they do not sign in: the network is the
+//! boundary. Every request of theirs must
+//! - reach a Host mode server,
+//! - be a `POST`,
+//! - come from an extension page (`Origin: chrome-extension://…`, which no
+//!   web page can send), and
+//! - come from this computer or a private address of the local network
+//!   (`network::is_local_network`); a public address is refused even when a
+//!   router forwards the port.
+//!
+//! Each address has its own rate window.
 
-use std::collections::HashMap;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::net::IpAddr;
 
-use rand::RngCore;
+use super::super::network::is_local_network;
+use super::{error_body, too_many_attempts, ApiServer, ServerKind};
 
-/// A session not used for this long ends; the extensions renew theirs while
-/// Chrome is open.
-const IDLE_TTL: Duration = Duration::from_secs(12 * 60 * 60);
-const MAX_SESSIONS: usize = 16;
+/// Requests an address may send per minute: a batch of speech every second
+/// or so, and the fills and offers of the pages being opened.
+const REQUESTS_PER_MINUTE: usize = 600;
 
-pub(super) fn origin_is_extension(request: &[u8]) -> bool {
+fn origin_is_extension(request: &[u8]) -> bool {
     super::super::http::request_header_value(request, "origin").is_some_and(|origin| {
         origin
             .strip_prefix("chrome-extension://")
@@ -24,67 +29,29 @@ pub(super) fn origin_is_extension(request: &[u8]) -> bool {
     })
 }
 
-pub(super) fn bearer(request: &[u8]) -> Option<String> {
-    let value = super::super::http::request_header_value(request, "authorization")?;
-    let token = value.strip_prefix("Bearer ")?.trim();
-    (!token.is_empty()).then(|| token.to_string())
+/// Whether `peer` (the connection's IP as text) is this computer or a device
+/// of its local network.
+pub(super) fn peer_is_local(peer: &str) -> bool {
+    peer.parse::<IpAddr>().is_ok_and(is_local_network)
 }
 
-pub(super) fn new_token() -> String {
-    let mut bytes = [0_u8; 32];
-    rand::thread_rng().fill_bytes(&mut bytes);
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-/// Sessions of an extension whose Owner signed in, by token.
-#[derive(Default)]
-pub(crate) struct ExtensionSessions {
-    tokens: Mutex<HashMap<String, Instant>>,
-}
-
-impl ExtensionSessions {
-    pub(super) fn open(&self) -> Option<String> {
-        let token = new_token();
-        let mut tokens = self.tokens.lock().ok()?;
-        let now = Instant::now();
-        tokens.retain(|_, expires| *expires > now);
-        if tokens.len() >= MAX_SESSIONS {
-            let oldest = tokens.iter().min_by_key(|(_, expires)| **expires).map(|(token, _)| token.clone())?;
-            tokens.remove(&oldest);
-        }
-        tokens.insert(token.clone(), now + IDLE_TTL);
-        Some(token)
+/// `Err` with the answer when the request is not one of an extension of the
+/// local network; `scope` separates the rate window of each extension.
+pub(super) fn admit(request: &[u8], method: &str, server: &ApiServer, peer: &str, scope: &str) -> Result<(), Vec<u8>> {
+    if server.kind != ServerKind::Host {
+        return Err(error_body("404 Not Found", "No existe."));
     }
-
-    /// Whether `token` is a live session, renewing it.
-    pub(super) fn touch(&self, token: &str) -> bool {
-        let Ok(mut tokens) = self.tokens.lock() else {
-            return false;
-        };
-        let now = Instant::now();
-        match tokens.get_mut(token) {
-            Some(expires) if *expires > now => {
-                *expires = now + IDLE_TTL;
-                true
-            }
-            Some(_) => {
-                tokens.remove(token);
-                false
-            }
-            None => false,
-        }
+    if method != "POST" {
+        return Err(error_body("405 Method Not Allowed", "Método no permitido."));
     }
-
-    pub(super) fn close(&self, token: &str) {
-        if let Ok(mut tokens) = self.tokens.lock() {
-            tokens.remove(token);
-        }
+    if !peer_is_local(peer) {
+        return Err(error_body("403 Forbidden", "Solo desde esta computadora o desde la misma red local."));
     }
-
-    /// Ends every session (the Owner's password changed).
-    pub(super) fn close_all(&self) {
-        if let Ok(mut tokens) = self.tokens.lock() {
-            tokens.clear();
-        }
+    if !origin_is_extension(request) {
+        return Err(error_body("403 Forbidden", "Origen no autorizado."));
     }
+    if !server.allow(format!("{scope}:{peer}"), REQUESTS_PER_MINUTE) {
+        return Err(too_many_attempts());
+    }
+    Ok(())
 }

@@ -12,12 +12,18 @@ vi.mock('../../../services/transport', () => ({
 
 const EMPTY = { available: true, suggestedPort: 52490, spaces: [] }
 
-function renderSection() {
+function renderSection(onOpenFile?: (path: string) => void) {
   return render(
     <Provider store={store}>
-      <PublicSpacesSection libraryId="lib" />
+      <PublicSpacesSection libraryId="lib" onOpenFile={onOpenFile} />
     </Provider>,
   )
+}
+
+const SAVED = {
+  available: true,
+  suggestedPort: 52491,
+  spaces: [{ id: 'curso', name: 'Curso', libraryId: 'lib', port: 52490, enabled: true, items: [], listening: true, pageCount: 3 }],
 }
 
 describe('PublicSpacesSection', () => {
@@ -78,5 +84,25 @@ describe('PublicSpacesSection', () => {
     fireEvent.click(screen.getByRole('button', { name: /Agregar espacio público/ }))
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Guardar y publicar' })) })
     expect(within(screen.getByRole('alert')).getByText('El puerto 52471 ya lo usa el tablero publicado.')).toBeTruthy()
+  })
+
+  it('opens the hidden note of rules the AI chat of a saved space follows', async () => {
+    callBackend.mockImplementation(async (command: string) => {
+      if (command === 'public_spaces_view') return SAVED
+      if (command === 'public_space_rules') return { libraryId: 'lib', path: '.agent/wikis/curso/rules.md', created: true }
+      return null
+    })
+    const onOpenFile = vi.fn<(path: string) => void>()
+    renderSection(onOpenFile)
+    await act(async () => {})
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Abrir reglas de la IA/ })) })
+    expect(callBackend).toHaveBeenCalledWith('public_space_rules', { payload: { id: 'curso' } })
+    expect(onOpenFile).toHaveBeenCalledWith('.agent/wikis/curso/rules.md')
+
+    // A space not saved yet has no note to open.
+    fireEvent.click(screen.getByRole('button', { name: /Agregar espacio público/ }))
+    const buttons = screen.getAllByRole('button', { name: /Abrir reglas de la IA/ })
+    expect((buttons[1] as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByText(/Guardá el espacio para escribirlas/)).toBeTruthy()
   })
 })

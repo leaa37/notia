@@ -1,11 +1,12 @@
 {
   "manifest_version": 3,
   "name": "NotIA",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Marca en Meeting de Notia quién habla en cada momento de una llamada de Microsoft Teams.",
   "minimum_chrome_version": "116",
-  "permissions": ["storage", "alarms"],
-  "host_permissions": ["http://127.0.0.1/*"],
+  "permissions": ["storage"],
+  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"],
+  "optional_host_permissions": ["http://*/*"],
   "background": {
     "service_worker": "background.js"
   },

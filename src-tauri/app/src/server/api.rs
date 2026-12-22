@@ -16,18 +16,26 @@
 //! - `POST /api/invoke` `{ command, args }`: runs a command of the registry
 //!   and answers `{ result }` or `{ error }` (the backend error as is).
 //! - `GET /api/file?path=`: a file of a registered library.
+//! - `PUT /api/sync/upload?libraryId=&path=&modifiedMs=`: a file of a
+//!   copy, its bytes as the body (streamed to disk, up to 2 GiB).
+//! - `GET /api/sync/wait?after=N&locationRequests=R&holdMs=M`: answers
+//!   `{ revision, locationRequests }` when the library served changed after
+//!   revision `N`, the computer asked its phones for their location after
+//!   request `R`, or after `M` ms without either (long polling, for the
+//!   copies of a Host).
 //! - `GET /api/events[?since=N]` (WebSocket): every event of the
 //!   application as `{ seq, event, payload }`.
 //! - `POST /api/browser/*` and `POST /api/meeting-call/*`: the ColdPass
-//!   and NotIA Chrome extensions (`browser`, `meeting_call`), also over
-//!   plain HTTP from this same computer.
+//!   and NotIA Chrome extensions (`browser`, `meeting_call`), without a
+//!   sign-in and only from this computer or the same local network
+//!   (`extension`), also over plain HTTP.
 //! - Anything else: files of the interface, when the server has them.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -39,7 +47,7 @@ use tungstenite::{accept_with_config, protocol::WebSocketConfig, Message};
 
 use super::events::EventHub;
 use super::http::{
-    http_body, http_redirect, is_websocket_upgrade, json_response, json_response_with_headers, read_http_request_limited,
+    finish_http_request, http_body, http_redirect, is_websocket_upgrade, json_response, json_response_with_headers, read_http_head, read_http_request_limited,
     request_cookie, request_line_parts, request_origin_is_expected, request_query_param, response,
     response_with_headers, serve_http_redirect, text_response, websocket_timeout, PrefixedStream,
 };
@@ -48,8 +56,10 @@ use super::rate::RateWindows;
 use crate::host::{AppContext, AssetSource, DataDirLock};
 use crate::registry::{dispatch_app_invoke, is_remote_command, Dispatch, COMMAND_NAMES, LOCAL_ONLY_COMMANDS};
 
+#[cfg(not(target_os = "android"))]
 mod browser;
 mod extension;
+#[cfg(not(target_os = "android"))]
 mod meeting_call;
 
 pub(crate) const PROTOCOL_VERSION: u16 = crate::backend::connection::HOST_PROTOCOL_VERSION;
@@ -65,7 +75,6 @@ const MAX_BROWSER_REQUEST_BYTES: usize = 64 * 1024;
 const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(5);
 const EVENT_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const EVENT_PING_INTERVAL: Duration = Duration::from_secs(30);
-const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const INVOKES_PER_MINUTE: usize = 3_000;
 /// Largest library file served to the interface (images, attachments).
 const MAX_LIBRARY_FILE_BYTES: u64 = 64 * 1024 * 1024;
@@ -79,12 +88,19 @@ const INTERFACE_CONTENT_SECURITY_POLICY: &str = "Content-Security-Policy: defaul
     base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
 /// Label of the "window" remote clients act from.
 const REMOTE_WINDOW_LABEL: &str = "remote";
+/// The daemon's window acts as the app window of this computer.
+const LOCAL_WINDOW_LABEL: &str = "main";
 
 /// What the server is, as `/api/health` reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ServerKind {
     Headless,
     Host,
+    /// The daemon of this computer (`notia --daemon`): plain HTTP on
+    /// 127.0.0.1 only, for the app window of the same computer, which
+    /// authenticates with the daemon's token (`x-notia-token` header, or
+    /// `token` in the query of a file or of the events).
+    Local,
 }
 
 impl ServerKind {
@@ -92,6 +108,7 @@ impl ServerKind {
         match self {
             Self::Headless => "headless",
             Self::Host => "host",
+            Self::Local => "local",
         }
     }
 }
@@ -104,14 +121,14 @@ pub(crate) struct ApiServer {
     /// Folder of the headless server's own password; the Host mode signs in
     /// only the library's Owner.
     pub(crate) server_dir: Option<PathBuf>,
-    pub(crate) stop: Arc<AtomicBool>,
+    pub(crate) stop: super::stop::StopSignal,
     sessions: Mutex<HashMap<String, Instant>>,
-    /// Vaults the ColdPass extension opened (Host mode).
-    browser: crate::coldpass::BrowserVaults,
-    /// Sessions of the NotIA extension (Host mode).
-    call_sessions: extension::ExtensionSessions,
     rates: Mutex<RateWindows>,
     connections: AtomicUsize,
+    /// The daemon's token (`ServerKind::Local`).
+    local_token: Option<String>,
+    /// The daemon's pickers, which its window shows (`ServerKind::Local`).
+    dialogs: Option<Arc<super::daemon_dialogs::RelayDialogs>>,
     _lock: Option<DataDirLock>,
 }
 
@@ -130,18 +147,37 @@ impl ApiServer {
             assets,
             kind,
             server_dir,
-            stop: Arc::new(AtomicBool::new(false)),
+            stop: super::stop::StopSignal::default(),
             sessions: Mutex::new(HashMap::new()),
-            browser: crate::coldpass::BrowserVaults::default(),
-            call_sessions: extension::ExtensionSessions::default(),
             rates: Mutex::new(RateWindows::default()),
             connections: AtomicUsize::new(0),
+            local_token: None,
+            dialogs: None,
             _lock: lock,
         }
     }
 
+    /// The daemon's server, which accepts `token`.
+    pub(crate) fn with_local_token(mut self, token: String) -> Self {
+        self.local_token = Some(token);
+        self
+    }
+
+    /// The daemon's pickers, answered by its window.
+    pub(crate) fn with_dialogs(mut self, dialogs: Arc<super::daemon_dialogs::RelayDialogs>) -> Self {
+        self.dialogs = Some(dialogs);
+        self
+    }
+
+    /// The request carries the daemon's token.
+    fn local_session(&self, request: &[u8]) -> Option<String> {
+        let token = self.local_token.as_deref()?;
+        let given = super::http::request_header_value(request, "x-notia-token").or_else(|| request_query_param(request, "token"))?;
+        constant_time_equals(given.trim().as_bytes(), token.as_bytes()).then(|| token.to_string())
+    }
+
     fn stopped(&self) -> bool {
-        self.stop.load(Ordering::SeqCst)
+        self.stop.is_stopped()
     }
 
     fn allow(&self, key: String, limit: usize) -> bool {
@@ -153,6 +189,9 @@ impl ApiServer {
     fn session_active(&self, token: &str) -> bool {
         if self.stopped() {
             return false;
+        }
+        if self.local_token.as_deref().is_some_and(|local| constant_time_equals(local.as_bytes(), token.as_bytes())) {
+            return true;
         }
         let Ok(mut sessions) = self.sessions.lock() else {
             return false;
@@ -196,35 +235,52 @@ impl ApiServer {
     }
 }
 
+fn constant_time_equals(left: &[u8], right: &[u8]) -> bool {
+    left.len() == right.len() && left.iter().zip(right).fold(0_u8, |difference, (a, b)| difference | (a ^ b)) == 0
+}
+
+/// Accepts the daemon's connections (plain HTTP on 127.0.0.1) until the
+/// server is stopped.
+pub(crate) fn run_plain(listener: TcpListener, server: Arc<ApiServer>) {
+    accept_until_stopped(listener, server, "notia-daemon-connection", |stream, server| {
+        let _ = stream.set_read_timeout(Some(REQUEST_READ_TIMEOUT));
+        if let Ok(raw) = stream.try_clone() {
+            serve_request(stream, &raw, server, "127.0.0.1");
+        }
+    });
+}
+
 /// Accepts connections until the server is stopped.
 pub(crate) fn run(listener: TcpListener, server: Arc<ApiServer>, tls: Arc<ServerConfig>) {
-    let _ = listener.set_nonblocking(true);
-    while !server.stopped() {
-        let stream = match listener.accept() {
-            Ok((stream, _)) => stream,
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(ACCEPT_POLL_INTERVAL);
-                continue;
-            }
-            Err(_) => continue,
-        };
-        let _ = stream.set_nonblocking(false);
+    accept_until_stopped(listener, server, "notia-api-connection", move |stream, server| serve_connection(stream, server, Arc::clone(&tls)));
+}
+
+/// Serves each accepted connection on its own thread, up to
+/// `MAX_CONNECTIONS` at once, until the server is stopped.
+fn accept_until_stopped(
+    listener: TcpListener,
+    server: Arc<ApiServer>,
+    thread_name: &'static str,
+    serve: impl Fn(TcpStream, &ApiServer) + Clone + Send + 'static,
+) {
+    let stop = server.stop.clone();
+    super::stop::accept_until(&listener, &stop, |stream| {
         if server.connections.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
             server.connections.fetch_sub(1, Ordering::SeqCst);
-            continue;
+            return;
         }
-        let spawned = std::thread::Builder::new().name("notia-api-connection".into()).spawn({
+        let spawned = std::thread::Builder::new().name(thread_name.into()).spawn({
             let server = Arc::clone(&server);
-            let tls = Arc::clone(&tls);
+            let serve = serve.clone();
             move || {
-                serve_connection(stream, &server, tls);
+                serve(stream, &server);
                 server.connections.fetch_sub(1, Ordering::SeqCst);
             }
         });
         if spawned.is_err() {
             server.connections.fetch_sub(1, Ordering::SeqCst);
         }
-    }
+    });
 }
 
 fn serve_connection(stream: TcpStream, server: &ApiServer, tls: Arc<ServerConfig>) {
@@ -233,9 +289,8 @@ fn serve_connection(stream: TcpStream, server: &ApiServer, tls: Arc<ServerConfig
     let mut first_byte = [0_u8; 1];
     let is_tls = matches!(stream.peek(&mut first_byte), Ok(1)) && first_byte[0] == 22;
     if !is_tls {
-        let loopback = stream.peer_addr().is_ok_and(|address| address.ip().is_loopback());
-        if loopback {
-            serve_loopback_plain(stream, server, &peer);
+        if extension::peer_is_local(&peer) {
+            serve_local_plain(stream, server, &peer);
         } else {
             serve_http_redirect(stream);
         }
@@ -250,14 +305,16 @@ fn serve_connection(stream: TcpStream, server: &ApiServer, tls: Arc<ServerConfig
     serve_request(StreamOwned::new(connection, stream), &raw, server, &peer);
 }
 
-/// Plain HTTP from this same computer: the routes of the extensions are
-/// served (the traffic never leaves the machine, and Chrome does not let an
-/// extension reach a self-signed HTTPS address); anything else is sent to
-/// HTTPS as from any other address.
-fn serve_loopback_plain(mut stream: TcpStream, server: &ApiServer, peer: &str) {
+/// Plain HTTP from this computer or the local network: the routes of the
+/// extensions are served (Chrome does not let an extension reach a
+/// self-signed HTTPS address); anything else is sent to HTTPS as from any
+/// other address.
+fn serve_local_plain(mut stream: TcpStream, server: &ApiServer, peer: &str) {
     let response = match read_http_request_limited(&mut stream, MAX_BROWSER_REQUEST_BYTES) {
         Ok(request) => match request_line_parts(&request) {
+            #[cfg(not(target_os = "android"))]
             Some((method, path)) if path.starts_with("/api/browser/") => browser::route(&request, method, &path, server, peer),
+            #[cfg(not(target_os = "android"))]
             Some((method, path)) if path.starts_with("/api/meeting-call/") => {
                 meeting_call::route(&request, method, &path, server, peer)
             }
@@ -277,7 +334,28 @@ fn error_body(status: &str, message: &str) -> Vec<u8> {
 }
 
 fn serve_request<S: Read + Write>(mut stream: S, raw: &TcpStream, server: &ApiServer, peer: &str) {
-    let request = match read_http_request_limited(&mut stream, MAX_REQUEST_BYTES) {
+    let head = match read_http_head(&mut stream, MAX_HEAD_BYTES) {
+        Ok(head) => head,
+        Err(status) => {
+            let _ = stream.write_all(&text_response(status, "Solicitud HTTP inválida."));
+            return;
+        }
+    };
+    // A copy's upload streams its body to a file (`sync_upload`); any other
+    // request is read whole, up to `MAX_REQUEST_BYTES`.
+    if request_line_parts(&head).is_some_and(|(method, path)| method == "PUT" && path == "/api/sync/upload") {
+        let session = request_cookie(&head, SESSION_COOKIE).filter(|token| server.session_active(token)).is_some();
+        let response = if !session {
+            error_body("401 Unauthorized", "Iniciá sesión para continuar.")
+        } else if !request_origin_is_expected(&head) {
+            error_body("403 Forbidden", "Origen no autorizado.")
+        } else {
+            sync_upload(&head, &mut stream, server)
+        };
+        let _ = stream.write_all(&response);
+        return;
+    }
+    let request = match finish_http_request(&mut stream, head, MAX_REQUEST_BYTES) {
         Ok(request) => request,
         Err(status) => {
             let _ = stream.write_all(&text_response(status, "Solicitud HTTP inválida."));
@@ -288,16 +366,25 @@ fn serve_request<S: Read + Write>(mut stream: S, raw: &TcpStream, server: &ApiSe
         let _ = stream.write_all(&text_response("400 Bad Request", "Solicitud inválida."));
         return;
     };
+    let local = server.kind == ServerKind::Local;
+    // The daemon's window lives on another origin (the app's own): every
+    // answer allows it, and a preflight is answered here.
+    if local && method == "OPTIONS" {
+        let _ = stream.write_all(&with_cors(response_with_headers("204 No Content", "text/plain", b"", &[]), &request));
+        return;
+    }
     let session = request_cookie(&request, SESSION_COOKIE)
         .filter(|token| server.session_active(token))
-        .map(str::to_owned);
+        .map(str::to_owned)
+        .or_else(|| server.local_session(&request));
 
     if method == "GET" && path == "/api/events" {
         let Some(session) = session else {
             let _ = stream.write_all(&error_body("401 Unauthorized", "Iniciá sesión para continuar."));
             return;
         };
-        if !is_websocket_upgrade(&request) {
+        let upgrade = if local { super::http::is_websocket_upgrade_any_origin(&request) } else { is_websocket_upgrade(&request) };
+        if !upgrade {
             let _ = stream.write_all(&text_response("426 Upgrade Required", "Esta ruta requiere WebSocket."));
             return;
         }
@@ -308,19 +395,41 @@ fn serve_request<S: Read + Write>(mut stream: S, raw: &TcpStream, server: &ApiSe
     }
 
     let response = route(&request, method, &path, session.as_deref(), server, peer);
+    let response = if local { with_cors(response, &request) } else { response };
     let _ = stream.write_all(&response);
+}
+
+/// `response` with the headers that let the daemon's window (another
+/// origin of this same computer) read it. The token is the credential.
+fn with_cors(response: Vec<u8>, request: &[u8]) -> Vec<u8> {
+    let origin = super::http::request_header_value(request, "origin").unwrap_or_else(|| "*".to_string());
+    let Some(line_end) = response.windows(2).position(|window| window == b"\r\n") else {
+        return response;
+    };
+    let headers = format!(
+        "\r\nAccess-Control-Allow-Origin: {origin}\r\nVary: Origin\r\nAccess-Control-Allow-Headers: content-type, x-notia-token\r\nAccess-Control-Allow-Methods: GET, POST, PUT, OPTIONS\r\nAccess-Control-Max-Age: 600"
+    );
+    let mut out = Vec::with_capacity(response.len() + headers.len());
+    out.extend_from_slice(&response[..line_end]);
+    out.extend_from_slice(headers.as_bytes());
+    out.extend_from_slice(&response[line_end..]);
+    out
 }
 
 fn route(request: &[u8], method: &str, path: &str, session: Option<&str>, server: &ApiServer, peer: &str) -> Vec<u8> {
     let is_api = path == "/api" || path.starts_with("/api/");
     // The extensions' own origin and token; see `extension`.
+    #[cfg(not(target_os = "android"))]
     if path.starts_with("/api/browser/") {
         return browser::route(request, method, path, server, peer);
     }
+    #[cfg(not(target_os = "android"))]
     if path.starts_with("/api/meeting-call/") {
         return meeting_call::route(request, method, path, server, peer);
     }
-    if method == "POST" && !request_origin_is_expected(request) {
+    // The daemon's window is another origin; its token is checked instead.
+    let local = server.kind == ServerKind::Local && session.is_some();
+    if method == "POST" && !local && !request_origin_is_expected(request) {
         return error_body("403 Forbidden", "Origen no autorizado.");
     }
     match (method, path) {
@@ -338,8 +447,16 @@ fn route(request: &[u8], method: &str, path: &str, session: Option<&str>, server
         }
         ("GET", "/api/session") => json_response("200 OK", serde_json::json!({ "authenticated": session.is_some() })),
         _ if is_api && session.is_none() => error_body("401 Unauthorized", "Iniciá sesión para continuar."),
-        ("GET", "/api/capabilities") => json_response("200 OK", capabilities()),
+        ("GET", "/api/capabilities") => json_response("200 OK", if server.kind == ServerKind::Local { local_capabilities() } else { capabilities() }),
         ("GET", "/api/file") => serve_library_file(request, &server.app),
+        ("GET", "/api/sync/wait") => sync_wait(request, server),
+        ("POST", "/api/daemon/stop") if server.kind == ServerKind::Local => {
+            // The window asks it when «Mantener Notia activo» was turned off.
+            server.stop.stop();
+            json_response("200 OK", serde_json::json!({ "ok": true }))
+        }
+        ("POST", "/api/daemon/dialog") if server.kind == ServerKind::Local => daemon_dialog_answer(http_body(request), server),
+        ("POST", "/api/daemon/native") if server.kind == ServerKind::Local => daemon_native_answer(http_body(request), server),
         ("POST", "/api/invoke") => {
             let session = session.unwrap_or_default();
             // Collaborative editing sends a message every few keystrokes.
@@ -358,6 +475,55 @@ fn route(request: &[u8], method: &str, path: &str, session: Option<&str>, server
     }
 }
 
+/// Headers of a request, read before deciding how to read its body.
+const MAX_HEAD_BYTES: usize = 64 * 1024;
+
+/// `PUT /api/sync/upload?libraryId=&path=&modifiedMs=`: a file of a copy,
+/// as it is (`host_sync::host_sync_upload`). Answers `{ result }` or
+/// `{ error }` like `/api/invoke`.
+fn sync_upload<S: Read>(head: &[u8], stream: &mut S, server: &ApiServer) -> Vec<u8> {
+    let Some(header_end) = super::http::find_header_end(head) else {
+        return error_body("400 Bad Request", "Solicitud inválida.");
+    };
+    let length = super::http::parse_content_length(&head[..header_end]) as u64;
+    let query = |name: &str| request_query_param(head, name).unwrap_or_default();
+    let modified_ms = query("modifiedMs").parse::<i64>().unwrap_or_default();
+    let first = &head[header_end + 4..];
+    let reply = crate::host_sync::host_sync_upload(&server.app, &query("libraryId"), &query("path"), modified_ms, length, first, stream);
+    match reply {
+        Ok(file) => json_response("200 OK", serde_json::json!({ "result": file })),
+        Err(error) => json_response("400 Bad Request", serde_json::json!({ "error": error })),
+    }
+}
+
+/// Longest a `/api/sync/wait` is held without changes.
+const MAX_SYNC_HOLD: Duration = Duration::from_secs(30);
+
+/// Long polling of the copies: answers the change count of this process
+/// (`sync_signal`) once it differs from `after`, or when the hold ends. The
+/// count starts over when the host restarts; a copy treats any different
+/// count as a change.
+fn sync_wait(request: &[u8], server: &ApiServer) -> Vec<u8> {
+    #[cfg(not(target_os = "android"))]
+    if let Some(root) = crate::host_sync::served_root(&server.app) {
+        // The served library is watched from the first copy that asks, and
+        // follows the selected library when it changes.
+        crate::sync_signal::watch_folder(&root, || false);
+    }
+    let after = request_query_param(request, "after").and_then(|value| value.parse::<u64>().ok());
+    let hold = request_query_param(request, "holdMs")
+        .and_then(|value| value.parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or_default()
+        .min(MAX_SYNC_HOLD);
+    let requests_after = request_query_param(request, "locationRequests").and_then(|value| value.parse::<u64>().ok());
+    let (revision, location_requests) = match after {
+        Some(after) => crate::sync_signal::wait_change(after, requests_after, hold),
+        None => (crate::sync_signal::generation(), crate::sync_signal::location_requests()),
+    };
+    json_response("200 OK", serde_json::json!({ "revision": revision, "locationRequests": location_requests }))
+}
+
 fn health(server: &ApiServer) -> Vec<u8> {
     let library = crate::library_catalog::selected_library(&server.app);
     json_response(
@@ -373,15 +539,50 @@ fn health(server: &ApiServer) -> Vec<u8> {
             // How much this computer processes: a computer that syncs with
             // it decides with it which one runs the library's services.
             "device": crate::device_role::local_power(&server.app),
+            // The host's clock, in ms: a copy measures how far its own is.
+            "now": std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_millis() as u64)
+                .unwrap_or_default(),
         }),
     )
 }
 
+#[cfg(not(target_os = "android"))]
 fn auth_status(server: &ApiServer) -> Vec<u8> {
     match crate::app_auth::host_status(&server.app) {
         Ok(status) => json_response("200 OK", status),
         Err(error) => json_response("400 Bad Request", serde_json::json!({ "error": error })),
     }
+}
+
+/// The window's answer to a picker the daemon asked it to show.
+fn daemon_dialog_answer(body: &[u8], server: &ApiServer) -> Vec<u8> {
+    let Some((id, path)) = super::daemon_dialogs::parse_answer(body) else {
+        return error_body("400 Bad Request", "Respuesta del selector inválida.");
+    };
+    let taken = server.dialogs.as_ref().is_some_and(|dialogs| dialogs.answer(id, path));
+    json_response("200 OK", serde_json::json!({ "ok": taken }))
+}
+
+fn daemon_native_answer(body: &[u8], server: &ApiServer) -> Vec<u8> {
+    let Some((id, result)) = super::daemon_dialogs::parse_native_answer(body) else {
+        return error_body("400 Bad Request", "Respuesta nativa inválida.");
+    };
+    let taken = server.dialogs.as_ref().is_some_and(|dialogs| dialogs.answer_native(id, result));
+    json_response("200 OK", serde_json::json!({ "ok": taken }))
+}
+
+/// What the daemon offers its window: every command of the registry. The
+/// native pickers are shown by the window (`daemon_dialogs`).
+fn local_capabilities() -> Value {
+    let commands: Vec<&str> = COMMAND_NAMES.to_vec();
+    serde_json::json!({
+        "protocolVersion": PROTOCOL_VERSION,
+        "platform": std::env::consts::OS,
+        "commands": commands,
+        "localOnlyCommands": [],
+    })
 }
 
 pub(crate) fn capabilities() -> Value {
@@ -402,6 +603,7 @@ fn too_many_attempts() -> Vec<u8> {
     )
 }
 
+#[cfg(not(target_os = "android"))]
 fn login(body: &[u8], server: &ApiServer, peer: &str) -> Vec<u8> {
     if !server.allow(format!("login:{peer}"), 30) {
         return too_many_attempts();
@@ -434,6 +636,7 @@ fn login(body: &[u8], server: &ApiServer, peer: &str) -> Vec<u8> {
 
 /// «Primer inicio» and «Cambiar contraseña» of the library's Owner, as the
 /// app's sign-in window runs them, for the library this server shows.
+#[cfg(not(target_os = "android"))]
 fn owner_password_flow(path: &str, body: &[u8], server: &ApiServer, peer: &str) -> Vec<u8> {
     if !server.allow(format!("password:{peer}"), 10) {
         return too_many_attempts();
@@ -446,8 +649,6 @@ fn owner_password_flow(path: &str, body: &[u8], server: &ApiServer, peer: &str) 
         _ => crate::app_auth::host_change_password(&server.app, &text("username"), &text("current"), &text("new")).inspect(|_| {
             // Sessions opened with the old password end.
             server.close_all_sessions();
-            server.browser.close_all();
-            server.call_sessions.close_all();
         }),
     };
     match result {
@@ -456,12 +657,34 @@ fn owner_password_flow(path: &str, body: &[u8], server: &ApiServer, peer: &str) 
     }
 }
 
+// Android only serves its own window from the backend's process (with the
+// token): the sign-in of the Host mode does not exist there.
+#[cfg(target_os = "android")]
+fn auth_status(_server: &ApiServer) -> Vec<u8> {
+    error_body("404 Not Found", "No existe.")
+}
+
+#[cfg(target_os = "android")]
+fn login(_body: &[u8], _server: &ApiServer, _peer: &str) -> Vec<u8> {
+    error_body("404 Not Found", "No existe.")
+}
+
+#[cfg(target_os = "android")]
+fn owner_password_flow(_path: &str, _body: &[u8], _server: &ApiServer, _peer: &str) -> Vec<u8> {
+    error_body("404 Not Found", "No existe.")
+}
+
 fn invoke(body: &[u8], server: &ApiServer) -> Vec<u8> {
     let Ok(request) = serde_json::from_slice::<Value>(body) else {
         return error_body("400 Bad Request", "Solicitud inválida.");
     };
     let command = request.get("command").and_then(Value::as_str).unwrap_or_default();
-    if !is_remote_command(command) {
+    let allowed = match server.kind {
+        // The daemon's window is on this same computer.
+        ServerKind::Local => COMMAND_NAMES.contains(&command),
+        _ => is_remote_command(command),
+    };
+    if !allowed {
         return error_body("403 Forbidden", "Esta operación solo está disponible en el equipo que ejecuta Notia.");
     }
     // The clients of a host act with their own label: some settings belong
@@ -469,6 +692,7 @@ fn invoke(body: &[u8], server: &ApiServer) -> Vec<u8> {
     let window_label = match server.kind {
         ServerKind::Headless => REMOTE_WINDOW_LABEL,
         ServerKind::Host => crate::registry::CLIENT_WINDOW_LABEL,
+        ServerKind::Local => LOCAL_WINDOW_LABEL,
     };
     let reply = match dispatch_app_invoke(&server.app, window_label, &request) {
         Dispatch::Ready(reply) => reply,
@@ -490,6 +714,10 @@ fn serve_library_file(request: &[u8], app: &AppContext) -> Vec<u8> {
     let path = Path::new(&path);
     let registry = app.state::<crate::library_registry::LibraryBindingRegistry>();
     if !registry.contains_desktop_path(path) {
+        // Android's backend process: a file of the selected library's folder.
+        #[cfg(target_os = "android")]
+        return serve_android_library_file(app, &path.to_string_lossy());
+        #[cfg(not(target_os = "android"))]
         return error_body("403 Forbidden", "La ruta está fuera de las bibliotecas registradas.");
     }
     let Ok(metadata) = std::fs::metadata(path) else {
@@ -509,6 +737,28 @@ fn serve_library_file(request: &[u8], app: &AppContext) -> Vec<u8> {
             &["Content-Security-Policy: sandbox"],
         ),
         Err(_) => error_body("404 Not Found", "No existe."),
+    }
+}
+
+/// A file of the selected library on Android (images of the notes, with the
+/// backend in its own process): resolved under the library's SAF tree, as
+/// every SAF read is; nothing outside that tree is served.
+#[cfg(target_os = "android")]
+fn serve_android_library_file(app: &AppContext, path: &str) -> Vec<u8> {
+    use crate::host::Manager;
+    let Some(tree_uri) = crate::library_catalog::selected_library(app).and_then(|library| library.android_tree_uri) else {
+        return error_body("403 Forbidden", "La ruta está fuera de las bibliotecas registradas.");
+    };
+    let picker = app.state::<crate::mobile_directory_picker::AndroidDirectoryPickerState>();
+    match crate::filesystem::android_saf::read_library_file_bytes(picker.inner(), path, Some(&tree_uri)) {
+        Some(Ok((_, bytes))) if bytes.len() as u64 <= MAX_LIBRARY_FILE_BYTES => response_with_headers(
+            "200 OK",
+            super::assets::mime_type(path),
+            &bytes,
+            &["Content-Security-Policy: sandbox"],
+        ),
+        Some(Ok(_)) => error_body("413 Payload Too Large", "El archivo supera el tamaño permitido."),
+        _ => error_body("404 Not Found", "No existe."),
     }
 }
 

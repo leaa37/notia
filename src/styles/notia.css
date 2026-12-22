@@ -158,7 +158,81 @@
   --color-rosa: #db2777;
 }
 
-.notia-theme-dark {
+/* Cyberpunk: dark, near-black with a red tint, neon red as the accent and
+   cyan, yellow, magenta and green as the secondary accents. Every rule that
+   is not keyed on `.notia-theme-light` reads it as a dark theme. */
+.notia-theme-cyberpunk {
+  --color-app-bg: #0b0608;
+  --color-app-text: #f5e6e8;
+  --color-titlebar-bg: #140a0d;
+  --color-border-strong: #5a1e2a;
+  --color-surface-tab: #1e0e13;
+  --color-border-soft: #3d1a22;
+  --color-tab-text: #f5e6e8;
+  --color-titlebar-center: #f5e6e8;
+  --color-icon-muted: #a07a82;
+  --color-hover-surface: #3d1a22;
+  --color-row-hover: rgba(255, 0, 60, 0.07);
+  --color-on-accent: #0b0608;
+  --color-hover-text: #f5e6e8;
+  --color-close-hover-bg: #ff003c;
+  --color-close-hover-text: #0b0608;
+  --color-sidebar-bg: #140a0d;
+  --color-accent-text: #ff003c;
+  --color-accent-bg: rgba(255, 0, 60, 0.14);
+  --color-scrollbar: #5a1e2a;
+  --color-tree-hover: #1e0e13;
+  --color-tree-selected: #3d1a22;
+  --color-focus-ring: #00f0ff;
+  --color-tree-chevron: #a07a82;
+  --color-tree-folder: #fcee0a;
+  --color-footer-text: #f5e6e8;
+  --color-menu-shadow: rgba(0, 0, 0, 0.6);
+  --color-menu-text: #f5e6e8;
+  --color-menu-hover-bg: #3d1a22;
+  --color-menu-hover-text: #ffffff;
+  --color-subtle-text: #a07a82;
+  --color-main-bg: #0b0608;
+  --color-modal-backdrop: rgba(5, 2, 3, 0.7);
+  --color-modal-bg: #140a0d;
+  --color-modal-shadow: rgba(255, 0, 60, 0.18);
+  --color-heading-text: #f5e6e8;
+  --color-body-text: #f5e6e8;
+  --color-card-bg: #1e0e13;
+  --color-menu-panel-bg: #140a0d;
+  --color-muted-text: #a07a82;
+  --color-menu-panel-hover-bg: #3d1a22;
+  --color-path-text: #ff003c;
+  --color-active-border: #ff003c;
+  --color-active-item-bg: rgba(255, 0, 60, 0.16);
+  --color-icon-new-note: #2bff88;
+  --color-icon-new-folder: #fcee0a;
+  --color-icon-graph-view: #ff003c;
+  --color-icon-chat: #00f0ff;
+  --color-graph-bg: #0b0608;
+  --color-graph-edge: #4a1f28;
+  --color-graph-node: #ff003c;
+  --color-graph-node-border: #00f0ff;
+  --color-graph-label: #f5e6e8;
+  --color-graph-edge-glow: rgba(255, 0, 60, 0.32);
+  --color-graph-node-glow-connected: rgba(255, 0, 60, 0.45);
+  --color-graph-node-glow-hub: rgba(0, 240, 255, 0.5);
+  --color-graph-node-glow-isolated: rgba(252, 238, 10, 0.34);
+  --color-graph-search-accent: #fcee0a;
+  --color-graph-search-glow: rgba(252, 238, 10, 0.5);
+  --notia-milkdown-handle-ink: #a07a82;
+  --color-coral: #ff5c33;
+  --color-amber: #fcee0a;
+  --color-periwinkle: #00f0ff;
+  --color-sage: #2bff88;
+  --color-violet: #b26bff;
+  --color-gold: #e8a33d;
+  --color-slate: #6e5a61;
+  --color-rosa: #ff2cdf;
+}
+
+.notia-theme-dark,
+.notia-theme-cyberpunk {
   color-scheme: dark;
 }
 
@@ -276,6 +350,16 @@
   user-select: none;
   flex-shrink: 0;
   -webkit-app-region: drag;
+}
+
+/* A tab dragged from another window can drop here. */
+.notia-titlebar--tab-drop {
+  background: color-mix(in srgb, var(--color-accent-text) 10%, var(--color-titlebar-bg));
+  box-shadow: inset 0 -2px 0 var(--color-accent-text);
+}
+
+.notia-tab[draggable='true'] {
+  -webkit-user-drag: element;
 }
 
 .notia-titlebar-main {
@@ -1528,15 +1612,29 @@
   border-right: 1px solid var(--color-border-strong);
 }
 
-/* Short windows: the rail scrolls, which would clip the tooltips. */
-@media (max-height: 640px) {
+/* Short windows and touch screens (larger buttons, no tooltips): the rail
+   scrolls with a thin scrollbar. With a fine pointer on a tall window it
+   does not, because scrolling would clip the tooltips. */
+@media (max-height: 640px), (pointer: coarse) {
   .notia-rail {
     overflow-y: auto;
-    scrollbar-width: none;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-border-strong) transparent;
   }
 
   .notia-rail::-webkit-scrollbar {
-    display: none;
+    width: 4px;
+  }
+
+  .notia-rail::-webkit-scrollbar-thumb {
+    border-radius: 2px;
+    background: var(--color-border-strong);
+  }
+
+  /* A scrolling rail clips what sticks out: the active mark stays inside. */
+  .notia-rail-button--active::before {
+    left: -4px;
   }
 }
 
@@ -1590,6 +1688,40 @@
   width: 3px;
   border-radius: 0 3px 3px 0;
   background: var(--color-accent-text);
+}
+
+/* Sync of a client's copy with its host (SyncStatusChip). */
+.notia-sync-chip[data-kind='connected'] {
+  color: var(--color-accent-text);
+}
+
+.notia-sync-chip[data-kind='syncing'] {
+  color: var(--color-periwinkle);
+}
+
+.notia-sync-chip[data-kind='syncing'] svg {
+  animation: notia-sync-chip-spin 1.2s linear infinite;
+}
+
+.notia-sync-chip[data-kind='failed'] {
+  color: var(--color-coral);
+}
+
+.notia-sync-chip[data-kind='offline'],
+.notia-sync-chip[data-kind='connecting'] {
+  color: var(--color-muted-text);
+}
+
+@keyframes notia-sync-chip-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .notia-sync-chip[data-kind='syncing'] svg {
+    animation: none;
+  }
 }
 
 .notia-rail-button:focus-visible {
@@ -3641,11 +3773,8 @@ table { width: 100%; border-collapse: collapse; } th, td { padding: 11px 8px; te
 .notia-meeting-suggestion:hover:not(:disabled) { background: var(--color-hover-surface); }
 .notia-meeting-suggestion time { flex-shrink: 0; padding-top: 1px; font-family: var(--meeting-mono); font-size: 12px; color: var(--color-accent-text); }
 .notia-meeting-suggestion span { min-width: 0; overflow-wrap: anywhere; }
-.notia-meeting-ask-thread { max-height: 320px; overflow: auto; display: flex; flex-direction: column; gap: 10px; }
-.notia-meeting-ask-message { font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
-.notia-meeting-ask-message p { margin: 0; }
-.notia-meeting-ask-message--user { align-self: flex-end; max-width: 85%; padding: 8px 12px; border-radius: 12px; background: var(--color-accent-bg); }
-.notia-meeting-ask-message--assistant { padding: 10px 12px; border: 1px solid var(--color-border-soft); border-radius: 10px; background: var(--color-card-bg); }
+/* Holds the app's chat thread, which scrolls inside this height. */
+.notia-meeting-ask-thread { max-height: 320px; min-height: 0; display: flex; flex-direction: column; }
 .notia-meeting-ask-form {
   height: 40px;
   display: flex;
@@ -5278,6 +5407,55 @@ table { width: 100%; border-collapse: collapse; } th, td { padding: 11px 8px; te
   white-space: nowrap;
 }
 
+/* «Editar» under an image of the chat: a touch-sized button, always visible. */
+.notia-chat-message-image-edit {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+}
+
+.notia-chat-image-edit-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.notia-chat-image-edit-preview {
+  display: block;
+  max-width: 100%;
+  max-height: 40vh;
+  align-self: center;
+  object-fit: contain;
+  border: 1px solid var(--color-border-soft);
+  border-radius: 8px;
+  background: var(--color-app-bg);
+}
+
+.notia-chat-image-edit-prompt {
+  width: 100%;
+  min-height: 72px;
+  resize: vertical;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border-soft);
+  border-radius: 6px;
+  background: var(--color-app-bg);
+  color: inherit;
+  font: inherit;
+}
+
+.notia-chat-image-edit-prompt:focus-visible {
+  outline: 2px solid var(--color-active-border);
+  outline-offset: 1px;
+}
+
+.notia-chat-image-edit-hint {
+  margin: 0;
+  color: var(--color-subtle-text);
+  font-size: 12px;
+}
+
 .notia-chat-message-attachments span {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -5742,6 +5920,11 @@ table { width: 100%; border-collapse: collapse; } th, td { padding: 11px 8px; te
   overflow-wrap: anywhere;
 }
 
+/* A long answer while the worker parses it the first time: its plain text. */
+.notia-chat-markdown-pending {
+  white-space: pre-wrap;
+}
+
 .notia-chat-markdown-table {
   display: block;
   max-width: 100%;
@@ -5950,6 +6133,16 @@ table { width: 100%; border-collapse: collapse; } th, td { padding: 11px 8px; te
   color: var(--color-icon-chat);
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+.notia-chat-markdown-link--button {
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  min-height: 32px;
 }
 
 .notia-chat-empty {
@@ -8482,4 +8675,14 @@ table { width: 100%; border-collapse: collapse; } th, td { padding: 11px 8px; te
 @container meeting (max-width: 960px) {
   .notia-meeting-ready-layout { grid-template-columns: minmax(0, 1fr); }
   .notia-meeting-history { position: static; max-height: 480px; }
+}
+
+/* Long conversations: the finished messages out of view are not laid out or
+   painted until they scroll in; the browser keeps their last size, so
+   following the newest message does not jump. Only the history: the live
+   blocks (plan, confirmation, streaming) hold fixed sheets on phones, which
+   the containment would place against the message. */
+.notia-chat-message--history {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 160px;
 }

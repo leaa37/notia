@@ -89,6 +89,43 @@ describe('GitBook node views', () => {
     expect(markdown()).toContain('{% tab title="Pestaña 3" %}')
   })
 
+  it('shows one language of a multicode at a time and adds or removes languages', async () => {
+    const source = '{% multicode %}\n```JavaScript\nconsole.log(1)\n```\n\n```Python\nprint(1)\n```\n{% endmulticode %}'
+    const { root, markdown } = await openEditor(source)
+    await Promise.resolve()
+    const tabs = () => [...root.querySelectorAll<HTMLButtonElement>('.notia-gb-multicode__tab')]
+    const multicode = root.querySelector<HTMLElement>('.notia-gb-multicode') as HTMLElement
+    // The open language, and the rule that hides the other blocks.
+    const shown = () => {
+      const active = Number(multicode.dataset.active)
+      expect(multicode.querySelector('style')?.textContent).toContain(`> :not(:nth-child(${active + 1})) { display: none; }`)
+      return tabs().map((_tab, index) => String(index === active))
+    }
+    expect(tabs().map((tab) => tab.textContent)).toEqual(['JavaScript', 'Python'])
+    expect(tabs().map((tab) => tab.getAttribute('aria-selected'))).toEqual(['true', 'false'])
+    expect(shown()).toEqual(['true', 'false'])
+    tabs()[1]?.click()
+    await Promise.resolve()
+    expect(shown()).toEqual(['false', 'true'])
+    expect(tabs()[1]?.getAttribute('aria-selected')).toBe('true')
+    // The arrows go through the languages.
+    tabs()[1]?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    await Promise.resolve()
+    expect(shown()).toEqual(['true', 'false'])
+    // Choosing a language is not an edit.
+    expect(markdown()).toContain(source)
+
+    root.querySelector<HTMLButtonElement>('.notia-gb-multicode__add')?.click()
+    await Promise.resolve()
+    expect(tabs().map((tab) => tab.textContent)).toEqual(['JavaScript', 'Python', 'Texto'])
+    expect(shown()).toEqual(['false', 'false', 'true'])
+    expect(markdown()).toContain('print(1)\n```\n\n```\n```\n{% endmulticode %}')
+    root.querySelector<HTMLButtonElement>('.notia-gb-multicode__remove')?.click()
+    await Promise.resolve()
+    expect(markdown()).toContain(source)
+    expect(shown()).toEqual(['false', 'true'])
+  })
+
   it('renames a tab when its title field commits', async () => {
     const { root, markdown } = await openEditor('{% tabs %}\n{% tab title="Uno" %}\nA\n{% endtab %}\n{% endtabs %}')
     const title = root.querySelector<HTMLInputElement>('.notia-gb-tabs__title') as HTMLInputElement
@@ -138,6 +175,35 @@ describe('GitBook node views', () => {
     tags.value = 'nuevo, mejora'
     tags.dispatchEvent(new Event('change'))
     expect(markdown()).toContain('tags="nuevo, mejora"')
+  })
+
+  it('opens a spoiler blurred and shows it on a press or when the caret enters it', async () => {
+    const source = 'Antes\n\n{% spoiler %}\nEl final\n{% endspoiler %}'
+    const { root, markdown } = await openEditor(source)
+    const before = markdown()
+    const spoiler = root.querySelector<HTMLElement>('.notia-gb-spoiler')
+    const cover = root.querySelector<HTMLButtonElement>('.notia-gb-spoiler__cover')
+    const reveal = root.querySelector<HTMLButtonElement>('.notia-gb-spoiler__reveal')
+    expect(spoiler?.dataset.revealed).toBe('false')
+    cover?.click()
+    expect(spoiler?.dataset.revealed).toBe('true')
+    expect(cover?.hidden).toBe(true)
+    expect(reveal?.textContent).toBe('Ocultar')
+    reveal?.click()
+    expect(spoiler?.dataset.revealed).toBe('false')
+    // Showing it is not an edit: the note stays as it was.
+    expect(markdown()).toBe(before)
+    expect(before).toContain('{% spoiler %}\nEl final\n{% endspoiler %}')
+
+    // Another time the note is opened, it starts blurred again; the caret going in shows it.
+    const again = await openEditor(source)
+    const second = again.root.querySelector<HTMLElement>('.notia-gb-spoiler')
+    expect(second?.dataset.revealed).toBe('false')
+    const text = again.root.querySelector('.notia-gb-spoiler .notia-gb__content p')?.firstChild
+    if (!text) throw new Error('spoiler text missing')
+    document.getSelection()?.collapse(text, 1)
+    document.dispatchEvent(new Event('selectionchange'))
+    expect(second?.dataset.revealed).toBe('true')
   })
 
   it('switches «Abierto al leer» of a details block', async () => {
@@ -239,6 +305,12 @@ describe('GitBook node views', () => {
     expect(markdown()).toContain('{% hint style="info" %}\n<code class="expression"></code>\n{% endhint %}')
     typeCommand()
     run('gitbook-tabs')
+    typeCommand()
+    run('gitbook-spoiler')
+    expect(markdown()).toContain('{% spoiler %}\n<br />\n{% endspoiler %}')
+    typeCommand()
+    run('gitbook-multicode')
+    expect(markdown()).toContain('{% multicode %}\n```JavaScript\n```\n\n```Python\n```\n{% endmulticode %}')
     const output = markdown()
     expect(output).toContain('{% tab title="Pestaña 1" %}')
     expect(output).not.toContain('/x')
@@ -254,5 +326,53 @@ describe('GitBook node views', () => {
     const output = markdown()
     expect(output).toContain('Descargá[^1]')
     expect(output).toMatch(/\[\^1\]:/)
+  })
+
+  it('answers a question in the editor and edits its options', async () => {
+    const { root, markdown } = await openEditor('{% choice %}\n¿Cuánto es 1 + 1?\n\n- [ ] 11\n- [x] 2\n{% endchoice %}')
+    const choice = root.querySelector<HTMLElement>('.notia-gb-choice') as HTMLElement
+    expect(choice.dataset.feedback).toBe('true')
+    const inputs = [...choice.querySelectorAll<HTMLInputElement>('input[data-quiz-option]')]
+    expect(inputs.map((input) => [input.type, input.dataset.correct])).toEqual([['radio', 'false'], ['radio', 'true']])
+    expect(inputs[0]?.name).toBe(inputs[1]?.name)
+    inputs[1]!.checked = true
+    inputs[1]!.dispatchEvent(new Event('change', { bubbles: true }))
+    expect(choice.querySelector('[data-quiz-result]')?.textContent).toBe('¡Correcto!')
+
+    const edit = choice.querySelector<HTMLButtonElement>('.notia-gb-choice__edit') as HTMLButtonElement
+    edit.click()
+    expect(choice.dataset.editing).toBe('true')
+    const correct = choice.querySelectorAll<HTMLInputElement>('.notia-gb-choice__correct')
+    correct[0]!.checked = true
+    correct[0]!.dispatchEvent(new Event('change'))
+    expect(markdown().trim()).toBe('{% choice %}\n¿Cuánto es 1 + 1?\n\n- [x] 11\n- [x] 2\n{% endchoice %}')
+    // Two right answers: checkboxes and «Comprobar».
+    expect(choice.dataset.multiple).toBe('true')
+    expect(choice.querySelector('[data-quiz-check]')).not.toBeNull()
+    expect(choice.querySelector<HTMLInputElement>('input[data-quiz-option]')?.type).toBe('checkbox')
+  })
+
+  it('sends an exam in the editor and shows how many are right', async () => {
+    const { root } = await openEditor('{% exam title="Repaso" %}\n{% choice %}\nUno\n\n- [x] A\n- [ ] B\n{% endchoice %}\n\n{% choice %}\nDos\n\n- [ ] A\n- [x] B\n{% endchoice %}\n{% endexam %}')
+    const exam = root.querySelector<HTMLElement>('.notia-gb-exam') as HTMLElement
+    const inputs = [...exam.querySelectorAll<HTMLInputElement>('input[data-quiz-option]')]
+    inputs[0]!.checked = true
+    inputs[0]!.dispatchEvent(new Event('change', { bubbles: true }))
+    // Inside an exam a question waits for «Enviar».
+    expect(exam.querySelector('[data-quiz-result]')?.textContent).toBe('')
+    exam.querySelector<HTMLButtonElement>('[data-quiz-submit]')?.click()
+    expect(exam.querySelector('[data-quiz-score]')?.textContent).toBe('Respondiste bien 1 de 2.')
+    expect(exam.querySelector<HTMLButtonElement>('[data-quiz-retry]')?.hidden).toBe(false)
+  })
+
+  it('adds an exercise to an exam with its title, statement and a question', async () => {
+    const { root, markdown } = await openEditor('{% exam title="Repaso" %}\n{% choice %}\nUno\n\n- [x] A\n{% endchoice %}\n{% endexam %}')
+    root.querySelector<HTMLButtonElement>('.notia-gb-exam__add-exercise')?.click()
+    const exercise = root.querySelector<HTMLElement>('.notia-gb-exercise') as HTMLElement
+    const title = exercise.querySelector<HTMLInputElement>('.notia-gb-exercise__title') as HTMLInputElement
+    title.value = 'Ejercicio 2'
+    title.dispatchEvent(new Event('change'))
+    expect(markdown()).toContain('{% exercise title="Ejercicio 2" %}')
+    expect(markdown()).toContain('{% endexercise %}\n{% endexam %}')
   })
 })

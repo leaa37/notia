@@ -21,6 +21,19 @@ describe('parseSpeechCapabilities', () => {
     })).toMatchObject({ supported: false, platform: 'windows', systemAudioSupported: true })
   })
 
+  it('acepta Linux con captura del audio de la computadora', () => {
+    expect(parseSpeechCapabilities({
+      supported: true,
+      platform: 'linux',
+      architecture: 'x86_64',
+      permission: 'granted',
+      asrModelInstalled: true,
+      diarizationModelInstalled: true,
+      unavailableReason: null,
+      systemAudioSupported: true,
+    })).toMatchObject({ supported: true, platform: 'linux', systemAudioSupported: true })
+  })
+
   it('rechaza estados de permiso desconocidos', () => {
     expect(() => parseSpeechCapabilities({
       supported: true,

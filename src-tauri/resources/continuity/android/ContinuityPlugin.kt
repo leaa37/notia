@@ -10,10 +10,14 @@ import android.app.Service
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -26,7 +30,9 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import app.tauri.annotation.Command
+import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
+import app.tauri.plugin.Channel
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
@@ -49,12 +55,140 @@ import java.util.concurrent.atomic.AtomicInteger
  * what it says; this only shows it.
  *
  * It also keeps the interface clear of the system bars (`load`).
+ *
+ * It reports the system's events to Rust through the channel of
+ * `watchSystem`: the network coming and going, the window coming to the
+ * front or leaving it, and memory running short. Rust decides what to do.
+ *
+ * `setResident` keeps a foreground service while the person wants Notia
+ * running in the background («Mantener Notia activo en segundo plano»), so
+ * the process, its open databases and the sync survive the window closing.
  */
 @TauriPlugin
 class ContinuityPlugin(private val activity: Activity) : Plugin(activity) {
 
+    private var systemEvents: Channel? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var memoryCallback: ComponentCallbacks2? = null
+
     override fun load(webView: WebView) {
         keepContentClearOfSystemBars()
+        // The renderer keeps its priority only while the window is visible,
+        // so a hidden WebView never competes with the backend.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    @Command
+    fun watchSystem(invoke: Invoke) {
+        val channel = try {
+            invoke.parseArgs(SystemEventsArgs::class.java).onEvent
+        } catch (_: Exception) {
+            invoke.resolve(JSObject().put("ok", false).put("error", "El canal de eventos no es válido."))
+            return
+        }
+        systemEvents = channel
+        watchNetwork()
+        watchMemory()
+        invoke.resolve(JSObject().put("ok", true))
+    }
+
+    private fun report(type: String, fill: JSObject.() -> Unit = {}) {
+        val channel = systemEvents ?: return
+        try {
+            channel.send(JSObject().put("type", type).apply(fill))
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun watchNetwork() {
+        if (networkCallback != null || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            return
+        }
+        try {
+            val manager = activity.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    report("network") { put("available", true) }
+                }
+
+                override fun onLost(network: Network) {
+                    report("network") { put("available", false) }
+                }
+            }
+            manager.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun watchMemory() {
+        if (memoryCallback != null) {
+            return
+        }
+        val callback = object : ComponentCallbacks2 {
+            override fun onTrimMemory(level: Int) {
+                report("trimMemory") { put("level", level) }
+            }
+
+            override fun onConfigurationChanged(newConfig: Configuration) {}
+
+            @Deprecated("Deprecated in Java")
+            override fun onLowMemory() {
+                report("trimMemory") { put("level", ComponentCallbacks2.TRIM_MEMORY_COMPLETE) }
+            }
+        }
+        activity.applicationContext.registerComponentCallbacks(callback)
+        memoryCallback = callback
+    }
+
+    private fun stopWatching() {
+        try {
+            networkCallback?.let {
+                val manager = activity.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                manager.unregisterNetworkCallback(it)
+            }
+        } catch (_: Exception) {
+        }
+        networkCallback = null
+        memoryCallback?.let { activity.applicationContext.unregisterComponentCallbacks(it) }
+        memoryCallback = null
+        systemEvents = null
+    }
+
+    override fun onResume() {
+        report("foreground")
+    }
+
+    override fun onPause() {
+        report("background")
+    }
+
+    @Command
+    fun setResident(invoke: Invoke) {
+        try {
+            val enabled = invoke.getArgs().optBoolean("enabled", false)
+            if (enabled && !resident.getAndSet(true)) {
+                if (activeWork.incrementAndGet() == 1) {
+                    startForegroundService("dataSync")
+                }
+            } else if (!enabled && resident.getAndSet(false)) {
+                val token = activeWork.updateAndGet { current -> if (current <= 0) 0 else current - 1 }
+                if (token == 0 && inForeground.get()) {
+                    stopService()
+                }
+            }
+            invoke.resolve(JSObject().put("ok", true).put("activeWork", activeWork.get()))
+        } catch (error: SecurityException) {
+            resident.set(false)
+            invoke.resolve(JSObject().put("ok", false).put("error", "El sistema rechazó el servicio en primer plano: ${error.message}"))
+        } catch (error: Exception) {
+            invoke.resolve(JSObject().put("ok", false).put("error", error.message ?: "No se pudo mantener Notia activo."))
+        }
     }
 
     /**
@@ -232,6 +366,17 @@ class ContinuityPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    /**
+     * Asks once for the permission to show notifications (Android 13+). In
+     * the backend's own process Rust sends this call to the window, which
+     * can show the dialog.
+     */
+    @Command
+    fun askNotifications(invoke: Invoke) {
+        askNotificationPermission()
+        invoke.resolve(JSObject().put("ok", true))
+    }
+
     @Command
     fun clearConnectionStatus(invoke: Invoke) {
         cancelConnectionStatus()
@@ -240,7 +385,8 @@ class ContinuityPlugin(private val activity: Activity) : Plugin(activity) {
 
     /** The notification lives while the app is open, not after it closes. */
     override fun onDestroy() {
-        if (!activity.isChangingConfigurations) {
+        stopWatching()
+        if (!activity.isChangingConfigurations && !resident.get()) {
             cancelConnectionStatus()
         }
         super.onDestroy()
@@ -284,7 +430,7 @@ class ContinuityPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     private fun startForegroundService(workKind: String) {
-        val intent = Intent(activity, ContinuityService::class.java)
+        val intent = Intent(activity, foregroundService)
         intent.putExtra(EXTRA_WORK_KIND, workKind)
         inForeground.set(false)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -295,10 +441,12 @@ class ContinuityPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     private fun stopService() {
-        activity.stopService(Intent(activity, ContinuityService::class.java))
+        activity.stopService(Intent(activity, foregroundService))
     }
 
-    class ContinuityService : Service() {
+    // Open: the backend's own process (`NotiaBackendService`) holds its
+    // foreground with the same rules.
+    open class ContinuityService : Service() {
         override fun onBind(intent: Intent?): IBinder? = null
 
         override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -322,7 +470,8 @@ class ContinuityPlugin(private val activity: Activity) : Plugin(activity) {
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelfResult(startId)
             }
-            return START_NOT_STICKY
+            // Resident: the system brings the service back if it had to stop it.
+            return if (resident.get()) START_STICKY else START_NOT_STICKY
         }
 
         override fun onDestroy() {
@@ -347,10 +496,10 @@ class ContinuityPlugin(private val activity: Activity) : Plugin(activity) {
                 channel.setShowBadge(false)
                 manager.createNotificationChannel(channel)
             }
-            val text = if (workKind == "microphone") {
-                "Transcribiendo audio en segundo plano."
-            } else {
-                "Procesando una solicitud en segundo plano."
+            val text = when {
+                workKind == "microphone" -> "Transcribiendo audio en segundo plano."
+                resident.get() -> "Notia sigue activo para abrir al instante y sincronizar."
+                else -> "Procesando una solicitud en segundo plano."
             }
             val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 Notification.Builder(this, CHANNEL_ID)
@@ -384,8 +533,20 @@ class ContinuityPlugin(private val activity: Activity) : Plugin(activity) {
         // Shared with the service, which outlives the plugin's calls.
         val activeWork = AtomicInteger(0)
         val inForeground = AtomicBoolean(false)
+        // «Mantener Notia activo»: holds one unit of `activeWork` while on.
+        val resident = AtomicBoolean(false)
         val notificationsAsked = AtomicBoolean(false)
+        // The service whose foreground keeps the backend alive: this one in
+        // the window's process, `NotiaBackendService` in the backend's own.
+        @Volatile
+        var foregroundService: Class<out Service> = ContinuityService::class.java
     }
+}
+
+// Public and `@InvokeArg`: Tauri's R8 rules keep it (see `StreamChannelArgs`).
+@InvokeArg
+class SystemEventsArgs {
+    lateinit var onEvent: Channel
 }
 
 private data class SecretArgs(val text: String, val clearAfterMs: Long)

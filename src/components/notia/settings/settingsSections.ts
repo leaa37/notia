@@ -10,6 +10,7 @@ import {
   Mic,
   PanelRight,
   PenLine,
+  Search,
   Send,
   Shield,
   Sparkles,
@@ -19,15 +20,15 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 
-export type SettingsSection = 'General' | 'Contextos' | 'Clima' | 'Roles' | 'Usuarios' | 'Panel desplegable' | 'InkMath' | 'IA' | 'Imágenes' | 'Voz' | 'Telegram' | 'WhatsApp' | 'Webhook' | 'Cuentas asociadas' | 'Finanzas' | 'Backups' | 'Publicar'
+export type SettingsSection = 'General' | 'Contextos' | 'Clima' | 'Roles' | 'Usuarios' | 'Panel desplegable' | 'InkMath' | 'IA' | 'Búsqueda web' | 'Imágenes' | 'Voz' | 'Telegram' | 'WhatsApp' | 'Webhook' | 'Cuentas asociadas' | 'Finanzas' | 'Backups' | 'Publicar'
 
-export const SETTINGS_SECTIONS: SettingsSection[] = ['General', 'Contextos', 'Clima', 'Roles', 'Usuarios', 'Panel desplegable', 'InkMath', 'IA', 'Imágenes', 'Voz', 'Telegram', 'WhatsApp', 'Webhook', 'Cuentas asociadas', 'Finanzas', 'Backups', 'Publicar']
+export const SETTINGS_SECTIONS: SettingsSection[] = ['General', 'Contextos', 'Clima', 'Roles', 'Usuarios', 'Panel desplegable', 'InkMath', 'IA', 'Búsqueda web', 'Imágenes', 'Voz', 'Telegram', 'WhatsApp', 'Webhook', 'Cuentas asociadas', 'Finanzas', 'Backups', 'Publicar']
 
 export const SETTINGS_GROUPS: Array<{ label: string; sections: SettingsSection[] }> = [
   { label: 'Biblioteca', sections: ['General', 'Contextos', 'Clima'] },
   { label: 'Acceso', sections: ['Usuarios', 'Roles'] },
   { label: 'Editor', sections: ['Panel desplegable', 'InkMath'] },
-  { label: 'Integraciones', sections: ['IA', 'Imágenes', 'Voz', 'Telegram', 'WhatsApp', 'Webhook', 'Cuentas asociadas'] },
+  { label: 'Integraciones', sections: ['IA', 'Búsqueda web', 'Imágenes', 'Voz', 'Telegram', 'WhatsApp', 'Webhook', 'Cuentas asociadas'] },
   { label: 'Datos', sections: ['Backups', 'Publicar', 'Finanzas'] },
 ]
 
@@ -39,14 +40,15 @@ interface SettingsSectionMeta {
 }
 
 export const SETTINGS_SECTION_META: Record<SettingsSection, SettingsSectionMeta> = {
-  General: { description: 'Versión, dispositivo y biblioteca activa.', icon: Info, keywords: 'version plataforma' },
+  General: { description: 'Versión, dispositivo y biblioteca activa.', icon: Info, keywords: 'version plataforma ubicacion gps mapa telefono celular dispositivo' },
   Contextos: { description: 'Etiquetas que cada nota declara en su propiedad contexto. El color se usa en Graph View.', icon: Tag, keywords: 'tags color etiqueta' },
   Clima: { description: 'Lugar del pronóstico del Inicio y del asistente.', icon: CloudSun, keywords: 'tiempo pronostico ciudad lugar temperatura open-meteo' },
   Usuarios: { description: 'Quién entra a la biblioteca activa, con qué rol y qué contextos ve.', icon: Users, keywords: 'contraseña password permisos' },
   Roles: { description: 'Roles disponibles en la biblioteca activa.', icon: Shield, keywords: 'owner family guest' },
   'Panel desplegable': { description: 'Cada cuánto el panel busca cambios en la biblioteca.', icon: PanelRight, keywords: 'explorador chequeo cooldown refresco' },
-  InkMath: { description: 'Reconocimiento de fórmulas manuscritas con Ollama.', icon: PenLine, keywords: 'ocr debounce formula' },
-  IA: { description: 'Conexión con Ollama, modelo y cómo informa su progreso el agente.', icon: Sparkles, keywords: 'ollama api key modelo thinking host' },
+  InkMath: { description: 'Reconocimiento de fórmulas manuscritas con la IA.', icon: PenLine, keywords: 'ocr debounce formula' },
+  IA: { description: 'Conexión con Ollama u OpenCode Go, modelos y cómo informa su progreso el agente.', icon: Sparkles, keywords: 'ollama opencode go api key modelo thinking host proveedor uso plan limite' },
+  'Búsqueda web': { description: 'Con qué busca el asistente en internet: Ollama o un servidor SearXNG propio.', icon: Search, keywords: 'ollama searxng internet buscador host puerto web search' },
   'Imágenes': { description: 'Modelo local con el que el asistente genera y edita imágenes.', icon: ImageIcon, keywords: 'imagen foto dibujo qwen image generar editar gpu modelo descargar' },
   Voz: { description: 'Reconocimiento y síntesis de voz locales.', icon: Mic, keywords: 'dictado whisper qwen tts idioma' },
   Telegram: { description: 'Bot de esta biblioteca y usuarios vinculados.', icon: Send, keywords: 'bot token' },

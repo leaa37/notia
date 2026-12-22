@@ -1,4 +1,4 @@
-#![cfg(any(target_os = "windows", target_os = "android"))]
+#![cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 
 //! LocalAgreement-2 (Macháček, Dabre and Bojar, 2023; `whisper_streaming`).
 //! The audio of the utterance in progress is decoded again and again from its

@@ -315,14 +315,15 @@ fn read_items(documents: &Documents<'_>, path: &str) -> Result<(Option<String>, 
     Ok((current, items))
 }
 
-/// Writes the empty thoughts, biography, talk, people and improvements
-/// files that are missing. Returns the paths it wrote.
+/// Writes the empty thoughts, biography, talk, people, words and
+/// improvements files that are missing. Returns the paths it wrote.
 fn write_missing_lists(documents: &Documents<'_>) -> Result<Vec<&'static str>, BackendError> {
     let empty = [
         (workspace::THOUGHTS_PATH, workspace::render_thoughts(&[])),
         (workspace::BIOGRAPHY_PATH, workspace::Biography::default().render()),
         (workspace::TALK.path, workspace::TALK.render(&[])),
         (workspace::PEOPLE.path, workspace::PEOPLE.render(&[])),
+        (workspace::WORDS.path, workspace::WORDS.render(&[])),
         (workspace::IMPROVE_PATH, workspace::render_improvements(&[])),
     ];
     let mut written = Vec::new();
@@ -334,6 +335,9 @@ fn write_missing_lists(documents: &Documents<'_>) -> Result<Vec<&'static str>, B
     }
     if crate::agent_scripts::ensure_readme(documents)? {
         written.push(crate::backend::agent_scripts::README_PATH);
+    }
+    if crate::workflows::ensure_readme(documents)? {
+        written.push(crate::backend::workflows::README_PATH);
     }
     Ok(written)
 }
@@ -378,6 +382,19 @@ pub(crate) fn append_improvement(
     })
 }
 
+/// The block of `words.md` every AI pass over a transcription of
+/// `library_id` carries; `None` without corrections or when the file
+/// cannot be read (the pass goes on without it).
+pub(crate) fn transcription_words(app: &AppHandle, library_id: &str) -> Option<String> {
+    match with_documents(app, library_id, |documents| documents.read(workspace::WORDS.path)) {
+        Ok(text) => text.as_deref().map(workspace::document_body).and_then(workspace::transcription_words),
+        Err(error) => {
+            log::warn!("[notia:memory] no se pudieron leer las palabras de la transcripción: {:?}", error.code);
+            None
+        }
+    }
+}
+
 /// The entries of `improve.md`, oldest first: only the reflection reads
 /// them, so it does not note one again.
 pub(crate) fn improvements(app: &AppHandle, library_id: &str) -> Result<Vec<String>, BackendError> {
@@ -386,7 +403,7 @@ pub(crate) fn improvements(app: &AppHandle, library_id: &str) -> Result<Vec<Stri
 }
 
 /// Creates `thoughts.md`, `biography.md`, `talk.md`, `people.md`,
-/// `improve.md` and the guide of `.agent/scripts` again when they are
+/// `words.md`, `improve.md` and the guide of `.agent/scripts` again when they are
 /// missing (deleted or never made). Unlike the session preparation, it
 /// looks at the files every time. Returns the paths it wrote.
 pub(crate) fn ensure_agent_list_files(app: &AppHandle, library_id: &str) -> Result<Vec<&'static str>, BackendError> {
@@ -420,6 +437,7 @@ struct AgentFileTexts {
     thoughts: Option<String>,
     talk: Option<String>,
     people: Option<String>,
+    words: Option<String>,
     biography: Option<String>,
 }
 
@@ -430,6 +448,7 @@ fn read_agent_files(documents: &Documents<'_>) -> Result<(AgentFileTexts, AgentF
         thoughts: documents.read(workspace::THOUGHTS_PATH)?,
         talk: documents.read(workspace::TALK.path)?,
         people: documents.read(workspace::PEOPLE.path)?,
+        words: documents.read(workspace::WORDS.path)?,
         biography: documents.read(workspace::BIOGRAPHY_PATH)?,
     };
     let body = |text: &Option<String>| text.as_deref().map(workspace::document_body).unwrap_or("").to_string();
@@ -439,6 +458,7 @@ fn read_agent_files(documents: &Documents<'_>) -> Result<(AgentFileTexts, AgentF
         thoughts: workspace::parse_memory_items(&body(&texts.thoughts)),
         talk: workspace::parse_memory_items(&body(&texts.talk)),
         people: workspace::parse_memory_items(&body(&texts.people)),
+        words: workspace::parse_memory_items(&body(&texts.words)),
         biography: workspace::Biography::parse(&body(&texts.biography)),
     };
     Ok((texts, files))
@@ -493,6 +513,9 @@ pub(crate) fn replace_agent_files_if_unchanged(
                 if lists.people != saved.people {
                     write(workspace::PEOPLE.path, &texts.people, workspace::PEOPLE.render(&lists.people))?;
                 }
+                if lists.words != saved.words {
+                    write(workspace::WORDS.path, &texts.words, workspace::WORDS.render(&lists.words))?;
+                }
             }
             if let Some(story) = &organization.biography {
                 let told = workspace::Biography { story: story.clone(), notes: Vec::new() };
@@ -508,7 +531,8 @@ pub(crate) fn replace_agent_files_if_unchanged(
 /// with the current default block, the memory, thoughts, talk and people
 /// as clean deduplicated lists, and the biography's story and facts to
 /// tell, each with its version marker and the confidential context. A line
-/// of `people.md` takes its `Nombre — quién es` form when it has one.
+/// of `people.md` takes its `Nombre — quién es` form when it has one, and
+/// one of `words.md` its `oído → correcto` form, one per misheard phrase.
 /// Returns how many files it rewrote.
 pub(crate) fn normalize_agent_files(app: &AppHandle, library_id: &str) -> Result<usize, BackendError> {
     ensure_workspace(app, library_id)?;
@@ -523,6 +547,7 @@ pub(crate) fn normalize_agent_files(app: &AppHandle, library_id: &str) -> Result
                 .map(|line| workspace::parse_person_entry(&line).unwrap_or(line))
                 .collect::<Vec<_>>(),
         ),
+        workspace::WORDS_PATH => workspace::WORDS.render(&workspace::dedupe_words(workspace::parse_memory_items(body))),
         _ => workspace::TALK.render(&workspace::parse_memory_items(body)),
     };
     let comparable = |text: &str| text.replace("\r\n", "\n").trim().to_string();
@@ -536,6 +561,7 @@ pub(crate) fn normalize_agent_files(app: &AppHandle, library_id: &str) -> Result
                 workspace::BIOGRAPHY_PATH,
                 workspace::TALK.path,
                 workspace::PEOPLE.path,
+                workspace::WORDS.path,
             ] {
                 let Some(current) = documents.read(path)? else { continue };
                 let next = workspace::with_system_context(&canonical(path, workspace::document_body(&current)));
@@ -638,6 +664,23 @@ fn append_list_locked(
     })
 }
 
+/// Adds a correction to `words.md`; one for a phrase already there takes its
+/// place, so the latest correction wins.
+fn append_word_locked(app: &AppHandle, library_id: &str, entry: &str) -> Result<Appended, BackendError> {
+    with_documents(app, library_id, |documents| {
+        let (current, words) = read_items(documents, workspace::WORDS.path)?;
+        let next = workspace::dedupe_words(words.iter().cloned().chain([entry.to_string()]));
+        if next == words {
+            return Ok(Appended::Changed(false));
+        }
+        if !workspace::WORDS.limit.fits(&next) {
+            return Ok(Appended::Full);
+        }
+        documents.write(workspace::WORDS.path, current.as_deref(), &workspace::with_system_context(&workspace::WORDS.render(&next)))?;
+        Ok(Appended::Changed(true))
+    })
+}
+
 fn append_rule_locked(app: &AppHandle, library_id: &str, rule: &str) -> Result<Appended, BackendError> {
     with_documents(app, library_id, |documents| {
         let current = documents.read(workspace::RULES_PATH)?;
@@ -652,8 +695,9 @@ fn append_rule_locked(app: &AppHandle, library_id: &str, rule: &str) -> Result<A
 }
 
 /// Persists a rule, memory, thought, part of the biography, trait of the
-/// person's way of talking or person requested by the agent tool (a person
-/// arrives as its `Nombre — quién es` line), with the same
+/// person's way of talking, person or misheard word requested by the agent
+/// tool (a person arrives as its `Nombre — quién es` line, a word as its
+/// `oído → correcto` line), with the same
 /// format the interface reads. A thought is dated here. A full file is
 /// organized by the model, together with the other agent files, before
 /// adding. Returns whether the file changed.
@@ -679,8 +723,9 @@ pub(crate) fn append_agent_item(app: &AppHandle, library_id: &str, kind: AgentIt
         AgentItem::Thought => {
             let stamped = workspace::stamp_thought(&crate::local_time::thought_stamp(), &value).ok_or_else(|| {
                 BackendError::invalid_input(format!(
-                    "Un pensamiento debe ser una oración breve de hasta {} caracteres.",
-                    workspace::MAX_THOUGHT_CHARS
+                    "Un pensamiento debe ser una oración breve de hasta {} caracteres y este tiene {}: resumilo y guardalo de nuevo.",
+                    workspace::MAX_THOUGHT_CHARS,
+                    value.chars().count()
                 ))
             })?;
             with_workspace_lock(app, || append_thought_locked(app, library_id, &stamped))
@@ -728,6 +773,20 @@ pub(crate) fn append_agent_item(app: &AppHandle, library_id: &str, kind: AgentIt
                 "El archivo de personas está lleno y no se pudo reorganizar. Probá de nuevo más tarde.",
             )
         }
+        AgentItem::Word => {
+            let entry = workspace::parse_word_entry(&value).ok_or_else(|| {
+                BackendError::invalid_input(format!(
+                    "Indicá lo que se oyó y cómo se escribe, distintos y de hasta {} caracteres cada uno.",
+                    workspace::MAX_WORD_CHARS
+                ))
+            })?;
+            append_bounded(
+                app,
+                || append_word_locked(app, library_id, &entry),
+                || crate::agent_knowledge::organize_now(app, library_id),
+                "El archivo de palabras está lleno y no se pudo reorganizar. Probá de nuevo más tarde.",
+            )
+        }
     }
 }
 
@@ -740,4 +799,6 @@ pub(crate) enum AgentItem {
     Talk,
     /// A `Nombre — quién es` line of `people.md`.
     Person,
+    /// An `oído → correcto` line of `words.md`.
+    Word,
 }

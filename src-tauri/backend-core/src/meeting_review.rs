@@ -1,9 +1,10 @@
 //! The AI review of a finished meeting, run on its own once the speakers are
-//! separated: first the transcript is cleaned up (misheard words fixed,
-//! filler words, repetitions and false starts removed, each turn put in
-//! order), then the speakers the conversation names get their names (someone
-//! called on who answers next, a self-introduction). Each step keeps the
-//! segments and who said them; a step that fails leaves the meeting as it was.
+//! separated: first the speakers the conversation names get their names
+//! (someone called on who answers next, a self-introduction), in one short
+//! call; then the transcript is cleaned up (misheard words fixed, filler
+//! words, repetitions and false starts removed, each turn put in order), one
+//! call per `CLEANUP_BATCH_CHARS`. Each step keeps the segments and who said
+//! them; a step that fails leaves the meeting as it was.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

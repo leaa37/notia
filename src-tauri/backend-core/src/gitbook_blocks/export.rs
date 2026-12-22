@@ -360,7 +360,17 @@ impl Expander<'_> {
             }
             "tabs" | "endtabs" | "endtab" | "columns" | "endcolumns" | "column" | "endcolumn" | "endstep" | "updates"
             | "endupdates" | "endupdate" | "endcode" | "endprompt" | "endif" | "content-ref" | "endcontent-ref"
-            | "endfile" | "endembed" => output.push(""),
+            | "endfile" | "endembed" | "spoiler" | "endspoiler" | "multicode" | "endmulticode" | "endide" | "endvariant" | "choice" | "endchoice" | "endexam" | "endexercise" => output.push(""),
+            "variant" => {
+                if let Some(title) = attribute(arguments, "title").filter(|title| !title.trim().is_empty()) {
+                    output.block(&format!("**{}**", escape_markdown(title.trim())));
+                }
+            }
+            "ide" | "exam" | "exercise" => {
+                if let Some(title) = attribute(arguments, "title").filter(|title| !title.trim().is_empty()) {
+                    output.block(&format!("**{}**", escape_markdown(title.trim())));
+                }
+            }
             // Tags Notia does not know stay as they were written.
             _ => output.push(raw),
         }
@@ -512,6 +522,34 @@ mod tests {
     fn writes_hints_as_labelled_quotes_and_keeps_code() {
         let expanded = expand("{% hint style=\"warning\" %}\nCuidado\n```\n{% endhint %}\n```\n{% endhint %}\n\nFuera");
         assert_eq!(expanded, "\n> **Advertencia**\n>\n> Cuidado\n> ```\n> {% endhint %}\n> ```\n\n\nFuera");
+    }
+
+    #[test]
+    fn shows_a_spoiler_as_its_content() {
+        assert_eq!(expand("{% spoiler %}\nEl final\n{% endspoiler %}\nFuera"), "\nEl final\n\nFuera");
+    }
+
+    #[test]
+    fn an_ide_shows_its_title_and_each_file_with_its_path() {
+        let expanded = expand("{% ide title=\"Ejemplo\" %}\n{% variant title=\"Java\" %}\n{% code title=\"src/Main.java\" %}\n```java\nclass Main {}\n```\n{% endcode %}\n{% endvariant %}\n{% endide %}");
+        for expected in ["**Ejemplo**", "**Java**", "**src/Main.java**", "```java\nclass Main {}\n```"] {
+            assert!(expanded.contains(expected), "{expected} in {expanded}");
+        }
+        assert!(!expanded.contains("{%"));
+    }
+
+    #[test]
+    fn a_question_shows_its_options_with_the_right_ones_marked() {
+        let text = expand("{% exam title=\"Repaso\" %}\n{% exercise title=\"Ejercicio 1\" %}\nEnunciado.\n\n{% choice feedback=\"false\" %}\n¿Cuál?\n\n- [ ] uno\n- [x] dos\n{% endchoice %}\n{% endexercise %}\n{% endexam %}");
+        assert!(text.contains("**Repaso**"));
+        assert!(text.contains("**Ejercicio 1**\n\nEnunciado."));
+        assert!(text.contains("¿Cuál?\n\n- [ ] uno\n- [x] dos"));
+        assert!(!text.contains("{%"));
+    }
+
+    #[test]
+    fn shows_every_language_of_a_multicode() {
+        assert_eq!(expand("{% multicode %}\n```c\nint x;\n```\n{% endmulticode %}"), "\n```c\nint x;\n```\n");
     }
 
     #[test]

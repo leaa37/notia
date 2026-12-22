@@ -14,6 +14,7 @@ export type WorkspaceAiView =
   | 'routine'
   | 'ai-actions'
   | 'ai-tasks'
+  | 'workflows'
   | 'recipes'
   | 'health'
   | 'gym'

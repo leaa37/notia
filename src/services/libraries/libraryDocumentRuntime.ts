@@ -34,6 +34,9 @@ export interface WriteLibraryFileResult {
   content?: string
   /** Places where both changed the same lines; both versions stayed. */
   mergeConflicts?: number
+  /** With a merge, the revision of the text sent (the file never had it):
+   * the next save starts from that text when the person kept typing. */
+  sentRevision?: string
   conflict?: {
     kind: 'revision'
     expectedRevision: string

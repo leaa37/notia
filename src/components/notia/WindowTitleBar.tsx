@@ -1,13 +1,16 @@
-import { memo, useCallback, useEffect, useRef, useState, type ComponentType, type MouseEvent } from 'react'
-import { ChevronLeft, ChevronRight, Moon, PanelLeft, PanelRight, Sun, X } from 'lucide-react'
+import { memo, useCallback, useEffect, useRef, useState, type ComponentType, type DragEvent, type MouseEvent } from 'react'
+import { AppWindow, ChevronLeft, ChevronRight, Combine, PanelLeft, PanelRight, X } from 'lucide-react'
 import { startWindowDragging, startWindowDraggingWithRestore } from '../../services/window/windowRuntime'
 import type { NotiaIconAction } from '../../types/notia'
 import { NotiaButton } from '../common/NotiaButton'
 import { useAppSelector } from '../../store/hooks'
-import { selectIsSidebarOpen, selectIsRightChatPanelOpen } from '../../features/ui/uiSelectors'
+import { selectIsSidebarOpen, selectIsRightChatPanelOpen, selectIsForeignTabDragActive, selectWindowTabsMode } from '../../features/ui/uiSelectors'
 import { selectTheme } from '../../features/preferences/preferencesSelectors'
+import { nextThemeLabel } from '../../services/preferences/themeStorage'
+import { NextThemeIcon } from '../common/NextThemeIcon'
 import { selectActiveTabPath, selectTitleBarTabs } from '../../features/documents/documentsSelectors'
 import { useNotiaAction } from '../../context/notiaActions/useNotiaAction'
+import { WINDOW_TAB_DRAG_TYPE } from '../../services/window/windowTabsRuntime'
 
 interface WindowTitleBarProps {
   tabIcon: ComponentType<{ size?: number; strokeWidth?: number }>
@@ -25,6 +28,10 @@ function WindowTitleBarComponent({
   const isSidebarOpen = useAppSelector(selectIsSidebarOpen)
   const theme = useAppSelector(selectTheme)
   const isRightPanelOpen = useAppSelector(selectIsRightChatPanelOpen)
+  const windowTabsMode = useAppSelector(selectWindowTabsMode)
+  const isForeignTabDragActive = useAppSelector(selectIsForeignTabDragActive)
+  const canMoveTabs = windowTabsMode !== 'unavailable'
+  const [isTabDropHover, setIsTabDropHover] = useState(false)
 
   const onActivateTab = useNotiaAction('activateTab')
   const onCloseTab = useNotiaAction('closeTab')
@@ -32,6 +39,11 @@ function WindowTitleBarComponent({
   const onToggleTheme = useNotiaAction('toggleTheme')
   const onToggleRightPanel = useNotiaAction('toggleRightChatPanel')
   const onWindowAction = useNotiaAction('windowAction')
+  const onTabDragStart = useNotiaAction('tabDragStart')
+  const onTabDragEnd = useNotiaAction('tabDragEnd')
+  const onTabDrop = useNotiaAction('tabDrop')
+  const onDetachActiveTab = useNotiaAction('detachActiveTab')
+  const onMergeWithMainWindow = useNotiaAction('mergeWithMainWindow')
 
   const DRAG_START_DELAY_MS = 170
   const DRAG_MOVE_THRESHOLD_PX = 8
@@ -44,8 +56,7 @@ function WindowTitleBarComponent({
   const [isTabsOverflowing, setIsTabsOverflowing] = useState(false)
   const [canScrollLeft, setCanScrollLeft] = useState(false)
   const [canScrollRight, setCanScrollRight] = useState(false)
-  const ThemeIcon = theme === 'dark' ? Sun : Moon
-  const themeLabel = theme === 'dark' ? 'Cambiar a tema claro' : 'Cambiar a tema oscuro'
+  const themeLabel = nextThemeLabel(theme)
   const sidebarLabel = isSidebarOpen ? 'Ocultar explorador' : 'Mostrar explorador'
   const rightPanelLabel = isRightPanelOpen ? 'Ocultar asistente' : 'Mostrar asistente'
   const blockingSelector =
@@ -212,6 +223,41 @@ function WindowTitleBarComponent({
     onWindowAction('maximize')
   }
 
+  useEffect(() => {
+    if (!isForeignTabDragActive) setIsTabDropHover(false)
+  }, [isForeignTabDragActive])
+
+  const handleTabDragStart = (event: DragEvent<HTMLDivElement>, tabPath: string) => {
+    cancelPendingWindowDrag()
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData(WINDOW_TAB_DRAG_TYPE, tabPath)
+    onTabDragStart(tabPath)
+  }
+
+  const handleTabDragEnd = (event: DragEvent<HTMLDivElement>) => {
+    onTabDragEnd({ clientX: event.clientX, clientY: event.clientY, screenX: event.screenX, screenY: event.screenY })
+  }
+
+  // The tab bar takes a tab dragged from another window.
+  const handleTabBarDragOver = (event: DragEvent<HTMLElement>) => {
+    if (!isForeignTabDragActive) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'move'
+    setIsTabDropHover(true)
+  }
+
+  const handleTabBarDragLeave = (event: DragEvent<HTMLElement>) => {
+    if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return
+    setIsTabDropHover(false)
+  }
+
+  const handleTabBarDrop = (event: DragEvent<HTMLElement>) => {
+    if (!isForeignTabDragActive) return
+    event.preventDefault()
+    setIsTabDropHover(false)
+    onTabDrop()
+  }
+
   const handleScrollTabs = (direction: 'left' | 'right') => {
     const tabsScrollElement = tabsScrollRef.current
     if (!tabsScrollElement) {
@@ -227,12 +273,15 @@ function WindowTitleBarComponent({
 
   return (
     <header
-      className="notia-titlebar"
+      className={`notia-titlebar ${isTabDropHover ? 'notia-titlebar--tab-drop' : ''}`}
       onMouseDown={handleTitlebarMouseDown}
       onMouseMove={handleTitlebarMouseMove}
       onMouseUp={cancelPendingWindowDrag}
       onMouseLeave={cancelPendingWindowDrag}
       onDoubleClick={handleTitlebarDoubleClick}
+      onDragOver={canMoveTabs ? handleTabBarDragOver : undefined}
+      onDragLeave={canMoveTabs ? handleTabBarDragLeave : undefined}
+      onDrop={canMoveTabs ? handleTabBarDrop : undefined}
       data-notia-prevent-menu-close
     >
       <div className="notia-titlebar-main" data-notia-prevent-menu-close>
@@ -266,6 +315,9 @@ function WindowTitleBarComponent({
                     }}
                     className={`notia-tab ${isActive ? 'notia-tab--active' : ''}`}
                     aria-current={isActive ? 'page' : undefined}
+                    draggable={canMoveTabs}
+                    onDragStart={canMoveTabs ? (event) => handleTabDragStart(event, tab.path) : undefined}
+                    onDragEnd={canMoveTabs ? handleTabDragEnd : undefined}
                     data-notia-prevent-menu-close
                   >
                     <NotiaButton
@@ -307,6 +359,32 @@ function WindowTitleBarComponent({
         </div>
 
         <div className="notia-titlebar-controls" data-notia-prevent-menu-close>
+          {canMoveTabs ? (
+            <NotiaButton
+              size="icon"
+              variant="ghost"
+              className="notia-titlebar-button"
+              title="Abrir la pestaña en una ventana nueva"
+              aria-label="Abrir la pestaña en una ventana nueva"
+              onClick={onDetachActiveTab}
+              disabled={tabs.length < 2 || !activeTabPath}
+            >
+              <AppWindow size={16} strokeWidth={1.75} />
+            </NotiaButton>
+          ) : null}
+          {windowTabsMode === 'secondary' ? (
+            <NotiaButton
+              size="icon"
+              variant="ghost"
+              className="notia-titlebar-button"
+              title="Unir a la ventana principal"
+              aria-label="Unir las pestañas a la ventana principal"
+              onClick={onMergeWithMainWindow}
+              disabled={tabs.length === 0}
+            >
+              <Combine size={16} strokeWidth={1.75} />
+            </NotiaButton>
+          ) : null}
           <NotiaButton
             size="icon"
             variant="ghost"
@@ -315,7 +393,7 @@ function WindowTitleBarComponent({
             aria-label={themeLabel}
             onClick={onToggleTheme}
           >
-            <ThemeIcon size={16} strokeWidth={1.75} />
+            <NextThemeIcon theme={theme} size={16} strokeWidth={1.75} />
           </NotiaButton>
           <NotiaButton
             size="icon"

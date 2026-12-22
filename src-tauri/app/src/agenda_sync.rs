@@ -46,13 +46,7 @@ pub(crate) fn init() -> crate::host::plugin::TauriPlugin<crate::host::Wry> {
     crate::host::plugin::Builder::new("agenda-google-sync")
         .setup(|app, _api| {
             let app = app.clone();
-            let _ = std::thread::Builder::new().name("notia-agenda-google-sync".into()).spawn(move || {
-                std::thread::sleep(FIRST_SYNC_DELAY);
-                loop {
-                    sync_selected_library(&app);
-                    std::thread::sleep(SYNC_INTERVAL);
-                }
-            });
+            crate::host::async_runtime::every("agenda-google-sync", FIRST_SYNC_DELAY, SYNC_INTERVAL, move || sync_selected_library(&app));
             Ok(())
         })
         .build()

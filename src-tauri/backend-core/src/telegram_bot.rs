@@ -319,14 +319,20 @@ pub fn tool_label(tool: &str) -> &'static str {
         "read_all_task_tickets" | "search_task_tickets" | "get_task_board_summary" => "consultando las tareas",
         "search_web" => "consultando fuentes públicas",
         "get_weather" => "consultando el clima",
+        "list_device_locations" | "get_device_location" => "buscando dónde están tus dispositivos",
+        "request_device_location" => "pidiéndole la ubicación a tus dispositivos",
         "add_agent_thought" => "anotando un pensamiento",
         "add_agent_biography" => "sumando a tu biografía",
         "add_agent_talk" => "anotando cómo hablás",
         "add_agent_person" => "anotando quién es quién",
+        "add_agent_word" => "anotando cómo se escribe una palabra",
         "add_agent_improvement" => "anotando una mejora para Notia",
         "create_ai_task" => "preparando la tarea",
         "list_ai_tasks" | "get_ai_task" => "revisando tus tareas IA",
-        "cancel_ai_task" | "resume_ai_task" | "review_ai_task" | "delete_ai_task" => "preparando el cambio en la tarea",
+        "cancel_ai_task" | "resume_ai_task" | "review_ai_task" | "delete_ai_task" | "pause_ai_task" | "edit_ai_task_step" => {
+            "preparando el cambio en la tarea"
+        }
+        "guide_ai_task" => "pasándole tu indicación a la tarea",
         "wait_ai_task" => "dejando la tarea esperando",
         crate::terminal::TERMINAL_TOOL => "ejecutando un comando en la terminal",
         crate::browser::NAVIGATE_TOOL => "abriendo la página en el navegador",
@@ -338,6 +344,11 @@ pub fn tool_label(tool: &str) -> &'static str {
         crate::agent_scripts::LIST_TOOL => "revisando los scripts de soporte",
         crate::agent_scripts::RUN_TOOL => "corriendo un script de soporte",
         crate::agent_scripts::SAVE_TOOL => "escribiendo un script de soporte",
+        crate::workflows::tools::LIST_TOOL => "revisando los workflows",
+        crate::workflows::tools::GET_TOOL => "leyendo un workflow",
+        crate::workflows::tools::RUN_TOOL => "corriendo un workflow",
+        crate::workflows::tools::SAVE_TOOL => "armando un workflow",
+        crate::workflows::tools::DELETE_TOOL => "borrando un workflow",
         crate::whatsapp::LIST_CHATS_TOOL => "buscando el chat de WhatsApp",
         crate::whatsapp::READ_MESSAGES_TOOL => "leyendo el chat de WhatsApp",
         crate::whatsapp::SEND_MESSAGE_TOOL => "escribiendo por WhatsApp",
@@ -644,9 +655,27 @@ pub fn interrupted_message(count: usize) -> String {
 /// what it is, since the router and the agent both see the attachment.
 pub const DOCUMENT_PROMPT: &str = "[Origen: documento de Telegram sin texto. Mirá su contenido y hacé lo que corresponda: si es un comprobante financiero (ticket de compra, factura o boleta de servicio, recibo de sueldo, resumen de tarjeta de crédito), extraé todos los campos legibles y registralo con la herramienta financiera del tipo detectado, sin duplicar como gasto una factura de servicio; si es la foto de un plato o una comida, registrala con log_meal y photoFromMessage reconstruyendo qué es (nombre, descripción e ingredientes con pesos estimados en gramos): Notia la busca o la crea en Recetas y la carga en Salud; si es otra cosa (por ejemplo, una agenda o un calendario, una tarea o apuntes), usá las herramientas que correspondan o preguntá qué hacer. Si son varios, procesalos todos.]";
 
+/// The request of `count` files sent without text: with several, says how
+/// many and that photos of one same thing are one record.
+pub fn document_prompt(count: usize) -> String {
+    if count < 2 {
+        return DOCUMENT_PROMPT.to_string();
+    }
+    format!(
+        "{DOCUMENT_PROMPT}\n[Llegaron {count} archivos sin texto. Mirá primero si muestran lo mismo (por ejemplo varias fotos de la misma medición de la balanza, del mismo plato o del mismo ticket): eso es un solo registro. Si son cosas distintas, registrá cada una. En la respuesta decí qué viste en cada uno y qué hiciste.]"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn several_files_without_text_say_how_many_came() {
+        assert_eq!(document_prompt(1), DOCUMENT_PROMPT);
+        let several = document_prompt(3);
+        assert!(several.starts_with(DOCUMENT_PROMPT) && several.contains("Llegaron 3 archivos sin texto"), "{several}");
+    }
 
     fn photo(name: &str) -> MessageAttachment {
         MessageAttachment {

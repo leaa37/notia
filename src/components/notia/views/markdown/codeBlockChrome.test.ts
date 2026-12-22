@@ -22,11 +22,28 @@ afterEach(() => {
 })
 
 describe('codeBlockChrome', () => {
+  it('gives SVG blocks the views of a diagram and says which one they are', () => {
+    const block = codeBlock('svg-animated', '<figure class="notia-svg"></figure>')
+    decorateCodeBlocks(document.body, options)
+    expect(block.dataset.notiaKind).toBe('svg')
+    expect(block.dataset.notiaView).toBe('split')
+    expect(block.querySelector('.notia-code-caption')?.textContent).toBe('SVG animado (SMIL)')
+    const preview = Array.from(block.querySelectorAll<HTMLButtonElement>('.notia-code-segment')).find((option) => option.textContent === 'Vista')
+    preview?.click()
+    expect(block.dataset.notiaView).toBe('preview')
+    const still = codeBlock('svg')
+    decorateCodeBlocks(document.body, options)
+    expect(still.querySelector('.notia-code-caption')?.textContent).toBe('SVG estático')
+    expect(still.querySelector('.notia-code-toggles')).toBeNull()
+  })
+
   it('tells code, formulas and diagrams apart', () => {
     expect(codeBlockKind(codeBlock('javascript'), options.isMathLanguage)).toBe('code')
     expect(codeBlockKind(codeBlock('LaTeX'), options.isMathLanguage)).toBe('latex')
     expect(codeBlockKind(codeBlock('mermaid', '<div class="notia-mermaid-inline-host"></div>'), options.isMathLanguage)).toBe('mermaid')
     expect(codeBlockKind(codeBlock('xgraph', '<div class="notia-xgraph-host"></div>'), options.isMathLanguage)).toBe('xgraph')
+    expect(codeBlockKind(codeBlock('svg'), options.isMathLanguage)).toBe('svg')
+    expect(codeBlockKind(codeBlock('svg-animated'), options.isMathLanguage)).toBe('svg')
   })
 
   it('gives code «Números» and «Ajustar», kept on the block', () => {

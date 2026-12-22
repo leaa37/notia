@@ -106,6 +106,9 @@ pub(crate) fn backend_save_device_preferences(app: AppHandle, preferences: Value
         }
         Ok(())
     })?;
+    if preferences.get("background").is_some() {
+        crate::app_lifecycle::apply_keep_running(&app);
+    }
     Ok(with_page_setup(normalized))
 }
 

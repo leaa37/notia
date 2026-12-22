@@ -3,6 +3,7 @@ import { shallowEqual } from 'react-redux'
 import { Mic, Square } from 'lucide-react'
 import { useAppSelector } from '../../../../store/hooks'
 import { selectAiSettings } from '../../../../features/preferences/preferencesSelectors'
+import { selectActiveLibrary } from '../../../../features/library/librarySelectors'
 import { meetingAiSettings } from '../../../../services/meeting/meetingService'
 import type { MeetingFilter } from '../../../../services/meeting/meetingTypes'
 import { useVoiceTranscription } from '../chat/useVoiceTranscription'
@@ -31,7 +32,11 @@ interface HomeRecordButtonProps {
  */
 export function HomeRecordButton({ onOpenMeeting, phone = false }: HomeRecordButtonProps) {
   const aiPreferences = useAppSelector(selectAiSettings, shallowEqual)
-  const meetingOptions = useMemo(() => ({ liveAnswers: false, settings: meetingAiSettings(aiPreferences) }), [aiPreferences])
+  const libraryId = useAppSelector(selectActiveLibrary)?.id ?? null
+  const meetingOptions = useMemo(
+    () => ({ liveAnswers: false, settings: meetingAiSettings(aiPreferences), libraryId }),
+    [aiPreferences, libraryId],
+  )
   const voice = useVoiceTranscription({
     draft: NO_DRAFT,
     setDraft: ignoreDraft,

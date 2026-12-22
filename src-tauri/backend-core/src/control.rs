@@ -12,14 +12,37 @@ use super::error::{BackendError, BackendErrorCode};
 pub struct RequestControl {
     cancelled: Arc<AtomicBool>,
     deadline: Option<Instant>,
+    /// What the person told the run while it works; the agent reads it at
+    /// the start of its next round (`take_guidance`).
+    guidance: Arc<Mutex<Vec<String>>>,
 }
+
+/// Indications a run keeps waiting for its next round; more are refused.
+pub const MAX_PENDING_GUIDANCE: usize = 8;
 
 impl RequestControl {
     pub fn new(timeout: Option<Duration>) -> Self {
         Self {
             cancelled: Arc::new(AtomicBool::new(false)),
             deadline: timeout.map(|value| Instant::now() + value),
+            guidance: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    /// Leaves an indication of the person for the run's next round; false
+    /// when too many wait already.
+    pub fn push_guidance(&self, text: &str) -> bool {
+        let Ok(mut guidance) = self.guidance.lock() else { return false };
+        if guidance.len() >= MAX_PENDING_GUIDANCE {
+            return false;
+        }
+        guidance.push(text.trim().to_string());
+        true
+    }
+
+    /// The indications that arrived since the last round, oldest first.
+    pub fn take_guidance(&self) -> Vec<String> {
+        self.guidance.lock().map(|mut guidance| std::mem::take(&mut *guidance)).unwrap_or_default()
     }
 
     pub fn cancel(&self) {
@@ -51,6 +74,7 @@ impl RequestControl {
         Self {
             cancelled: Arc::clone(&self.cancelled),
             deadline: Some(self.deadline.map_or(deadline, |current| current.min(deadline))),
+            guidance: Arc::clone(&self.guidance),
         }
     }
 
@@ -131,6 +155,14 @@ impl RequestControlRegistry {
     pub fn cancel(&self, context: &BackendRequestContext) -> Result<bool, BackendError> {
         let control = self.lock()?.remove(&RequestControlKey::new(context));
         Ok(control.map(|control| control.cancel()).is_some())
+    }
+
+    /// Hands an indication of the person to the running request, for its
+    /// next round. Returns `false` when no run is active for this scoped
+    /// request (or it holds too many already).
+    pub fn steer(&self, context: &BackendRequestContext, text: &str) -> Result<bool, BackendError> {
+        let control = self.lock()?.get(&RequestControlKey::new(context)).cloned();
+        Ok(control.is_some_and(|control| control.push_guidance(text)))
     }
 
     pub fn is_running(&self, context: &BackendRequestContext) -> Result<bool, BackendError> {
@@ -219,6 +251,22 @@ mod tests {
         assert_eq!(registry.cancel_library("library-a").expect("cancel"), 1);
         assert!(control.is_cancelled());
         assert!(registry.is_running(&context("library-b", "user-1")).expect("state"));
+    }
+
+    #[test]
+    fn guidance_reaches_only_the_scoped_run_and_is_read_once() {
+        let registry = RequestControlRegistry::default();
+        let control = RequestControl::new(None);
+        registry.register(&context("library-a", "user-1"), control.clone()).expect("register");
+        assert!(!registry.steer(&context("library-a", "user-2"), "ajeno").expect("steer"));
+        assert!(registry.steer(&context("library-a", "user-1"), " usá la planilla nueva ").expect("steer"));
+        let inner = control.with_timeout(Duration::from_secs(5));
+        assert_eq!(inner.take_guidance(), vec!["usá la planilla nueva".to_string()]);
+        assert!(control.take_guidance().is_empty());
+        for _ in 0..super::MAX_PENDING_GUIDANCE {
+            assert!(control.push_guidance("x"));
+        }
+        assert!(!control.push_guidance("de más"));
     }
 
     #[test]

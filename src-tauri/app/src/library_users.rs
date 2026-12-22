@@ -7,11 +7,11 @@ use crate::backend::{AuthorizationPrincipal, BackendError, BackendErrorCode};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::database::{open_existing_library_connection, open_library_connection};
 #[cfg(target_os = "android")]
-use crate::database::{open_mobile_library_connection, sync_mobile_library_connection};
+use crate::database::open_mobile_library_connection;
 use crate::library_registry::{LibraryBindingRegistry, LibraryBindingRoot};
 use crate::user_auth::{hash_password, verify_password};
 
-const OWNER_USER_ID: &str = "user-owner";
+pub(crate) const OWNER_USER_ID: &str = "user-owner";
 const OWNER_ROLE_ID: &str = "role-owner";
 
 #[derive(Debug, Clone, Deserialize)]
@@ -140,7 +140,7 @@ fn storage_error(message: impl Into<String>) -> LibraryDataError {
     error("storage_error", message)
 }
 
-fn open_context(app: &AppHandle, context: &LibraryDatabaseContext) -> CommandResult<Connection> {
+fn open_context(app: &AppHandle, context: &LibraryDatabaseContext) -> CommandResult<crate::database::LibraryConnection> {
     #[cfg(target_os = "android")]
     {
         let uri = context
@@ -176,27 +176,6 @@ fn open_context(app: &AppHandle, context: &LibraryDatabaseContext) -> CommandRes
     }
 }
 
-fn sync_context(app: &AppHandle, context: &LibraryDatabaseContext) -> CommandResult<()> {
-    #[cfg(target_os = "android")]
-    {
-        let uri = context
-            .android_directory_uri
-            .as_deref()
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| {
-                error(
-                    "invalid_library",
-                    "La biblioteca no tiene una URI SAF válida.",
-                )
-            })?;
-        sync_mobile_library_connection(app, uri).map_err(storage_error)
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        let _ = (app, context);
-        Ok(())
-    }
-}
 
 fn normalize_name(value: &str, kind: &str) -> CommandResult<String> {
     let name = value.trim();
@@ -262,12 +241,12 @@ pub(crate) fn set_owner_password(app: &AppHandle, context: &LibraryDatabaseConte
             params![hash, OWNER_USER_ID],
         )
         .map_err(map_sql_error)?;
-    sync_context(app, context)
+    Ok(())
 }
 
 /// What a person may do with a user name in the first-time flow of the
 /// published Task Manager.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FirstPasswordCheck {
     /// The user exists and has no password yet.
@@ -280,7 +259,7 @@ pub(crate) enum FirstPasswordCheck {
 
 /// Whether `username` can create its first password in the published Task
 /// Manager.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(crate) fn first_password_check(library_path: &str, username: &str) -> FirstPasswordCheck {
     let username = username.trim();
     if username.is_empty() || username.chars().count() > 64 {
@@ -308,7 +287,7 @@ pub(crate) fn first_password_check(library_path: &str, username: &str) -> FirstP
 
 /// Stores the first password of a published Task Manager user that had
 /// none. Returns the user id.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(crate) fn create_first_password(library_path: &str, username: &str, password: &str) -> Result<String, String> {
     let FirstPasswordCheck::Allowed(user_id) = first_password_check(library_path, username) else {
         return Err("Ese usuario no puede crear una contraseña acá.".to_string());
@@ -329,7 +308,7 @@ pub(crate) fn create_first_password(library_path: &str, username: &str, password
 
 /// Changes the password of a published Task Manager user after checking
 /// the current one. The Owner's is changed in the app. Returns the user id.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(crate) fn change_password(library_path: &str, username: &str, current: &str, new: &str) -> Result<String, String> {
     let user_id = authenticate_library_user(library_path, username, current).ok_or_else(|| "Usuario o contraseña incorrectos.".to_string())?;
     if user_id == OWNER_USER_ID {
@@ -739,7 +718,7 @@ pub fn list_library_roles(
     app: AppHandle,
     payload: LibraryDatabaseContext,
 ) -> CommandResult<Vec<LibraryRoleDto>> {
-    list_roles(&open_context(&app, &payload)?)
+    list_roles(&*open_context(&app, &payload)?)
 }
 
 pub fn create_library_role(
@@ -753,7 +732,6 @@ pub fn create_library_role(
         "INSERT INTO library_roles (id,name,normalized_name,sort_order,created_at,updated_at) VALUES (?1,?2,?3,1000,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
         params![Uuid::new_v4().to_string(), name, normalized],
     ).map_err(map_sql_error)?;
-    sync_context(&app, &payload.context)?;
     list_roles(&connection)
 }
 
@@ -761,7 +739,7 @@ pub fn list_library_users(
     app: AppHandle,
     payload: LibraryDatabaseContext,
 ) -> CommandResult<Vec<LibraryUserDto>> {
-    list_users(&open_context(&app, &payload)?)
+    list_users(&*open_context(&app, &payload)?)
 }
 
 pub fn create_library_user(
@@ -784,7 +762,6 @@ pub fn create_library_user(
             "El rol seleccionado no existe en esta biblioteca.",
         ));
     }
-    sync_context(&app, &payload.context)?;
     list_users(&connection)
 }
 
@@ -815,7 +792,6 @@ pub fn update_library_user_password(
         ));
     }
     crate::task_manager_publication::revoke_library_user_sessions(&state, payload.user_id.trim());
-    sync_context(&app, &payload.context)?;
     list_users(&connection)
 }
 
@@ -844,7 +820,6 @@ pub fn delete_library_user(
         ));
     }
     crate::task_manager_publication::revoke_library_user_sessions(&state, payload.user_id.trim());
-    sync_context(&app, &payload.context)?;
     list_users(&connection)
 }
 
@@ -864,7 +839,6 @@ pub fn update_library_user_name(
             "El usuario no existe en esta biblioteca.",
         ));
     }
-    sync_context(&app, &payload.context)?;
     list_users(&connection)
 }
 
@@ -900,7 +874,6 @@ pub fn update_library_user_role(
             error("not_found", "El usuario no existe en esta biblioteca.")
         });
     }
-    sync_context(&app, &payload.context)?;
     list_users(&connection)
 }
 
@@ -964,7 +937,6 @@ pub fn update_library_user_contexts(
     }
     transaction.commit().map_err(map_sql_error)?;
     crate::task_manager_publication::revoke_library_user_sessions(&state, payload.user_id.trim());
-    sync_context(&app, &payload.context)?;
     list_users(&connection)
 }
 
@@ -1076,7 +1048,6 @@ pub fn link_library_user_telegram(
         ));
     }
     transaction.commit().map_err(map_sql_error)?;
-    sync_context(&app, &payload.context)?;
     list_users(&connection)?
         .into_iter()
         .find(|user| user.id == payload.user_id.trim())
@@ -1095,7 +1066,6 @@ pub fn unlink_library_user_telegram(
             "El usuario no existe en esta biblioteca.",
         ));
     }
-    sync_context(&app, &payload.context)?;
     list_users(&connection)
 }
 

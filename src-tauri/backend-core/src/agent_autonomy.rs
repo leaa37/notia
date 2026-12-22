@@ -54,7 +54,7 @@ pub fn is_silent(answer: &str) -> bool {
 /// Tools an autonomous run keeps: those that read and, of the agent files,
 /// only its thoughts and `improve.md`, which no prompt reads, so a mail
 /// that dictates an entry changes nothing. Nobody asked for the run, so there is no instruction,
-/// personal fact, part of the biography, way of talking or person to save,
+/// personal fact, part of the biography, way of talking, person or word to save,
 /// and a mail could otherwise dictate one.
 pub fn autonomous_tools(tools: Vec<ToolDefinition>) -> Vec<ToolDefinition> {
     restrict_tool_access(tools, ToolAccess::ReadOnly, true)
@@ -62,7 +62,7 @@ pub fn autonomous_tools(tools: Vec<ToolDefinition>) -> Vec<ToolDefinition> {
         .filter(|tool| {
             !matches!(
                 tool.name.as_str(),
-                "add_agent_rule" | "add_agent_memory" | "add_agent_biography" | "add_agent_talk" | "add_agent_person"
+                "add_agent_rule" | "add_agent_memory" | "add_agent_biography" | "add_agent_talk" | "add_agent_person" | "add_agent_word"
             )
         })
         .collect()
@@ -211,6 +211,7 @@ mod tests {
             "add_agent_biography",
             "add_agent_talk",
             "add_agent_person",
+            "add_agent_word",
             "create_agenda_event",
             "send_gmail_message",
             "create_library_note",

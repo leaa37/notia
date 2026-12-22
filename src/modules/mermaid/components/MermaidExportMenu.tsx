@@ -1,6 +1,7 @@
 import { memo, useCallback, useState } from 'react'
 import { Download, Image, FileCode, Copy, Check } from 'lucide-react'
 import type { MermaidRenderResult } from '../types/mermaidTypes'
+import { isDarkTheme } from '../../../services/preferences/themeStorage'
 
 interface MermaidExportMenuProps {
   result: MermaidRenderResult | null
@@ -66,7 +67,7 @@ export const MermaidExportMenu = memo(function MermaidExportMenu({ result, theme
       if (!ctx) return
 
       // Background based on theme
-      const isDark = theme === 'dark'
+      const isDark = isDarkTheme(theme)
       ctx.fillStyle = isDark ? '#1a1a2e' : '#ffffff'
       ctx.fillRect(0, 0, canvas.width, canvas.height)
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
@@ -116,7 +117,7 @@ export const MermaidExportMenu = memo(function MermaidExportMenu({ result, theme
       const ctx = canvas.getContext('2d')
       if (!ctx) return
 
-      const isDark = theme === 'dark'
+      const isDark = isDarkTheme(theme)
       ctx.fillStyle = isDark ? '#1a1a2e' : '#ffffff'
       ctx.fillRect(0, 0, canvas.width, canvas.height)
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height)

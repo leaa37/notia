@@ -68,15 +68,36 @@ const LIGHT: Palette = {
   onAccent: '#ffffff',
 }
 
+const CYBERPUNK: Palette = {
+  page: '#0b0608',
+  panel: '#140a0d',
+  elevated: '#1e0e13',
+  hairline: '#3d1a22',
+  text: '#f5e6e8',
+  muted: '#a07a82',
+  teal: '#ff003c',
+  periwinkle: '#00f0ff',
+  amber: '#fcee0a',
+  sage: '#2bff88',
+  violet: '#b26bff',
+  pink: '#ff2cdf',
+  coral: '#ff5c33',
+  gold: '#e8a33d',
+  slate: '#6e5a61',
+  onAccent: '#0b0608',
+}
+
+const PALETTES: Record<string, Palette> = { dark: DARK, light: LIGHT, cyberpunk: CYBERPUNK }
+
 /** The accent order of pie slices and git branches. */
 function accents(p: Palette): string[] {
   return [p.teal, p.periwinkle, p.amber, p.sage, p.violet, p.pink, p.coral, p.gold, p.slate, p.muted, p.hairline, p.elevated]
 }
 
-/** `appTheme` is `dark` or `light`; anything else counts as light. */
+/** `appTheme` is `dark`, `light` or `cyberpunk`; anything else counts as light. */
 export function buildMermaidThemeVariables(appTheme: string): MermaidThemeVariables {
-  const dark = appTheme === 'dark'
-  const p = dark ? DARK : LIGHT
+  const p = PALETTES[appTheme] ?? LIGHT
+  const dark = p !== LIGHT
   const soft = dark ? p.hairline : p.panel
   const variables: MermaidThemeVariables = {
     darkMode: dark,

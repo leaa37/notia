@@ -15,6 +15,8 @@ import {
   updateAiAction,
 } from '../services/aiActionsService'
 import type { ActionPreview, AiActionInput, AiActionKind, FieldError, RepeatUnit, RunRow } from '../types/aiActionsTypes'
+import { listWorkflows } from '../../workflows/services/workflowsService'
+import type { WorkflowCard } from '../../workflows/types/workflowsTypes'
 import { KIND_VISUALS } from './aiActionsKinds'
 import { StatusBadge } from './aiActionsVisuals'
 
@@ -69,6 +71,12 @@ function blankToNull(value: string): string | null {
   return value.trim() ? value : null
 }
 
+/** Texto de una entrada guardada, como la muestra un campo. */
+function inputText(value: unknown): string {
+  if (value === undefined || value === null) return ''
+  return typeof value === 'string' ? value : JSON.stringify(value)
+}
+
 export function AiActionFormPanel({ library, form, onClose, onToast }: AiActionFormPanelProps) {
   const actionId = form.mode === 'edit' ? form.actionId : null
   const [input, setInput] = useState<AiActionInput>(EMPTY_INPUT)
@@ -83,6 +91,14 @@ export function AiActionFormPanel({ library, form, onClose, onToast }: AiActionF
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const previewTicket = useRef(0)
+  const [workflows, setWorkflows] = useState<WorkflowCard[] | null>(null)
+
+  // The workflows an action may run (their inputs make the fields below).
+  useEffect(() => {
+    let cancelled = false
+    void listWorkflows(library).then((list) => { if (!cancelled) setWorkflows(list.workflows) }).catch(() => { if (!cancelled) setWorkflows([]) })
+    return () => { cancelled = true }
+  }, [library])
 
   useEffect(() => {
     if (!actionId) return
@@ -224,6 +240,7 @@ export function AiActionFormPanel({ library, form, onClose, onToast }: AiActionF
                 )
               })}
             </div>
+            {input.kind === 'reminder' ? errorLine('workflow') : null}
           </fieldset>
 
           <label className="aia-form__field" htmlFor={fieldId('name')}>
@@ -241,9 +258,65 @@ export function AiActionFormPanel({ library, form, onClose, onToast }: AiActionF
             {errorLine('name')}
           </label>
 
+          {input.kind !== 'reminder' ? (
+            <fieldset className="aia-form__group">
+              <legend className="aia-form__label">Qué hace</legend>
+              <div className="aia-form__kinds">
+                <button type="button" className="aia-kind" aria-pressed={!input.workflow} onClick={() => update({ workflow: null }, 'workflow')}>
+                  <span className="aia-kind__title">Prompt</span>
+                  <span className="aia-kind__description">La IA ejecuta el prompt con sus herramientas.</span>
+                </button>
+                <button type="button" className="aia-kind" aria-pressed={Boolean(input.workflow)} onClick={() => update({ workflow: input.workflow ?? { name: '', inputs: {} } }, 'workflow')}>
+                  <span className="aia-kind__title">Workflow</span>
+                  <span className="aia-kind__description">Notia corre un workflow sin el modelo; el prompt es opcional.</span>
+                </button>
+              </div>
+              {input.workflow ? (
+                <>
+                  <label className="aia-form__field" htmlFor={fieldId('workflow')}>
+                    <span className="aia-form__sublabel">Workflow</span>
+                    <select
+                      id={fieldId('workflow')}
+                      value={input.workflow.name}
+                      aria-invalid={Boolean(errorFor('workflow'))}
+                      aria-describedby={describedBy('workflow')}
+                      onChange={(event) => update({ workflow: { name: event.target.value, inputs: {} } }, 'workflow')}
+                    >
+                      <option value="">Elegí un workflow</option>
+                      {(workflows ?? []).map((card) => <option key={card.name} value={card.name}>{card.name}{card.valid ? '' : ' (con errores)'}</option>)}
+                    </select>
+                    {workflows && workflows.length === 0 ? <span className="aia-form__help">No hay workflows: armá uno en el panel Workflows.</span> : null}
+                    {errorLine('workflow')}
+                  </label>
+                  {(workflows?.find((card) => card.name === input.workflow?.name)?.inputs ?? []).map((port) => {
+                    const field = `workflowInputs.${port.name}`
+                    return (
+                      <label key={port.name} className="aia-form__field" htmlFor={fieldId(field)}>
+                        <span className="aia-form__sublabel">{port.name}{port.required ? ' (requerida)' : ''} · {port.type}</span>
+                        <input
+                          id={fieldId(field)}
+                          type="text"
+                          placeholder={port.description || undefined}
+                          value={inputText(input.workflow?.inputs[port.name])}
+                          aria-invalid={Boolean(errorFor(field))}
+                          aria-describedby={describedBy(field)}
+                          onChange={(event) => {
+                            const current = input.workflow ?? { name: '', inputs: {} }
+                            update({ workflow: { ...current, inputs: { ...current.inputs, [port.name]: event.target.value } } }, field)
+                          }}
+                        />
+                        {errorLine(field)}
+                      </label>
+                    )
+                  })}
+                </>
+              ) : null}
+            </fieldset>
+          ) : null}
+
           <label className="aia-form__field" htmlFor={fieldId('prompt')}>
             <span className="aia-form__label-row">
-              <span className="aia-form__label">Prompt</span>
+              <span className="aia-form__label">{input.workflow ? 'Prompt (opcional)' : 'Prompt'}</span>
               <span className="aia-form__hint-accent"><Sparkles size={13} strokeWidth={1.9} aria-hidden="true" />Lo que la IA va a ejecutar</span>
             </span>
             <textarea
@@ -255,7 +328,11 @@ export function AiActionFormPanel({ library, form, onClose, onToast }: AiActionF
               aria-describedby={[`${fieldId('prompt')}-help`, describedBy('prompt')].filter(Boolean).join(' ')}
               onChange={(event) => update({ prompt: event.target.value }, 'prompt')}
             />
-            <span className="aia-form__help" id={`${fieldId('prompt')}-help`}>Se usa tal cual cada vez que se ejecuta. Indicá qué leer, qué hacer y dónde dejar el resultado.</span>
+            <span className="aia-form__help" id={`${fieldId('prompt')}-help`}>
+              {input.workflow
+                ? 'Con prompt, la IA lee la salida del workflow y escribe el mensaje de Telegram. Sin prompt, solo te avisa si el workflow falla.'
+                : 'Se usa tal cual cada vez que se ejecuta. Indicá qué leer, qué hacer y dónde dejar el resultado.'}
+            </span>
             {errorLine('prompt')}
           </label>
 

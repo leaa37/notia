@@ -31,11 +31,14 @@ log = "0.4"
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = "0.14"
+# The backend's own process (`android_backend.rs`): the versions Tauri uses.
+jni = "0.21"
+ndk-context = "0.1"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 env_logger = "0.11"
 
-[target.'cfg(target_os = "windows")'.dependencies]
+[target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
 tauri = { version = "2", features = ["tray-icon"], optional = true }
 
 [profile.release]
@@ -43,7 +46,10 @@ opt-level = 3
 lto = true
 codegen-units = 1
 strip = true
-panic = "abort"
+# Unwind, not abort: a command that panics answers an error to the
+# interface (`command_lanes`) instead of closing the whole app, and the
+# panic hook (`diagnostics`) keeps its message for «Exportar diagnóstico».
+panic = "unwind"
 
 # Model files are verified with SHA-256 before loading; unoptimized, hashing
 # the speech models takes tens of seconds in development builds.

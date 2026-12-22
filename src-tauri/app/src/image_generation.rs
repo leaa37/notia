@@ -4,8 +4,9 @@
 //! separate process, one image at a time; and the images each request made,
 //! kept in memory until the chat or Telegram takes them with the reply. The
 //! rules (files, arguments, size, command) live in
-//! `backend_core::image_generation`. Only Windows generates images: an
-//! Android client asks its host, whose chat turns run there.
+//! `backend_core::image_generation`. Windows and Linux generate images
+//! (`sd-cli` with Vulkan): an Android client asks its host, whose chat
+//! turns run there.
 
 use std::collections::VecDeque;
 use std::io::{Read, Write};
@@ -24,6 +25,10 @@ use crate::host::{AppHandle, Manager};
 
 #[cfg(target_os = "windows")]
 const RUNTIME_RELATIVE_PATH: &str = "resources/stable-diffusion/runtime/windows-x86_64/sd-cli.exe";
+#[cfg(target_os = "linux")]
+const RUNTIME_RELATIVE_PATH: &str = "resources/stable-diffusion/runtime/linux-x86_64/sd-cli";
+/// The computers that generate images: the ones `sd-cli` is built for.
+const GENERATES_IMAGES: bool = cfg!(any(target_os = "windows", target_os = "linux"));
 /// A 1024 × 1024 image takes about a minute on a 12 GB card; a larger
 /// one, or a card that falls back to the CPU, takes longer.
 const RUN_TIMEOUT: Duration = Duration::from_secs(20 * 60);
@@ -111,7 +116,7 @@ fn models_dir(app: &AppHandle) -> Result<PathBuf, BackendError> {
 }
 
 /// `sd-cli`, from the packaged resources (the source tree in development).
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn runtime_path(app: &AppHandle) -> Result<PathBuf, BackendError> {
     #[cfg(debug_assertions)]
     {
@@ -127,7 +132,7 @@ fn runtime_path(app: &AppHandle) -> Result<PathBuf, BackendError> {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 fn runtime_path(_app: &AppHandle) -> Result<PathBuf, BackendError> {
     Err(unsupported())
 }
@@ -135,7 +140,7 @@ fn runtime_path(_app: &AppHandle) -> Result<PathBuf, BackendError> {
 fn unsupported() -> BackendError {
     BackendError::new(
         BackendErrorCode::Unsupported,
-        "Las imágenes se generan en la PC con Windows; desde el celular, conectate a ella como cliente.",
+        "Las imágenes se generan en una computadora con Windows o Linux; desde el celular, conectate a ella como cliente.",
         false,
     )
 }
@@ -152,10 +157,10 @@ fn models_ready(app: &AppHandle) -> bool {
     models_dir(app).is_ok_and(|directory| MODEL_FILES.iter().all(|file| file_ready(&directory, file)))
 }
 
-/// Whether this device can generate images now: Windows, with `sd-cli`
-/// and every model file. The image tools are offered only then.
+/// Whether this device can generate images now: Windows or Linux, with
+/// `sd-cli` and every model file. The image tools are offered only then.
 pub(crate) fn is_available(app: &AppHandle) -> bool {
-    cfg!(target_os = "windows") && runtime_ready(app) && models_ready(app)
+    GENERATES_IMAGES && runtime_ready(app) && models_ready(app)
 }
 
 // ---------------------------------------------------------------------------
@@ -179,7 +184,7 @@ fn download() -> &'static Mutex<Download> {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ImageModelsStatus {
-    /// This device generates images (Windows).
+    /// This device generates images (Windows or Linux).
     supported: bool,
     /// `sd-cli` is in the resources.
     runtime_ready: bool,
@@ -203,7 +208,7 @@ fn status(app: &AppHandle) -> ImageModelsStatus {
         .map(|state| (state.running, state.downloaded, state.error.clone()))
         .unwrap_or((false, 0, None));
     ImageModelsStatus {
-        supported: cfg!(target_os = "windows"),
+        supported: GENERATES_IMAGES,
         runtime_ready: runtime_ready(app),
         installed: models_ready(app),
         total_bytes: images::total_model_bytes(),
@@ -246,7 +251,7 @@ async fn download_file(directory: &Path, file: &ModelFile, before: u64, cancel: 
         offset = 0;
     }
     let mut hasher = if offset > 0 { file_sha256(&part).map_err(|_| "No se pudo leer la descarga parcial.".to_string())? } else { sha2::Sha256::new() };
-    let client = reqwest::Client::builder()
+    let client = crate::http_client::client_builder()
         .connect_timeout(Duration::from_secs(30))
         .read_timeout(Duration::from_secs(120))
         .build()
@@ -325,7 +330,7 @@ fn run_download(app: AppHandle, cancel: Arc<AtomicBool>) {
 /// Starts downloading the missing model files in the background (about
 /// 11.3 GB in all), unless a download already runs.
 pub(crate) fn start_download(app: &AppHandle) -> Result<ImageModelsStatus, BackendError> {
-    if !cfg!(target_os = "windows") {
+    if !GENERATES_IMAGES {
         return Err(unsupported());
     }
     {
@@ -386,10 +391,10 @@ pub(crate) fn backend_delete_image_models(app: AppHandle) -> Result<ImageModelsS
 /// keeps on the GPU, so the image model has the card; Ollama loads the chat
 /// model again for the next reply. Best effort: an Ollama that does not
 /// answer leaves the image to the memory it finds.
-pub(crate) fn release_ollama_gpu(url: &str) {
+fn release_ollama_gpu(url: &str) {
     let url = url.trim_end_matches('/').to_string();
-    let released = crate::host::async_runtime::block_on(async move {
-        let client = reqwest::Client::builder().timeout(Duration::from_secs(5)).build().ok()?;
+    let unload = async move {
+        let client = crate::http_client::client_builder().timeout(Duration::from_secs(5)).build().ok()?;
         let loaded = client.get(format!("{url}/api/ps")).send().await.ok()?.json::<serde_json::Value>().await.ok()?;
         let mut released = 0;
         for model in loaded.get("models")?.as_array()? {
@@ -401,9 +406,18 @@ pub(crate) fn release_ollama_gpu(url: &str) {
             }
         }
         Some(released)
-    });
+    };
+    let released = crate::async_wait::wait(async move { Ok(unload.await) }).ok().flatten();
     if let Some(count) = released.filter(|count| *count > 0) {
         log::info!("[notia:images] Ollama liberó {count} modelo(s) de la GPU para la imagen");
+    }
+}
+
+/// Before drawing for `library_id`: its chat model shares the GPU when its
+/// Ollama runs on this computer.
+fn free_gpu(app: &AppHandle, library_id: &str) {
+    if let Some(url) = crate::backend_runtime::local_ollama_url(app, library_id) {
+        release_ollama_gpu(&url);
     }
 }
 
@@ -536,12 +550,31 @@ fn run_sd_cli(app: &AppHandle, control: &RequestControl, job: &ImageJob, size: (
 /// what the model reads.
 pub(crate) fn generate(
     app: &AppHandle,
+    library_id: &str,
     control: &RequestControl,
     request_id: &str,
-    mut job: ImageJob,
+    job: ImageJob,
     reference: Option<String>,
 ) -> Result<serde_json::Value, BackendError> {
-    if !cfg!(target_os = "windows") {
+    let (png, job) = draw(app, library_id, control, job, reference)?;
+    let size = job.size.unwrap_or((1024, 1024));
+    let stamp = chrono::Local::now().format("%Y-%m-%d-%H-%M-%S").to_string();
+    let name = images::image_file_name(&stamp, generated_count(request_id) + 1);
+    keep_generated(request_id, GeneratedImage { name: name.clone(), base64: base64::engine::general_purpose::STANDARD.encode(&png), media_type: "image/png" });
+    Ok(images::tool_result(&name, size, job.seed, job.reference.as_deref()))
+}
+
+/// Draws the image of `job` (an edit starts from `reference`, an image in
+/// Base64): one at a time, after the GPU is free. The PNG and the job with
+/// its final size.
+pub(crate) fn draw(
+    app: &AppHandle,
+    library_id: &str,
+    control: &RequestControl,
+    mut job: ImageJob,
+    reference: Option<String>,
+) -> Result<(Vec<u8>, ImageJob), BackendError> {
+    if !GENERATES_IMAGES {
         return Err(unsupported());
     }
     if !is_available(app) {
@@ -555,15 +588,45 @@ pub(crate) fn generate(
     let size = job.size.or(reference.as_ref().map(|(_, (width, height))| images::fit_size(*width, *height))).unwrap_or((1024, 1024));
     job.size = Some(size);
     let _turn = wait_turn(control)?;
+    free_gpu(app, library_id);
+    let reference = reference.as_ref().map(|(png, _)| png.as_slice());
+    let png = match draw_once(app, control, &job, size, reference) {
+        // The video driver sometimes is not ready on the first run after the
+        // PC wakes up; a second run usually finds it.
+        Err(error) if is_missing_vulkan_driver(&error) => draw_once(app, control, &job, size, reference)?,
+        other => other?,
+    };
+    Ok((png, job))
+}
+
+/// One sd-cli run in its own work folder, removed afterwards.
+fn draw_once(
+    app: &AppHandle,
+    control: &RequestControl,
+    job: &ImageJob,
+    size: (u32, u32),
+    reference: Option<&[u8]>,
+) -> Result<Vec<u8>, BackendError> {
     let work = models_dir(app)?.with_file_name("runs").join(uuid::Uuid::new_v4().to_string());
     std::fs::create_dir_all(&work).map_err(|_| internal("No se pudo preparar la carpeta de trabajo de la imagen."))?;
-    let png = run_sd_cli(app, control, &job, size, reference.as_ref().map(|(png, _)| png.as_slice()), &work);
+    let png = run_sd_cli(app, control, job, size, reference, &work);
     let _ = std::fs::remove_dir_all(&work);
-    let png = png?;
-    let stamp = chrono::Local::now().format("%Y-%m-%d-%H-%M-%S").to_string();
-    let name = images::image_file_name(&stamp, generated_count(request_id) + 1);
-    keep_generated(request_id, GeneratedImage { name: name.clone(), base64: base64::engine::general_purpose::STANDARD.encode(&png), media_type: "image/png" });
-    Ok(images::tool_result(&name, size, job.seed, job.reference.as_deref()))
+    png
+}
+
+fn is_missing_vulkan_driver(error: &BackendError) -> bool {
+    error.message.contains("driver Vulkan")
+}
+
+/// Why this device does not generate images, or `None` when it does.
+pub(crate) fn unavailable_reason(app: &AppHandle) -> Option<&'static str> {
+    if !GENERATES_IMAGES {
+        Some("Las imágenes se generan en la PC con Windows o Linux.")
+    } else if !is_available(app) {
+        Some("En esta PC faltan los modelos de imágenes: descargalos en Configuración → Imágenes.")
+    } else {
+        None
+    }
 }
 
 /// A seed that changes on every image.
@@ -592,10 +655,7 @@ pub(crate) fn run_command(
         Some(_) => images::edit_job(&arguments, random_seed())?,
         None => images::generate_job(&arguments, random_seed())?,
     };
-    if let Some(url) = crate::backend_runtime::local_ollama_url(app, library_id) {
-        release_ollama_gpu(&url);
-    }
-    let result = generate(app, control, request_id, job, reference.map(|(_, base64)| base64))?;
+    let result = generate(app, library_id, control, request_id, job, reference.map(|(_, base64)| base64))?;
     Ok(images::command_reply(&result))
 }
 
@@ -630,6 +690,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_missing_vulkan_driver_is_run_again() {
+        let missing = notia_backend_core::image_generation::run_error("ggml_vulkan: Vulkan device not found");
+        assert!(is_missing_vulkan_driver(&missing));
+        let memory = notia_backend_core::image_generation::run_error("out of memory");
+        assert!(!is_missing_vulkan_driver(&memory));
+    }
+
+    #[test]
     fn a_request_keeps_its_images_until_its_reply_takes_them() {
         let image = |name: &str| GeneratedImage { name: name.into(), base64: format!("b64-{name}"), media_type: "image/png" };
         keep_generated("req-images-1", image("a.png"));
@@ -662,9 +730,10 @@ mod tests {
 
     /// The real model on this PC: `NOTIA_IMAGE_PROBE_DATA` is the app data
     /// folder that holds `image-models/` (for example
-    /// `%APPDATA%\com.gabriel.notia`). Generates a small image, edits it by
-    /// its reference and cancels a third one midway.
-    #[cfg(target_os = "windows")]
+    /// `%APPDATA%\com.gabriel.notia` or `~/.local/share/com.gabriel.notia`).
+    /// Generates a small image, edits it by its reference and cancels a third
+    /// one midway.
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     #[test]
     #[ignore]
     fn generates_edits_and_cancels_with_the_real_model() {
@@ -676,7 +745,7 @@ mod tests {
         let control = RequestControl::new(None);
         let job = images::generate_job(&serde_json::json!({ "prompt": "una taza de café sobre una mesa de madera", "width": 512, "height": 512, "seed": 3 }), 1).expect("job");
         let started = Instant::now();
-        let result = generate(&app, &control, "probe-request", job, None).expect("generate");
+        let result = generate(&app, "sin-biblioteca", &control, "probe-request", job, None).expect("generate");
         eprintln!("generar 512x512: {:?}", started.elapsed());
         let name = result["image"].as_str().expect("name").to_string();
         assert_eq!((result["width"].as_u64(), result["height"].as_u64()), (Some(512), Some(512)));
@@ -684,7 +753,7 @@ mod tests {
         let job = images::edit_job(&serde_json::json!({ "image": name, "instruction": "poné la taza sobre una mesa de mármol blanco" }), 1).expect("edit");
         let reference = find_reference("probe-request", &name, &[]).expect("reference");
         let started = Instant::now();
-        let edited = generate(&app, &control, "probe-request", job, Some(reference)).expect("edit");
+        let edited = generate(&app, "sin-biblioteca", &control, "probe-request", job, Some(reference)).expect("edit");
         eprintln!("editar 512x512: {:?}", started.elapsed());
         assert_eq!((edited["width"].as_u64(), edited["editedFrom"].as_str()), (Some(512), Some(name.as_str())));
         let images = take_generated("probe-request");
@@ -710,7 +779,7 @@ mod tests {
         });
         let job = images::generate_job(&serde_json::json!({ "prompt": "un bosque" }), 1).expect("job");
         let started = Instant::now();
-        let error = generate(&app, &cancelled, "probe-cancel", job, None).expect_err("cancelled");
+        let error = generate(&app, "sin-biblioteca", &cancelled, "probe-cancel", job, None).expect_err("cancelled");
         assert_eq!(error.code, BackendErrorCode::Cancelled);
         assert!(started.elapsed() < Duration::from_secs(15), "the run stops soon after the cancel");
         assert!(take_generated("probe-cancel").is_empty());

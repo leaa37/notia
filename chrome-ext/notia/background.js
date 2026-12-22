@@ -1,38 +1,26 @@
 // NotIA: sends who is speaking in a Microsoft Teams call to Notia's Meeting
-// while it records, through the Host mode server on this computer (plain
-// HTTP on 127.0.0.1, which Notia serves that way only to this computer).
-// The session token lives in chrome.storage.session: only the extension's
-// own pages and this worker read it, and Chrome clears it when it closes.
+// while it records, through the Host mode server of this computer or of
+// another one of the same local network (plain HTTP). There is no sign-in:
+// Notia serves these routes only to this computer and the local network.
 
-const DEFAULT_PORT = 52480
-const KEEPALIVE_ALARM = 'notia-call-keepalive'
-// Notia ends a session after 12 h without use; this renews it while Chrome is open.
-const KEEPALIVE_MINUTES = 30
+importScripts('address.js')
+
 // How long a known recording is trusted before asking Notia again.
 const STATUS_TTL_MS = 5000
 
-async function hostPort() {
-  const { port } = await chrome.storage.local.get('port')
-  return Number(port) || DEFAULT_PORT
+async function address() {
+  const { host, port } = await chrome.storage.local.get(['host', 'port'])
+  const parsed = parseAddress(host, port)
+  return parsed.error ? { host: DEFAULT_HOST, port: DEFAULT_PORT } : parsed
 }
 
-function validPort(value) {
-  const port = Number(String(value || '').trim())
-  return Number.isInteger(port) && port > 0 && port < 65536 ? port : null
-}
-
-/** POSTs to Notia's NotIA routes: `{ data }`, `{ locked }`, `{ unreachable }` or `{ error }`. */
+/** POSTs to Notia's NotIA routes: `{ data }`, `{ unreachable }` or `{ error }`. */
 async function call(path, body = {}) {
-  const isLogin = path === '/api/meeting-call/login'
-  const { token } = await chrome.storage.session.get('token')
-  if (!token && !isLogin) return { locked: true }
-  const headers = { 'Content-Type': 'application/json' }
-  if (token && !isLogin) headers.Authorization = `Bearer ${token}`
   let response
   try {
-    response = await fetch(`http://127.0.0.1:${await hostPort()}${path}`, {
+    response = await fetch(`${baseUrl(await address())}${path}`, {
       method: 'POST',
-      headers,
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
       cache: 'no-store',
       credentials: 'omit',
@@ -41,17 +29,8 @@ async function call(path, body = {}) {
     return { unreachable: true }
   }
   const data = await response.json().catch(() => ({}))
-  if (response.status === 401 && !isLogin) {
-    await endSession()
-    return { locked: true }
-  }
   if (!response.ok) return { error: data.error || 'Notia no pudo completar la operación.' }
   return { data }
-}
-
-async function endSession() {
-  await chrome.storage.session.remove(['token', 'library', 'recording'])
-  await chrome.alarms.clear(KEEPALIVE_ALARM)
 }
 
 /** The recording Notia is making now, asked again after a few seconds. */
@@ -60,41 +39,40 @@ async function recording(fresh = false) {
   if (known && !fresh && Date.now() - known.at < STATUS_TTL_MS) return known
   const result = await call('/api/meeting-call/status')
   const next = result.data
-    ? { recording: Boolean(result.data.recording), meetingId: result.data.meetingId || null, title: result.data.title || '', at: Date.now() }
-    : { recording: false, meetingId: null, title: '', at: Date.now(), locked: Boolean(result.locked), unreachable: Boolean(result.unreachable) }
+    ? {
+        recording: Boolean(result.data.recording),
+        meetingId: result.data.meetingId || null,
+        title: result.data.title || '',
+        library: result.data.library || '',
+        at: Date.now(),
+      }
+    : { recording: false, meetingId: null, title: '', library: '', at: Date.now(), unreachable: Boolean(result.unreachable), error: result.error || '' }
   await chrome.storage.session.set({ recording: next })
   return next
 }
 
-async function connect({ port, username, password }) {
-  const chosen = validPort(port)
-  if (!chosen) return { error: 'El puerto tiene que ser un número entre 1 y 65535.' }
-  await chrome.storage.local.set({ port: chosen, username: String(username || '').trim() })
-  const result = await call('/api/meeting-call/login', { username: String(username || '').trim(), password: String(password || '') })
-  if (!result.data) return result
-  await chrome.storage.session.set({ token: result.data.token, library: result.data.library || '' })
-  await chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: KEEPALIVE_MINUTES })
-  return { data: { ok: true } }
+/** Keeps the address of Notia; the popup already asked Chrome to allow it. */
+async function configure({ host, port }) {
+  const parsed = parseAddress(host, port)
+  if (parsed.error) return { error: parsed.error }
+  await chrome.storage.local.set(parsed)
+  await chrome.storage.session.remove('recording')
+  return { data: parsed }
 }
 
-async function disconnect() {
-  await call('/api/meeting-call/logout')
-  await endSession()
-  return { data: { ok: true } }
-}
-
-/** What the popup shows: the connection, Notia's recording and the call of each Teams tab. */
+/** What the popup shows: the address, Notia's recording and the call of each Teams tab. */
 async function popupStatus() {
-  const { username } = await chrome.storage.local.get('username')
-  const { token, library } = await chrome.storage.session.get(['token', 'library'])
+  const where = await address()
   const calls = Object.values(await chrome.storage.session.get(null))
     .filter((value) => value && value.kind === 'call')
     .sort((a, b) => b.at - a.at)
-  const base = { port: await hostPort(), username: username || '', call: calls[0] || null }
-  if (!token) return { data: { ...base, connected: false } }
+  const base = { ...where, call: calls[0] || null }
+  if (!(await chrome.permissions.contains({ origins: [originPattern(where.host)] }))) {
+    return { data: { ...base, connected: false, needsPermission: true } }
+  }
   const now = await recording(true)
-  if (now.locked) return { data: { ...base, connected: false } }
-  return { data: { ...base, connected: !now.unreachable, unreachable: now.unreachable, library, recording: now } }
+  const connected = !now.unreachable && !now.error
+  return { data: { ...base, connected, unreachable: now.unreachable, error: now.error, library: now.library, recording: now } }
 }
 
 /** A Teams tab reports who spoke: sent to the recording in progress, if any. */
@@ -105,11 +83,12 @@ async function speech(sender, items) {
   if (clean.length === 0) return { data: { recording: false } }
   let now = await recording()
   if (!now.recording) return { data: { recording: false } }
-  let result = await call('/api/meeting-call/speech', { meetingId: now.meetingId, speech: clean })
+  // `sentAt` lets Notia correct the difference between this computer's clock and its own.
+  let result = await call('/api/meeting-call/speech', { meetingId: now.meetingId, sentAt: Date.now(), speech: clean })
   if (result.data && !result.data.recording) {
     // That recording ended; another may have started.
     now = await recording(true)
-    if (now.recording) result = await call('/api/meeting-call/speech', { meetingId: now.meetingId, speech: clean })
+    if (now.recording) result = await call('/api/meeting-call/speech', { meetingId: now.meetingId, sentAt: Date.now(), speech: clean })
   }
   return result.data ? { data: { recording: Boolean(result.data.recording) } } : result
 }
@@ -128,8 +107,7 @@ async function callState(sender, message) {
 
 const fromPopup = {
   status: () => popupStatus(),
-  connect: (message) => connect(message),
-  disconnect: () => disconnect(),
+  configure: (message) => configure(message),
 }
 
 const fromPage = {
@@ -147,8 +125,10 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   return true
 })
 
-chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === KEEPALIVE_ALARM) void call('/api/meeting-call/status')
+chrome.runtime.onInstalled.addListener(() => {
+  // Versions with a sign-in kept the Owner's user name and a session token.
+  void chrome.storage.local.remove('username')
+  void chrome.storage.session.remove(['token', 'library'])
 })
 
 chrome.tabs.onRemoved.addListener((tabId) => {

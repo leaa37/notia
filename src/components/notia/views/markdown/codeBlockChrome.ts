@@ -5,6 +5,7 @@
  *
  * - code: «Números» and «Ajustar», which only change how the block is shown;
  * - Mermaid: «Código · Dividido · Vista» and «Exportar SVG»;
+ * - SVG (still or animated): «Código · Dividido · Vista» and its caption;
  * - XGraph: its caption and «PNG».
  *
  * The state lives in `data-*` attributes of the block, so it survives Vue
@@ -13,8 +14,9 @@
  */
 
 import { svgToPng } from '../../../../services/markdown/svgRaster'
+import { svgKindOf } from '../../../../engines/markdown/svgBlocks'
 
-export type CodeBlockKind = 'code' | 'latex' | 'mermaid' | 'xgraph'
+export type CodeBlockKind = 'code' | 'latex' | 'mermaid' | 'xgraph' | 'svg'
 export type DiagramFormat = 'svg' | 'png'
 
 export interface CodeBlockChromeOptions {
@@ -40,6 +42,7 @@ function languageOf(block: HTMLElement): string {
 export function codeBlockKind(block: HTMLElement, isMathLanguage: (language: string) => boolean): CodeBlockKind {
   if (block.querySelector('.notia-xgraph-host')) return 'xgraph'
   if (block.querySelector('.notia-mermaid-inline-host')) return 'mermaid'
+  if (svgKindOf(languageOf(block))) return 'svg'
   return isMathLanguage(languageOf(block)) ? 'latex' : 'code'
 }
 
@@ -184,6 +187,13 @@ function decorate(block: HTMLElement, options: CodeBlockChromeOptions): void {
       const exporter = exportButton('svg', () => mermaidSvg(block), options)
       exporter.classList.add(CHROME_CLASS)
       group.append(exporter)
+    }
+  }
+  if (kind === 'svg') {
+    if (!block.dataset.notiaView) block.dataset.notiaView = 'split'
+    if (!tools.querySelector('.notia-code-segmented')) tools.firstElementChild?.after(segmented(block))
+    if (!tools.querySelector('.notia-code-caption')) {
+      group.before(caption(svgKindOf(languageOf(block)) === 'animated' ? 'SVG animado (SMIL)' : 'SVG estático'))
     }
   }
   if (kind === 'xgraph') {

@@ -20,8 +20,8 @@ use super::protocol::{
 };
 use super::runtime::InteractionRuntime;
 use super::tool_routing::{
-    area_coverage, area_ids, needs_routing, offered_areas, parse_area_ids, parse_switch_arguments, tool_area, turn_tools,
-    MAX_AREA_SWITCHES, SWITCH_AREA_TOOL,
+    area_coverage, area_ids, fallback_areas, joined_areas, needs_routing, offered_areas, parse_area_ids, parse_switch_arguments,
+    tool_area, turn_tools, AreaSwitch, ToolArea, MAX_AREA_SWITCHES, SWITCH_AREA_TOOL,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -30,6 +30,14 @@ pub struct ProviderRequest {
     pub context: BackendRequestContext,
     pub messages: Vec<ProviderMessage>,
     pub tools: Vec<ToolDefinition>,
+    /// Asks the model without its thinking: a thinking model that answered
+    /// nothing (it spent the call thinking) is asked again so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub without_thinking: bool,
+    /// A short classification (the routing call): the same input gets the
+    /// same answer, so it goes at a low temperature.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub classifying: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -73,7 +81,7 @@ pub enum ProviderStreamDelta {
     Content(String),
 }
 
-/// Puerto de infraestructura para Ollama, un proveedor remoto o un mock.
+/// Puerto de infraestructura para OpenCode Go, otro proveedor remoto o un mock.
 /// Ningún método conoce Tauri, WebView, React ni la ejecución de una tool.
 pub trait AgentProvider: Send + Sync {
     fn chat(
@@ -256,12 +264,31 @@ pub struct AgentRuntimeOptions {
     pub max_empty_responses: u32,
     pub max_pending_action_corrections: u32,
     pub stream_final_response: bool,
+    /// Streams every round, also the first ones before any tool result, so a
+    /// run whose thinking someone watches live (an AI task phase) shows it
+    /// from the start instead of only after its first tool call.
+    pub stream_every_round: bool,
     pub projection: ToolCatalogProjection,
     /// Model that decides whether a reply without tools only announces a
     /// step; without it, fixed phrases decide (`contains_pending_action`).
     pub continuation_judge: Option<super::continuation::ContinuationJudge>,
     /// Records the library saves without asking (see `auto_confirm`).
     pub auto_confirm: super::auto_confirm::AutoConfirm,
+    /// Model that picks the areas a routed run lacks when the agent says
+    /// what it needs (`change_tool_areas` with `need`); without it, the
+    /// words of the need decide (`fallback_areas`).
+    pub area_router: Option<super::area_router::AreaRouter>,
+    /// Tools that ask for confirmation in the catalog but run without asking
+    /// in this library (Configuración → IA → Confirmaciones), as with
+    /// «Confirmar todos»: the preview still validates the input, and the
+    /// change runs as confirmed against it.
+    pub auto_confirmed_tools: HashSet<String>,
+    /// Times a turn that was about to end badly goes back to work instead:
+    /// a provider failure after its retries, no answer, a step announced and
+    /// never run, or a tool that failed and the answer left unresolved. Each
+    /// recovery gives the agent its tools and a correction that names what
+    /// went wrong (see `RecoveryReason`).
+    pub max_recovery_attempts: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -277,12 +304,16 @@ impl Default for AgentRuntimeOptions {
             limits: BackendLimits::default(),
             max_provider_retries: 2,
             max_tool_retries: 1,
-            max_empty_responses: 1,
+            max_empty_responses: 2,
             max_pending_action_corrections: 2,
             stream_final_response: true,
+            stream_every_round: false,
             projection: ToolCatalogProjection::Full,
             continuation_judge: None,
             auto_confirm: super::auto_confirm::AutoConfirm::default(),
+            area_router: None,
+            auto_confirmed_tools: HashSet::new(),
+            max_recovery_attempts: 1,
         }
     }
 }
@@ -298,6 +329,9 @@ const MAX_FRAGMENT_RETRIES: u32 = 2;
 const PROVIDER_RETRY_PAUSES: [std::time::Duration; 2] =
     [std::time::Duration::from_secs(2), std::time::Duration::from_secs(5)];
 const PAUSE_STEP: std::time::Duration = std::time::Duration::from_millis(200);
+/// Wait before a turn whose provider kept failing tries its round again
+/// (see `max_recovery_attempts`).
+const RECOVERY_PAUSE: std::time::Duration = std::time::Duration::from_secs(5);
 /// Characters of tool results the conversation keeps in full. Past it, the
 /// results older than the most recent ones are reduced to a short summary,
 /// so a long run keeps its request and its recent evidence inside the
@@ -510,10 +544,12 @@ fn run_agent_inner(
                 .map(provider_message_from_backend)
                 .collect::<Vec<_>>()
         });
-    let provider_request = |messages: &[ProviderMessage], tools: &[ToolDefinition], with_tools: bool| ProviderRequest {
+    let provider_request = |messages: &[ProviderMessage], tools: &[ToolDefinition], with_tools: bool, without_thinking: bool| ProviderRequest {
         context: request.context.clone(),
         messages: messages.to_vec(),
         tools: if with_tools { tools.to_vec() } else { Vec::new() },
+        without_thinking,
+        classifying: false,
     };
     let mut executed = HashMap::<String, ExecutedTool>::new();
     let mut tool_results = continuation
@@ -523,6 +559,8 @@ fn run_agent_inner(
     let mut result_indexes = HashMap::<String, usize>::new();
     let mut rounds = continuation.as_ref().map(|value| value.rounds).unwrap_or(0);
     let mut empty_responses = 0;
+    // The tool each call of the turn named, for the summary of a silent end.
+    let mut call_names = HashMap::<String, String>::new();
     let mut pending_action_corrections = 0;
     let mut finance_corrections = 0;
     let mut fragment_retries = 0;
@@ -530,6 +568,10 @@ fn run_agent_inner(
     let mut streamed_in_turn = false;
     let mut stalled_rounds = 0;
     let mut event_count = 0usize;
+    let mut recoveries = 0u32;
+    // Calls the person declined with a proposal instead: their failure is
+    // their answer, not something to fix.
+    let mut declined_calls = HashSet::<String>::new();
 
     // «Confirmar todos» lasts until this request ends: every later pause
     // keeps it in its continuation.
@@ -542,6 +584,7 @@ fn run_agent_inner(
                 if !value.accepted && value.suggestion.as_deref().is_some_and(|value| !value.trim().is_empty()) =>
             {
                 let suggestion = value.suggestion.as_deref().unwrap_or_default().trim();
+                declined_calls.insert(continuation.pending_call.id.clone());
                 let result = ToolResult {
                     call_id: continuation.pending_call.id.clone(),
                     ok: false,
@@ -562,7 +605,7 @@ fn run_agent_inner(
                     request_id: request.context.request_id.clone(),
                     changed: false,
                     rounds,
-                    response: channel_response("La operación fue rechazada.".to_string()),
+                    response: channel_response(declined_message(&continuation.pending_call.name, value.expired)),
                     tool_results,
                 };
                 state.store_response(&request.context, &request.idempotency_key, &response)?;
@@ -718,6 +761,9 @@ fn run_agent_inner(
 
     while options.max_rounds.is_none_or(|max| rounds < max) {
         control.check()?;
+        // What the person said while the run worked goes in before the
+        // next call, so the agent follows it from this round on.
+        messages.extend(control.take_guidance().iter().map(|text| person_guidance(text)));
         rounds += 1;
         emit(
             events,
@@ -728,13 +774,15 @@ fn run_agent_inner(
                 round: rounds,
             },
         )?;
-        let should_stream = options.stream_final_response && had_tool_result;
+        let should_stream = options.stream_final_response && (had_tool_result || options.stream_every_round);
         // A run that kept repeating its calls answers with what it has.
-        let answer_only = stalled_rounds >= MAX_STALLED_ROUNDS;
+        let answer_only =
+            stalled_rounds >= MAX_STALLED_ROUNDS || last_try_answers(empty_responses, !tool_results.is_empty(), options);
         compact_tool_results(&mut messages);
-        let provider_request = provider_request(&messages, &tools, !answer_only);
+        // After an empty answer the rounds go without thinking.
+        let provider_request = provider_request(&messages, &tools, !answer_only, empty_responses > 0);
         let mut streamed_content = false;
-        let mut provider_response = call_provider_with_retry(
+        let mut provider_response = match call_provider_with_retry(
             provider,
             &provider_request,
             control,
@@ -743,7 +791,26 @@ fn run_agent_inner(
             streamed_in_turn,
             events,
             &mut streamed_content,
-        )?;
+        ) {
+            Ok(response) => response,
+            // A provider that kept failing gets one more try after a longer
+            // pause, without streaming, before the turn ends with its error.
+            Err(error) if error.retryable && error.code != BackendErrorCode::Cancelled && recoveries < options.max_recovery_attempts => {
+                recoveries += 1;
+                pause_before_retry(control, RECOVERY_PAUSE)?;
+                call_provider_with_retry(
+                    provider,
+                    &provider_request,
+                    control,
+                    options.max_provider_retries,
+                    false,
+                    false,
+                    events,
+                    &mut streamed_content,
+                )?
+            }
+            Err(error) => return Err(error),
+        };
         // A streamed answer that was only markup (a call written as text
         // that could not be recovered) comes back empty; the round is asked
         // again without streaming.
@@ -773,6 +840,22 @@ fn run_agent_inner(
             );
             provider_message.content = answer;
         }
+        // An answer that is only a call written as text (`name: {…}`, often
+        // cut to `_summary: {}`) is run when it names an offered tool and is
+        // otherwise no answer: the person never gets it as the reply.
+        if provider_message.tool_calls.is_empty() {
+            let offered = if answer_only { Vec::new() } else { tools.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>() };
+            if let Some(call) = crate::tool_call_recovery::recover_bare_call(&provider_message.content, &offered) {
+                provider_message.tool_calls.push(ProviderToolCall {
+                    id: format!("recovered-{rounds}"),
+                    name: call.name,
+                    arguments: call.arguments,
+                });
+                provider_message.content.clear();
+            } else if crate::tool_call_recovery::is_call_fragment(&provider_message.content) {
+                provider_message.content.clear();
+            }
+        }
         let mut content = provider_message.content.trim().to_string();
         let calls = provider_message
             .tool_calls
@@ -789,13 +872,16 @@ fn run_agent_inner(
                 round: rounds,
             })
             .collect::<Vec<_>>();
+        call_names.extend(calls.iter().map(|call| (call.id.clone(), call.name.clone())));
         messages.push(provider_message);
 
         if calls.is_empty() {
             if content.is_empty() {
                 if empty_responses < options.max_empty_responses && has_rounds_left(rounds, options) {
                     empty_responses += 1;
-                    messages.push(system_correction(if answer_only {
+                    // The last try of a turn that already worked goes without
+                    // tools: the model only has to write what it did.
+                    messages.push(system_correction(if answer_only || last_try_answers(empty_responses, !tool_results.is_empty(), options) {
                         "En esta ronda no hay herramientas. Respondé ahora con lo que ya hiciste y lo que falta, usando los resultados que tenés; no finalices vacío."
                     } else {
                         "La ronda anterior no devolvió contenido ni herramientas. Genera una respuesta útil o ejecuta la acción mediante las herramientas disponibles; no finalices vacío."
@@ -804,11 +890,20 @@ fn run_agent_inner(
                 }
             }
         }
+        // A turn about to end without an answer goes back to work once with
+        // its tools, before the summary of what it did or the error.
+        if calls.is_empty() && content.is_empty() && recoveries < options.max_recovery_attempts && has_rounds_left(rounds, options) {
+            recoveries += 1;
+            empty_responses = 0;
+            stalled_rounds = 0;
+            messages.push(system_correction(RecoveryReason::NoAnswer.correction(&[]).as_str()));
+            continue;
+        }
         // A model that worked and then writes nothing still ends the turn:
         // the person learns what was done instead of losing it to an error.
         let summarized = calls.is_empty() && content.is_empty() && !tool_results.is_empty();
         if summarized {
-            content = work_summary(&tool_results);
+            content = work_summary(&tool_results, &call_names);
         }
         if calls.is_empty() {
             if content.is_empty() {
@@ -866,6 +961,11 @@ fn run_agent_inner(
                     ));
                     continue;
                 }
+                if recoveries < options.max_recovery_attempts && has_rounds_left(rounds, options) {
+                    recoveries += 1;
+                    messages.push(system_correction(RecoveryReason::AnnouncedStep.correction(&[]).as_str()));
+                    continue;
+                }
                 return fail(
                     events,
                     options,
@@ -888,6 +988,11 @@ fn run_agent_inner(
                         messages.push(system_correction(correction.message));
                         continue;
                     }
+                    if correction.blocking && recoveries < options.max_recovery_attempts && has_rounds_left(rounds, options) {
+                        recoveries += 1;
+                        messages.push(system_correction(correction.message));
+                        continue;
+                    }
                     if correction.blocking {
                         return fail(
                             events,
@@ -901,6 +1006,17 @@ fn run_agent_inner(
                             ),
                         );
                     }
+                }
+            }
+            // An answer that leaves a failed tool unresolved goes back to work
+            // once: the agent fixes the call, takes another way or says why not.
+            if !summarized && !answer_only && !tools.is_empty() && recoveries < options.max_recovery_attempts && has_rounds_left(rounds, options) {
+                let failures = unresolved_failures(&tool_results, &call_names, &declined_calls);
+                if !failures.is_empty() {
+                    recoveries += 1;
+                    stalled_rounds = 0;
+                    messages.push(system_correction(RecoveryReason::FailedTools.correction(&failures).as_str()));
+                    continue;
                 }
             }
             return complete_run(state, events, options, &mut event_count, request, rounds, tool_results, content, streamed_content);
@@ -951,10 +1067,12 @@ fn run_agent_inner(
                         round: rounds,
                     },
                 )?;
+                let offered = offered_areas(&pool);
                 let requested = if area_switches >= MAX_AREA_SWITCHES {
                     Err("Ya cambiaste de área muchas veces en este pedido: seguí con las herramientas que tenés o respondé con lo que lograste.".to_string())
                 } else {
-                    parse_switch_arguments(&call.arguments, &offered_areas(&pool))
+                    parse_switch_arguments(&call.arguments, &offered)
+                        .map(|switch| switched_areas(switch, &areas, &offered, request, options, control))
                 };
                 let result = match requested {
                     Ok(next) => {
@@ -1042,6 +1160,33 @@ fn run_agent_inner(
                         operation_id: Some(call.id.clone()),
                     },
                 )?;
+                append_tool_message(&mut messages, &call, &result);
+                had_tool_result = true;
+                continue;
+            }
+            // A tool of an area that is not loaded (or loaded only with its
+            // reads) loads its area for the next round, which the agent
+            // calls again with the tool's real parameters.
+            let missing_area = (routed && area_switches < MAX_AREA_SWITCHES && !tools.iter().any(|tool| tool.name == call.name))
+                .then(|| unloaded_area(&call.name, &pool))
+                .flatten();
+            if let Some(area) = missing_area {
+                area_switches += 1;
+                progressed = true;
+                areas = joined_areas(&[area], &areas);
+                tools = with_attachment_tool(turn_tools(&pool, &areas, options.limits.max_tools));
+                let result = ToolResult {
+                    call_id: call.id.clone(),
+                    ok: false,
+                    changed: false,
+                    data: None,
+                    error: Some(BackendError::invalid_input(format!(
+                        "{} es del área «{}», que no estaba cargada: ya la cargué. Volvé a llamarla en la ronda siguiente, con los parámetros de su definición.",
+                        call.name,
+                        area.id()
+                    ))),
+                    preview: None,
+                };
                 append_tool_message(&mut messages, &call, &result);
                 had_tool_result = true;
                 continue;
@@ -1185,23 +1330,26 @@ fn run_agent_inner(
                 if prior.is_some() {
                     retry_count += 1;
                 }
-                // Preview validates the input before asking the user. Invalid
-                // input returns to the model as a failed tool result instead
-                // of a confirmation that could only fail after approval.
+                // Preview validates the input before asking the user. Input the
+                // model can fix (invalid, a document that already exists or is
+                // missing, a refused target) returns to it as a failed tool
+                // result instead of a confirmation that could only fail after
+                // approval, or of ending the whole run.
                 let mut preflight_preview = None;
                 let mut rejected_input = None;
                 if tool.requires_confirmation && authorization.is_ok() && interactions.is_some() {
                     match executor.preview(&request.context, &call) {
                         Ok(preview) => preflight_preview = Some(preview),
-                        Err(error) if error.code == BackendErrorCode::InvalidInput => {
-                            rejected_input = Some(error)
-                        }
+                        Err(error) if is_fixable_by_the_model(&error) => rejected_input = Some(error),
                         Err(error) => return Err(error),
                     }
                 }
                 // A record the library saves without asking goes on as if
-                // the person had confirmed it (see `auto_confirm`).
-                let auto_confirmed = tool.requires_confirmation && options.auto_confirm.covers(&call.name);
+                // the person had confirmed it (see `auto_confirm`), and so
+                // does a tool whose confirmation the library turned off
+                // (see `tool_confirmations`), like «Confirmar todos».
+                let auto_confirmed = tool.requires_confirmation
+                    && (options.auto_confirm.covers(&call.name) || options.auto_confirmed_tools.contains(&call.name));
                 if tool.requires_confirmation && authorization.is_ok() && rejected_input.is_none() && !approve_all && !auto_confirmed {
                     if let Some(interactions) = interactions {
                         let preview = preflight_preview.flatten();
@@ -1280,7 +1428,7 @@ fn run_agent_inner(
                         return Ok(approved_plan_result(&call, approved_by));
                     }
                     if confirmed {
-                        let decision = ConfirmationDecision {
+                        let decision = ConfirmationDecision { expired: false,
                             operation_id: call.id.clone(),
                             accepted: true,
                             hunk_ids: Vec::new(),
@@ -1498,6 +1646,7 @@ fn call_provider_with_retry(
     streamed_content: &mut bool,
 ) -> Result<ProviderResponse, BackendError> {
     let mut attempts = 0;
+    let mut stream = stream;
     loop {
         control.check()?;
         let result = if stream {
@@ -1535,13 +1684,21 @@ fn call_provider_with_retry(
                 pause_before_retry(control, PROVIDER_RETRY_PAUSES[(attempts as usize).min(PROVIDER_RETRY_PAUSES.len() - 1)])?;
                 attempts += 1;
             }
+            // A stream cut after part of the answer (OpenCode Go's 502
+            // «Streaming response failed», 2026-12-08) is asked again whole,
+            // without streaming: the final answer replaces the partial text.
+            Err(error) if error.retryable && attempts < max_retries && stream => {
+                pause_before_retry(control, PROVIDER_RETRY_PAUSES[(attempts as usize).min(PROVIDER_RETRY_PAUSES.len() - 1)])?;
+                attempts += 1;
+                stream = false;
+            }
             Err(error) => return Err(error),
         }
     }
 }
 
 /// Waits before asking the provider again, so a server failure that passes
-/// in seconds (an Ollama 500) does not end the turn; a cancel stops the wait.
+/// in seconds (a provider's 500) does not end the turn; a cancel stops the wait.
 fn pause_before_retry(control: &RequestControl, pause: std::time::Duration) -> Result<(), BackendError> {
     let until = std::time::Instant::now() + pause;
     while std::time::Instant::now() < until {
@@ -1651,17 +1808,25 @@ fn announces_pending_step(
     tools_run: usize,
     can_continue: bool,
 ) -> bool {
-    let judged = options.continuation_judge.as_ref().filter(|_| can_continue).and_then(|judge| {
-        let last_request = request
-            .messages
-            .iter()
-            .rev()
-            .find(|message| message.role == MessageRole::User)
-            .map(|message| message.content.as_str())
-            .unwrap_or_default();
-        judge.announces_pending_step(&request.context, control, last_request, content, tools_run)
-    });
+    let judged = options
+        .continuation_judge
+        .as_ref()
+        .filter(|_| can_continue)
+        .and_then(|judge| judge.announces_pending_step(&request.context, control, last_user_request(request), content, tools_run));
     judged.unwrap_or_else(|| contains_pending_action(content))
+}
+
+/// An indication of the person that arrived while the run worked.
+fn person_guidance(text: &str) -> ProviderMessage {
+    ProviderMessage {
+        role: ProviderMessageRole::User,
+        content: format!(
+            "Indicación nueva de la persona mientras trabajabas (seguila desde ahora, sin repetir lo que ya hiciste salvo que lo pida):\n{text}"
+        ),
+        images: Vec::new(),
+        tool_calls: Vec::new(),
+        tool_name: None,
+    }
 }
 
 fn system_correction(content: &str) -> ProviderMessage {
@@ -1897,48 +2062,113 @@ fn plan_from_call(call: &ToolCall) -> Result<super::ExecutionPlan, BackendError>
 }
 
 /// How the answer of a turn the model ended without writing starts.
-pub(crate) const WORK_SUMMARY_START: &str = "El modelo no redactó la respuesta final";
+pub(crate) const WORK_SUMMARY_START: &str = "No llegué a redactar la respuesta";
 
 /// What the agent did, from its tool results, for a turn the model ended
-/// without writing an answer.
-fn work_summary(results: &[ToolResult]) -> String {
-    let done = results.iter().filter(|result| result.ok).count();
-    let changed = results.iter().filter(|result| result.ok && result.changed).count();
-    let failed = results.len() - done;
-    let plural = |count: usize, one: &str, many: &str| format!("{count} {}", if count == 1 { one } else { many });
-    let mut summary = format!(
-        "{WORK_SUMMARY_START}, pero trabajé en el pedido: {} con herramientas",
-        plural(done, "acción", "acciones")
-    );
-    if changed > 0 {
-        summary.push_str(&format!(" ({} datos)", plural(changed, "cambió", "cambiaron")));
-    }
-    summary.push('.');
-    if failed > 0 {
-        summary.push_str(&format!(" {}", plural(failed, "falló", "fallaron")));
-        // The backend errors are written for the user; up to three distinct
-        // ones say why without another turn.
-        let mut reasons = Vec::new();
-        for result in results.iter().filter(|result| !result.ok) {
-            let Some(message) = result.error.as_ref().map(|error| error.message.trim()) else {
-                continue;
-            };
-            let message = bounded_reason(message);
-            if !message.is_empty() && !reasons.contains(&message) && reasons.len() < MAX_SUMMARY_REASONS {
-                reasons.push(message);
-            }
-        }
-        if !reasons.is_empty() {
-            summary.push_str(&format!(": {}", reasons.iter().map(|reason| format!("«{reason}»")).collect::<Vec<_>>().join("; ")));
-        }
-        summary.push('.');
-    }
-    summary.push_str(" Pedime que revise cómo quedó si querés el detalle.");
-    summary
+/// without writing an answer: one line per distinct action and outcome, so
+/// the person knows whether what they asked happened.
+/// Why a turn about to end badly goes back to work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecoveryReason {
+    /// It was ending without an answer.
+    NoAnswer,
+    /// It kept announcing a step it never ran.
+    AnnouncedStep,
+    /// Tools failed and its answer did not resolve them.
+    FailedTools,
 }
 
-/// Distinct tool errors quoted in a turn summary.
-const MAX_SUMMARY_REASONS: usize = 3;
+impl RecoveryReason {
+    /// The correction the agent gets; `failures` lists `(tool, reason)`.
+    fn correction(self, failures: &[(String, String)]) -> String {
+        let close = "Si de verdad no se puede, respondé con el resultado real: qué se hizo, qué no, por qué y qué necesitás de la persona. No finalices vacío.";
+        match self {
+            Self::NoAnswer => format!(
+                "El turno estaba por terminar sin respuesta. Revisá el pedido y los resultados que ya tenés: si falta algo, hacelo ahora con las herramientas, respetando autorización y confirmaciones, y después respondé. {close}"
+            ),
+            Self::AnnouncedStep => format!(
+                "Anunciaste varias veces un paso sin ejecutarlo. Llamá ahora la herramienta que corresponde para completar el pedido, respetando autorización y confirmaciones. {close}"
+            ),
+            Self::FailedTools => {
+                let lines = failures.iter().map(|(tool, reason)| format!("- {tool}: «{reason}»")).collect::<Vec<_>>().join("\n");
+                format!(
+                    "Antes de terminar: estas herramientas fallaron en este pedido y tu respuesta no lo resolvió:\n{lines}\nIntentá solucionarlo ahora: corregí los datos de la llamada, buscá lo que falte con otras herramientas o probá otro camino, respetando autorización y confirmaciones. Si ya lo resolviste de otra forma, respondé con el resultado. {close}"
+                )
+            }
+        }
+    }
+}
+
+/// Most failures a recovery correction names.
+const MAX_RECOVERY_FAILURES: usize = 3;
+
+/// The failed calls of this run that no later call of the same tool fixed,
+/// as `(tool, reason)`: not cancelled, not refused by authorization and not
+/// declined by the person, whose failure is their answer.
+fn unresolved_failures(
+    results: &[ToolResult],
+    call_names: &HashMap<String, String>,
+    declined_calls: &HashSet<String>,
+) -> Vec<(String, String)> {
+    let mut failures = Vec::new();
+    for (index, result) in results.iter().enumerate() {
+        let Some(error) = result.error.as_ref().filter(|_| !result.ok) else {
+            continue;
+        };
+        if matches!(error.code, BackendErrorCode::Cancelled | BackendErrorCode::Forbidden) || declined_calls.contains(&result.call_id) {
+            continue;
+        }
+        let Some(name) = call_names.get(&result.call_id) else {
+            continue;
+        };
+        let fixed = results[index + 1..]
+            .iter()
+            .any(|later| later.ok && call_names.get(&later.call_id) == Some(name));
+        let failure = (name.clone(), bounded_reason(&error.message));
+        if !fixed && !failures.contains(&failure) {
+            failures.push(failure);
+        }
+    }
+    failures.truncate(MAX_RECOVERY_FAILURES);
+    failures
+}
+
+fn work_summary(results: &[ToolResult], call_names: &HashMap<String, String>) -> String {
+    let mut lines = Vec::<String>::new();
+    for result in results {
+        let action = call_names
+            .get(&result.call_id)
+            .map(|name| crate::telegram_bot::tool_label(name))
+            .unwrap_or("una acción");
+        let outcome = match (&result.error, result.ok, result.changed) {
+            (_, true, true) => "listo, cambió datos".to_string(),
+            (_, true, false) => "listo".to_string(),
+            // The backend errors are written for the person.
+            (Some(error), false, _) if !bounded_reason(&error.message).is_empty() => {
+                format!("no se hizo: «{}»", bounded_reason(&error.message))
+            }
+            (_, false, _) => "no se hizo".to_string(),
+        };
+        let mut characters = action.chars();
+        let action = characters.next().map(|first| first.to_uppercase().chain(characters).collect::<String>()).unwrap_or_default();
+        let line = format!("- {action}: {outcome}.");
+        if !lines.contains(&line) {
+            lines.push(line);
+        }
+    }
+    if lines.len() > MAX_SUMMARY_LINES {
+        let more = lines.len() - MAX_SUMMARY_LINES;
+        lines.truncate(MAX_SUMMARY_LINES);
+        lines.push(format!("- Y {more} {} más.", if more == 1 { "acción" } else { "acciones" }));
+    }
+    format!(
+        "{WORK_SUMMARY_START}, pero esto es lo que pasó con el pedido:\n\n{}\n\nPreguntame «¿cómo quedó?» si querés que lo revise.",
+        lines.join("\n")
+    )
+}
+
+/// Lines of actions a turn summary lists.
+const MAX_SUMMARY_LINES: usize = 8;
 /// Characters kept of each quoted tool error.
 const MAX_SUMMARY_REASON_CHARS: usize = 200;
 
@@ -1950,6 +2180,55 @@ fn bounded_reason(message: &str) -> String {
     } else {
         kept
     }
+}
+
+/// The area of a tool the actor may use (it is in the run's `pool`).
+fn unloaded_area(name: &str, pool: &[ToolDefinition]) -> Option<ToolArea> {
+    pool.iter().any(|tool| tool.name == name).then(|| tool_area(name)).flatten()
+}
+
+/// The last message the person wrote.
+fn last_user_request(request: &AgentRequest) -> &str {
+    request
+        .messages
+        .iter()
+        .rev()
+        .find(|message| message.role == MessageRole::User)
+        .map(|message| message.content.as_str())
+        .unwrap_or_default()
+}
+
+/// The areas after a `change_tool_areas` call: the ones it names, or those
+/// the router (else the words) picks for its need ahead of the current ones.
+fn switched_areas(
+    switch: AreaSwitch,
+    current: &[ToolArea],
+    offered: &[ToolArea],
+    request: &AgentRequest,
+    options: &AgentRuntimeOptions,
+    control: &RequestControl,
+) -> Vec<ToolArea> {
+    match switch {
+        AreaSwitch::Areas(areas) => areas,
+        AreaSwitch::Need(need) => {
+            let routed = options
+                .area_router
+                .as_ref()
+                .and_then(|router| router.areas_for(&request.context, control, last_user_request(request), &need, current, offered));
+            let needed = routed.unwrap_or_else(|| fallback_areas(&need, offered, false, None, None));
+            joined_areas(&needed, current)
+        }
+    }
+}
+
+/// A tool error the model can answer by changing its call: the input, or
+/// the document or entry it names. Storage, provider and internal failures
+/// still end the run.
+fn is_fixable_by_the_model(error: &BackendError) -> bool {
+    matches!(
+        error.code,
+        BackendErrorCode::InvalidInput | BackendErrorCode::NotFound | BackendErrorCode::Conflict | BackendErrorCode::Forbidden | BackendErrorCode::Unsupported
+    )
 }
 
 /// The error of a call to a tool the round does not carry. In a routed
@@ -2050,6 +2329,12 @@ fn has_rounds_left(rounds: u32, options: &AgentRuntimeOptions) -> bool {
     options.max_rounds.is_none_or(|max| rounds < max)
 }
 
+/// Whether the next round is the last try after empty answers of a turn
+/// that already ran tools: it goes without tools, so the model writes.
+fn last_try_answers(empty_responses: u32, worked: bool, options: &AgentRuntimeOptions) -> bool {
+    worked && options.max_empty_responses > 0 && empty_responses >= options.max_empty_responses
+}
+
 /// Whether the turn can write Finanzas: its own scope, or another scope
 /// (the library chat) that offers the finance tools.
 fn offers_finance_writes(request: &AgentRequest, tools: &[ToolDefinition]) -> bool {
@@ -2104,6 +2389,21 @@ fn fail(
     Err(error)
 }
 
+/// The answer of a request whose change the person did not approve: which
+/// change, and that it was cancelled or its confirmation expired, so a
+/// later turn knows why it is missing and does not retry on its own.
+fn declined_message(tool_name: &str, expired: bool) -> String {
+    if expired {
+        format!(
+            "No se aplicó el cambio ({tool_name}): la confirmación venció sin respuesta, la persona no la rechazó. Nada quedó a medias; si todavía lo quiere, hay que volver a pedirlo y confirmarlo."
+        )
+    } else {
+        format!(
+            "La operación fue rechazada: la persona canceló el cambio ({tool_name}) y no se aplicó. Nada quedó a medias; no lo vuelvas a proponer salvo que lo pida."
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2112,7 +2412,7 @@ mod tests {
     use crate::{
         BackendActor, BackendChannel, BackendScope, OperationState, PersistencePolicy, VecEventSink,
     };
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     fn request(tools: Vec<ToolDefinition>) -> AgentRequest {
         AgentRequest {
@@ -2146,7 +2446,11 @@ mod tests {
             tool_areas: None,
             thinking: None,
             conversational: false,
+            prompt_contexts: None,
+            origin_chat: None,
+            fixed_prompt: false,
             ai_task: None,
+            workflow_node: None,
         }
     }
 
@@ -2259,6 +2563,8 @@ mod tests {
             context: request(Vec::new()).context,
             messages: Vec::new(),
             tools: Vec::new(),
+            without_thinking: false,
+            classifying: false,
         };
         let mut streamed = false;
         let response = call_provider_with_retry(
@@ -2275,6 +2581,60 @@ mod tests {
         assert_eq!(response.message.content, "dato");
         assert_eq!(events.events().len(), 4_000);
         assert!(streamed);
+    }
+
+    #[test]
+    fn a_run_that_streams_every_round_shows_its_first_thinking() {
+        /// Thinks aloud only when streamed, like a thinking model.
+        struct Thinker;
+        fn answer() -> ProviderResponse {
+            ProviderResponse {
+                message: ProviderMessage {
+                    role: ProviderMessageRole::Assistant,
+                    content: "La respuesta está lista.".into(),
+                    images: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_name: None,
+                },
+            }
+        }
+        impl AgentProvider for Thinker {
+            fn chat(&self, _: &ProviderRequest, _: &RequestControl) -> Result<ProviderResponse, BackendError> {
+                Ok(answer())
+            }
+            fn stream_chat(
+                &self,
+                _: &ProviderRequest,
+                _: &RequestControl,
+                on_delta: &mut dyn FnMut(ProviderStreamDelta) -> Result<(), BackendError>,
+            ) -> Result<ProviderResponse, BackendError> {
+                on_delta(ProviderStreamDelta::Thinking("planifico".into()))?;
+                on_delta(ProviderStreamDelta::Content("La respuesta está lista.".into()))?;
+                Ok(answer())
+            }
+            fn tool_chat(&self, _: &ProviderRequest, _: &RequestControl) -> Result<ProviderResponse, BackendError> {
+                Ok(answer())
+            }
+        }
+        let thinking_of = |options: &AgentRuntimeOptions| {
+            let events = VecEventSink::default();
+            run_agent(
+                &Thinker,
+                &FailingExecutor,
+                &NoopAgentState,
+                &events,
+                &request(vec![tool("read_library_documents", true)]),
+                &principal(),
+                &RequestControl::new(None),
+                options,
+            )
+            .expect("agent completes");
+            events.events().iter().filter(|event| matches!(event, BackendEvent::ThinkingSummary { .. })).count()
+        };
+        assert_eq!(thinking_of(&AgentRuntimeOptions::default()), 0);
+        let mut options = AgentRuntimeOptions::default();
+        options.stream_every_round = true;
+        assert_eq!(thinking_of(&options), 1);
     }
 
     struct Provider {
@@ -2525,7 +2885,7 @@ mod tests {
     }
 
     fn accepted(approve_all: bool) -> ConfirmationDecision {
-        ConfirmationDecision { operation_id: "call-1".into(), accepted: true, hunk_ids: Vec::new(), approve_all, suggestion: None }
+        ConfirmationDecision { expired: false, operation_id: "call-1".into(), accepted: true, hunk_ids: Vec::new(), approve_all, suggestion: None }
     }
 
     /// An answer written along with only a note of the agent (here, how the
@@ -2679,9 +3039,56 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_whose_confirmation_the_library_turned_off_runs_without_asking() {
+        let run = |auto: &[&str], executor: &Executor| {
+            let provider = Provider {
+                responses: Mutex::new(vec![
+                    assistant(
+                        "",
+                        vec![ProviderToolCall {
+                            id: "call-1".into(),
+                            name: "move_gmail_messages".into(),
+                            arguments: serde_json::json!({"ids": ["m-1"], "label": "Bancos"}),
+                        }],
+                    ),
+                    assistant("Listo, los moví.", Vec::new()),
+                ]),
+                calls: Mutex::new(0),
+            };
+            let mut save = tool("move_gmail_messages", false);
+            save.requires_confirmation = true;
+            let options = AgentRuntimeOptions {
+                auto_confirmed_tools: auto.iter().map(|name| name.to_string()).collect(),
+                ..AgentRuntimeOptions::default()
+            };
+            run_agent_inner(
+                &provider,
+                executor,
+                &NoopAgentState,
+                &VecEventSink::default(),
+                &request(vec![save]),
+                &principal(),
+                &RequestControl::new(None),
+                &options,
+                None,
+                None,
+                None,
+            )
+        };
+        let executor = read_executor();
+        assert_eq!(run(&["move_gmail_messages"], &executor).expect("runs").response.markdown, "Listo, los moví.");
+        assert_eq!(*executor.executions.lock().expect("executions"), 1);
+
+        // Another tool turned off does not change this one.
+        let executor = read_executor();
+        assert_eq!(run(&["send_gmail_message"], &executor).expect_err("asks").code, BackendErrorCode::Conflict);
+        assert_eq!(*executor.executions.lock().expect("executions"), 0);
+    }
+
+    #[test]
     fn a_proposal_instead_of_a_change_goes_back_to_the_model() {
         let executor = read_executor();
-        let decision = ConfirmationDecision {
+        let decision = ConfirmationDecision { expired: false,
             operation_id: "call-1".into(),
             accepted: false,
             hunk_ids: Vec::new(),
@@ -2696,8 +3103,13 @@ mod tests {
 
         let decision = ConfirmationDecision { accepted: false, ..accepted(false) };
         let (result, calls) = resume_confirmation(decision, &read_executor());
-        assert_eq!(result.expect("a plain rejection ends").response.markdown, "La operación fue rechazada.");
+        assert!(result.expect("a plain rejection ends").response.markdown.starts_with("La operación fue rechazada: la persona canceló el cambio ("));
         assert_eq!(calls, 0);
+
+        // A confirmation nobody answered says so: the person did not say no.
+        let decision = ConfirmationDecision { accepted: false, expired: true, ..accepted(false) };
+        let (result, _) = resume_confirmation(decision, &read_executor());
+        assert!(result.expect("an expired confirmation ends").response.markdown.contains("venció sin respuesta, la persona no la rechazó"));
     }
 
     #[test]
@@ -2753,7 +3165,7 @@ mod tests {
             approve_all: false,
             tool_areas: None,
         };
-        let decision = ResumeDecision::Confirmation(ConfirmationDecision {
+        let decision = ResumeDecision::Confirmation(ConfirmationDecision { expired: false,
             operation_id: "call-1".into(),
             accepted: true,
             hunk_ids: Vec::new(),
@@ -3077,6 +3489,152 @@ mod tests {
         }
     }
 
+    /// «Anotame 75 lucas de Mercadopago en limpieza facial» (2026-12-08):
+    /// after its tools the model answered `_summary: {}` and nothing, and the
+    /// person got «2 acciones con herramientas». A call written as text is
+    /// no answer, and the last try asks for the answer without tools.
+    #[test]
+    fn a_model_that_writes_a_call_as_its_answer_is_asked_to_answer_without_tools() {
+        struct WritesCalls;
+        impl WritesCalls {
+            fn respond(request: &ProviderRequest) -> ProviderResponse {
+                let worked = request.messages.iter().any(|message| message.role == ProviderMessageRole::Tool);
+                let (content, tool_calls) = match (worked, request.tools.is_empty()) {
+                    (false, _) => (
+                        String::new(),
+                        vec![ProviderToolCall { id: "c1".into(), name: "read_library_documents".into(), arguments: serde_json::json!({}) }],
+                    ),
+                    (true, false) => ("_summary: {}".to_string(), Vec::new()),
+                    (true, true) => ("Anoté el gasto de $75.000.".to_string(), Vec::new()),
+                };
+                ProviderResponse {
+                    message: ProviderMessage { role: ProviderMessageRole::Assistant, content, images: Vec::new(), tool_calls, tool_name: None },
+                }
+            }
+        }
+        impl AgentProvider for WritesCalls {
+            fn chat(&self, request: &ProviderRequest, _: &RequestControl) -> Result<ProviderResponse, BackendError> {
+                Ok(Self::respond(request))
+            }
+            fn stream_chat(
+                &self,
+                request: &ProviderRequest,
+                _: &RequestControl,
+                _: &mut dyn FnMut(ProviderStreamDelta) -> Result<(), BackendError>,
+            ) -> Result<ProviderResponse, BackendError> {
+                Ok(Self::respond(request))
+            }
+            fn tool_chat(&self, request: &ProviderRequest, _: &RequestControl) -> Result<ProviderResponse, BackendError> {
+                Ok(Self::respond(request))
+            }
+        }
+        let response = run_agent(
+            &WritesCalls,
+            &read_executor(),
+            &NoopAgentState,
+            &VecEventSink::default(),
+            &request(vec![tool("read_library_documents", true)]),
+            &principal(),
+            &RequestControl::new(None),
+            &AgentRuntimeOptions::default(),
+        )
+        .expect("the turn answers");
+        assert_eq!(response.response.markdown, "Anoté el gasto de $75.000.");
+    }
+
+    /// OpenCode Go's 502 «Streaming response failed» after part of the
+    /// answer (2026-12-08): the round is asked again whole, without stream.
+    #[test]
+    fn a_stream_cut_after_part_of_the_answer_is_asked_again_without_stream() {
+        struct CutStream;
+        impl AgentProvider for CutStream {
+            fn chat(&self, _: &ProviderRequest, _: &RequestControl) -> Result<ProviderResponse, BackendError> {
+                Ok(ProviderResponse {
+                    message: ProviderMessage {
+                        role: ProviderMessageRole::Assistant,
+                        content: "Listo, quedó revisado.".into(),
+                        images: Vec::new(),
+                        tool_calls: Vec::new(),
+                        tool_name: None,
+                    },
+                })
+            }
+            fn stream_chat(
+                &self,
+                _: &ProviderRequest,
+                _: &RequestControl,
+                on_delta: &mut dyn FnMut(ProviderStreamDelta) -> Result<(), BackendError>,
+            ) -> Result<ProviderResponse, BackendError> {
+                on_delta(ProviderStreamDelta::Content("Listo, qu".into()))?;
+                Err(BackendError::new(BackendErrorCode::ProviderUnavailable, "Streaming response failed", true))
+            }
+            fn tool_chat(&self, request: &ProviderRequest, control: &RequestControl) -> Result<ProviderResponse, BackendError> {
+                self.chat(request, control)
+            }
+        }
+        let response = run_agent(
+            &CutStream,
+            &read_executor(),
+            &NoopAgentState,
+            &VecEventSink::default(),
+            &request(Vec::new()),
+            &principal(),
+            &RequestControl::new(None),
+            &AgentRuntimeOptions { stream_every_round: true, ..AgentRuntimeOptions::default() },
+        )
+        .expect("the turn answers");
+        assert_eq!(response.response.markdown, "Listo, quedó revisado.");
+    }
+
+    /// «¿Lo colocaste como comentarios?» ended in «La IA no devolvió
+    /// contenido» (2026-12-05): a thinking model spent the call thinking.
+    /// The round is asked again without thinking.
+    #[test]
+    fn a_model_that_answers_nothing_while_thinking_is_asked_without_it() {
+        struct ThinksTooMuch;
+        impl ThinksTooMuch {
+            fn respond(request: &ProviderRequest) -> ProviderResponse {
+                ProviderResponse {
+                    message: ProviderMessage {
+                        role: ProviderMessageRole::Assistant,
+                        content: if request.without_thinking { "Sí, quedaron como comentarios.".into() } else { String::new() },
+                        images: Vec::new(),
+                        tool_calls: Vec::new(),
+                        tool_name: None,
+                    },
+                }
+            }
+        }
+        impl AgentProvider for ThinksTooMuch {
+            fn chat(&self, request: &ProviderRequest, _: &RequestControl) -> Result<ProviderResponse, BackendError> {
+                Ok(Self::respond(request))
+            }
+            fn stream_chat(
+                &self,
+                request: &ProviderRequest,
+                _: &RequestControl,
+                _: &mut dyn FnMut(ProviderStreamDelta) -> Result<(), BackendError>,
+            ) -> Result<ProviderResponse, BackendError> {
+                Ok(Self::respond(request))
+            }
+            fn tool_chat(&self, request: &ProviderRequest, _: &RequestControl) -> Result<ProviderResponse, BackendError> {
+                Ok(Self::respond(request))
+            }
+        }
+        let response = run_agent(
+            &ThinksTooMuch,
+            &read_executor(),
+            &NoopAgentState,
+            &VecEventSink::default(),
+            &request(vec![tool("read_library_documents", true)]),
+            &principal(),
+            &RequestControl::new(None),
+            &AgentRuntimeOptions::default(),
+        )
+        .expect("the turn answers");
+        assert_eq!(response.response.markdown, "Sí, quedaron como comentarios.");
+    }
+
     #[test]
     fn a_model_that_worked_and_then_answers_nothing_ends_with_what_was_done() {
         let response = run_agent(
@@ -3091,34 +3649,42 @@ mod tests {
         )
         .expect("the turn ends with a summary instead of an error");
         assert!(
-            response.response.markdown.starts_with("El modelo no redactó la respuesta final, pero trabajé en el pedido: 1 acción con herramientas."),
+            response.response.markdown.starts_with("No llegué a redactar la respuesta, pero esto es lo que pasó con el pedido:\n\n- Leyendo documentos autorizados: listo."),
             "{}",
             response.response.markdown
         );
     }
 
     #[test]
-    fn the_summary_of_a_silent_turn_says_why_actions_failed() {
-        let failed = |message: &str| ToolResult {
-            call_id: String::new(),
+    fn the_summary_of_a_silent_turn_says_what_each_action_did() {
+        let failed = |id: &str, message: &str| ToolResult {
+            call_id: id.to_string(),
             ok: false,
             changed: false,
             data: None,
             error: Some(BackendError::invalid_input(message)),
             preview: None,
         };
-        let done = ToolResult { ok: true, changed: true, error: None, ..failed("") };
-        let summary = work_summary(&[
-            done,
-            failed("El documento Markdown cambió desde el preview."),
-            failed("El documento Markdown cambió desde el preview."),
-            failed("La operación Markdown no es válida."),
+        let names = HashMap::from([
+            ("1".to_string(), "list_finance_movements".to_string()),
+            ("2".to_string(), "save_finance_expense".to_string()),
+            ("3".to_string(), "save_finance_expense".to_string()),
         ]);
+        let read = ToolResult { ok: true, changed: false, error: None, ..failed("1", "") };
+        let summary = work_summary(
+            &[
+                read,
+                failed("2", "La cuenta «Mercadopago» no existe."),
+                failed("3", "La cuenta «Mercadopago» no existe."),
+                failed("4", "La operación no es válida."),
+            ],
+            &names,
+        );
         assert_eq!(
             summary,
-            "El modelo no redactó la respuesta final, pero trabajé en el pedido: 1 acción con herramientas (1 cambió datos). 3 fallaron: «El documento Markdown cambió desde el preview»; «La operación Markdown no es válida». Pedime que revise cómo quedó si querés el detalle."
+            "No llegué a redactar la respuesta, pero esto es lo que pasó con el pedido:\n\n- Consultando tus finanzas: listo.\n- Preparando el registro financiero: no se hizo: «La cuenta «Mercadopago» no existe».\n- Una acción: no se hizo: «La operación no es válida».\n\nPreguntame «¿cómo quedó?» si querés que lo revise."
         );
-        let long = work_summary(&[failed(&"x".repeat(500))]);
+        let long = work_summary(&[failed("1", &"x".repeat(500))], &names);
         assert!(long.contains(&format!("«{}…»", "x".repeat(MAX_SUMMARY_REASON_CHARS))), "{long}");
     }
 
@@ -3171,6 +3737,56 @@ mod tests {
 
     fn call(id: &str, name: &str, arguments: serde_json::Value) -> ProviderToolCall {
         ProviderToolCall { id: id.into(), name: name.into(), arguments }
+    }
+
+    /// The person speaks while the first round works: the next call carries it once.
+    struct SteeredProvider(RecordingProvider);
+
+    impl AgentProvider for SteeredProvider {
+        fn chat(&self, request: &ProviderRequest, control: &RequestControl) -> Result<ProviderResponse, BackendError> {
+            if self.0.seen.lock().expect("seen").is_empty() {
+                assert!(control.push_guidance("Usá la planilla nueva."));
+            }
+            self.0.chat(request, control)
+        }
+        fn stream_chat(
+            &self,
+            request: &ProviderRequest,
+            control: &RequestControl,
+            _: &mut dyn FnMut(ProviderStreamDelta) -> Result<(), BackendError>,
+        ) -> Result<ProviderResponse, BackendError> {
+            self.chat(request, control)
+        }
+        fn tool_chat(&self, request: &ProviderRequest, control: &RequestControl) -> Result<ProviderResponse, BackendError> {
+            self.chat(request, control)
+        }
+    }
+
+    #[test]
+    fn guidance_of_the_person_reaches_the_next_round_once() {
+        let provider = SteeredProvider(RecordingProvider::new(vec![
+            assistant("", vec![call("read-1", "read_library_documents", serde_json::json!({}))]),
+            assistant("", vec![call("read-2", "read_library_documents", serde_json::json!({ "page": 2 }))]),
+            assistant("Listo.", Vec::new()),
+        ]));
+        run_agent(
+            &provider,
+            &read_executor(),
+            &NoopAgentState,
+            &VecEventSink::default(),
+            &request(vec![tool("read_library_documents", true)]),
+            &principal(),
+            &RequestControl::new(None),
+            &AgentRuntimeOptions::default(),
+        )
+        .expect("agent completes");
+        let seen = provider.0.seen.lock().expect("seen").clone();
+        let told = |messages: &[ProviderMessage]| {
+            messages.iter().filter(|message| message.role == ProviderMessageRole::User && message.content.contains("Usá la planilla nueva.")).count()
+        };
+        assert_eq!(told(&seen[0]), 0);
+        assert_eq!(told(&seen[1]), 1);
+        assert_eq!(told(&seen[2]), 1);
     }
 
     /// Reads the calls and changes the document on every write.
@@ -3306,6 +3922,52 @@ mod tests {
         run_agent(&plain, &read_executor(), &NoopAgentState, &VecEventSink::default(), &request, &principal(), &RequestControl::new(None), &AgentRuntimeOptions::default())
             .expect("agent completes");
         assert_eq!(plain.offered.lock().expect("offered")[0], ["search_web", "get_finance_month", "log_meal"]);
+    }
+
+    #[test]
+    fn a_run_that_lacks_tools_asks_the_router_and_keeps_its_areas() {
+        let provider = RecordingProvider::new(vec![
+            assistant("", vec![call("switch-1", SWITCH_AREA_TOOL, serde_json::json!({ "need": "registrar lo que almorzó" }))]),
+            assistant("", vec![call("meal-1", "log_meal", serde_json::json!({ "name": "Milanesa" }))]),
+            assistant("Listo, registré la milanesa.", Vec::new()),
+        ]);
+        let router = Arc::new(RecordingProvider::new(vec![assistant("{\"areas\": [\"salud\"]}", Vec::new())]));
+        let options = AgentRuntimeOptions { area_router: Some(crate::area_router::AreaRouter(router.clone())), ..AgentRuntimeOptions::default() };
+        let mut routed = request(vec![tool("search_web", true), tool("get_finance_dashboard", true), tool("log_meal", true), tool("create_recipe", true)]);
+        routed.tool_areas = Some(vec!["finanzas".into()]);
+        let response = run_agent(&provider, &read_executor(), &NoopAgentState, &VecEventSink::default(), &routed, &principal(), &RequestControl::new(None), &options)
+            .expect("agent completes");
+        assert_eq!(response.response.markdown, "Listo, registré la milanesa.");
+        // The router read the request and the need, without tools.
+        let asked = router.seen.lock().expect("seen").clone();
+        assert_eq!(asked.len(), 1);
+        assert!(asked[0][1].content.contains("Lo que necesita ahora:\nregistrar lo que almorzó"), "{}", asked[0][1].content);
+        assert!(router.offered.lock().expect("offered")[0].is_empty());
+        // The new area comes first and the current one stays.
+        let offered = provider.offered.lock().expect("offered").clone();
+        assert_eq!(offered[1], ["search_web", "get_finance_dashboard", "log_meal", SWITCH_AREA_TOOL]);
+    }
+
+    #[test]
+    fn a_call_to_a_tool_not_loaded_loads_its_area() {
+        let provider = RecordingProvider::new(vec![
+            assistant("", vec![call("meal-1", "log_meal", serde_json::json!({ "name": "Milanesa" }))]),
+            assistant("", vec![call("meal-2", "log_meal", serde_json::json!({ "name": "Milanesa" }))]),
+            assistant("Listo.", Vec::new()),
+        ]);
+        let executor = read_executor();
+        let mut routed = request(vec![tool("search_web", true), tool("get_finance_dashboard", true), tool("log_meal", true), tool("create_recipe", true)]);
+        routed.tool_areas = Some(vec!["finanzas".into()]);
+        let response = run_agent(&provider, &executor, &NoopAgentState, &VecEventSink::default(), &routed, &principal(), &RequestControl::new(None), &AgentRuntimeOptions::default())
+            .expect("agent completes");
+        assert_eq!(response.response.markdown, "Listo.");
+        let offered = provider.offered.lock().expect("offered").clone();
+        assert_eq!(offered[1], ["search_web", "get_finance_dashboard", "log_meal", SWITCH_AREA_TOOL]);
+        let seen = provider.seen.lock().expect("seen").clone();
+        assert!(seen[1].iter().any(|message| message.role == ProviderMessageRole::Tool && message.content.contains("ya la cargué")));
+        // Only the second call runs: the first one only loaded the area.
+        assert_eq!(*executor.executions.lock().expect("executions"), 1);
+        assert_eq!(response.tool_results.len(), 1);
     }
 
     #[test]
@@ -3783,6 +4445,140 @@ mod tests {
         assert!(state.review.lock().expect("review lock").is_some());
     }
 
+    fn call_with(id: &str, arguments: serde_json::Value) -> ProviderToolCall {
+        call(id, "create_finance_transaction", arguments)
+    }
+
+    /// Fails while the call has no account.
+    struct AccountExecutor {
+        executions: Mutex<usize>,
+    }
+
+    impl ToolExecutor for AccountExecutor {
+        fn execute(&self, _: &BackendRequestContext, call: &ToolCall) -> Result<ToolResult, BackendError> {
+            *self.executions.lock().expect("executions") += 1;
+            let ok = call.arguments.get("account").is_some();
+            Ok(ToolResult {
+                call_id: call.id.clone(),
+                ok,
+                changed: ok,
+                data: None,
+                error: (!ok).then(|| BackendError::invalid_input("Falta la cuenta.")),
+                preview: None,
+            })
+        }
+    }
+
+    /// «75 mil desde Mercadopago por limpieza facial» (2026-12-09): a call
+    /// failed and the answer gave up; the turn goes back to work, names the
+    /// failure and ends with the fixed call.
+    #[test]
+    fn a_failed_tool_the_answer_left_unresolved_goes_back_to_work() {
+        let provider = RecordingProvider::new(vec![
+            assistant("", vec![call_with("call-1", serde_json::json!({"amount": 75000}))]),
+            assistant("No pude cargar el gasto.", Vec::new()),
+            assistant("", vec![call_with("call-2", serde_json::json!({"amount": 75000, "account": "Mercadopago"}))]),
+            assistant("Listo: cargué 75.000 desde Mercadopago.", Vec::new()),
+        ]);
+        let executor = AccountExecutor { executions: Mutex::new(0) };
+        let result = run_agent(
+            &provider,
+            &executor,
+            &NoopAgentState,
+            &VecEventSink::default(),
+            &request(vec![tool("create_finance_transaction", false)]),
+            &principal(),
+            &RequestControl::new(None),
+            &AgentRuntimeOptions::default(),
+        )
+        .expect("agent completes");
+        assert_eq!(result.response.markdown, "Listo: cargué 75.000 desde Mercadopago.");
+        assert!(result.changed);
+        assert_eq!(*executor.executions.lock().expect("executions"), 2);
+        let requests = provider.seen.lock().expect("seen");
+        let correction = requests[2].iter().rev().find(|message| message.role == ProviderMessageRole::System).expect("correction");
+        assert!(correction.content.contains("- create_finance_transaction: «Falta la cuenta»"), "{}", correction.content);
+    }
+
+    /// The recovery runs once: an answer that still gives up then stands.
+    #[test]
+    fn a_turn_recovers_once_and_then_its_answer_stands() {
+        let provider = RecordingProvider::new(vec![
+            assistant("", vec![call("call-1", "create_library_note", serde_json::json!({}))]),
+            assistant("No pude.", Vec::new()),
+            assistant("No pude crear la nota: falta la carpeta.", Vec::new()),
+        ]);
+        let result = run_agent(
+            &provider,
+            &AccountExecutor { executions: Mutex::new(0) },
+            &NoopAgentState,
+            &VecEventSink::default(),
+            &request(vec![tool("create_library_note", false)]),
+            &principal(),
+            &RequestControl::new(None),
+            &AgentRuntimeOptions::default(),
+        )
+        .expect("agent completes");
+        assert_eq!(result.response.markdown, "No pude crear la nota: falta la carpeta.");
+        assert!(provider.responses.lock().expect("responses").is_empty());
+    }
+
+    /// A turn about to fail without an answer gets one more try with its
+    /// tools before the error.
+    #[test]
+    fn an_empty_turn_goes_back_to_work_before_failing() {
+        let provider = RecordingProvider::new(vec![
+            assistant("", Vec::new()),
+            assistant("", Vec::new()),
+            assistant("", Vec::new()),
+            assistant("Hola, ¿en qué te ayudo?", Vec::new()),
+        ]);
+        let result = run_agent(
+            &provider,
+            &AccountExecutor { executions: Mutex::new(0) },
+            &NoopAgentState,
+            &VecEventSink::default(),
+            &request(vec![tool("read_library_documents", true)]),
+            &principal(),
+            &RequestControl::new(None),
+            &AgentRuntimeOptions::default(),
+        )
+        .expect("agent completes");
+        assert_eq!(result.response.markdown, "Hola, ¿en qué te ayudo?");
+        let seen = provider.seen.lock().expect("seen");
+        assert!(seen[3].iter().any(|message| message.role == ProviderMessageRole::System
+            && message.content.contains("El turno estaba por terminar sin respuesta")));
+    }
+
+    #[test]
+    fn unresolved_failures_skip_fixed_declined_and_refused_calls() {
+        let failed = |id: &str, error: BackendError| ToolResult {
+            call_id: id.into(),
+            ok: false,
+            changed: false,
+            data: None,
+            error: Some(error),
+            preview: None,
+        };
+        let done = |id: &str| ToolResult { call_id: id.into(), ok: true, changed: true, data: None, error: None, preview: None };
+        let names = [("a1", "create_a"), ("a2", "create_a"), ("b", "create_b"), ("c", "create_c"), ("d", "create_d")]
+            .into_iter()
+            .map(|(id, name)| (id.to_string(), name.to_string()))
+            .collect::<HashMap<_, _>>();
+        let results = vec![
+            failed("a1", BackendError::invalid_input("Falta x.")),
+            done("a2"),
+            failed("b", BackendError::new(BackendErrorCode::Forbidden, "Sin permiso.", false)),
+            failed("c", BackendError::new(BackendErrorCode::Conflict, "La persona no aprobó.", false)),
+            failed("d", BackendError::new(BackendErrorCode::NotFound, "No existe la nota.", false)),
+        ];
+        let declined = HashSet::from(["c".to_string()]);
+        assert_eq!(
+            unresolved_failures(&results, &names, &declined),
+            vec![("create_d".to_string(), "No existe la nota".to_string())]
+        );
+    }
+
     #[test]
     fn retries_only_a_retryable_unchanged_tool_failure() {
         let call = ProviderToolCall {
@@ -3858,7 +4654,8 @@ mod tests {
             &request(vec![tool("read_library_documents", true)]),
             &principal(),
             &RequestControl::new(None),
-            &AgentRuntimeOptions::default(),
+            // The answer after the failure is the one under test, not a recovery.
+            &AgentRuntimeOptions { max_recovery_attempts: 0, ..AgentRuntimeOptions::default() },
         )
         .expect("agent completes");
         assert_eq!(result.response.markdown, "Recuperado.");
@@ -3939,10 +4736,24 @@ mod tests {
             .any(|event| matches!(event, BackendEvent::Cancelled { .. })));
     }
 
+    /// «El documento ya existe» from the preview of `create_library_note`
+    /// ended a task's step and the task with it (2026-12-04); the model
+    /// gets it back and picks another name or replaces the note.
     #[test]
     fn invalid_preview_input_returns_to_the_model_without_confirmation() {
+        for error in [
+            BackendError::invalid_input("Falta accountId."),
+            BackendError::new(BackendErrorCode::Conflict, "El documento ya existe: Nota.md", true),
+            BackendError::new(BackendErrorCode::NotFound, "El documento no existe en el inventario.", false),
+        ] {
+            a_preview_error_returns_to_the_model(error);
+        }
+    }
+
+    fn a_preview_error_returns_to_the_model(error: BackendError) {
         struct RejectingExecutor {
             executions: Mutex<usize>,
+            error: BackendError,
         }
 
         impl ToolExecutor for RejectingExecutor {
@@ -3960,7 +4771,7 @@ mod tests {
                 _: &BackendRequestContext,
                 _: &ToolCall,
             ) -> Result<Option<crate::protocol::MutationPreview>, BackendError> {
-                Err(BackendError::invalid_input("Falta accountId."))
+                Err(self.error.clone())
             }
         }
 
@@ -3989,6 +4800,7 @@ mod tests {
         };
         let executor = RejectingExecutor {
             executions: Mutex::new(0),
+            error,
         };
         let mut mutation = tool("create_note", false);
         mutation.requires_confirmation = true;
@@ -4003,7 +4815,7 @@ mod tests {
             &request(vec![mutation]),
             &principal(),
             &RequestControl::new(None),
-            &AgentRuntimeOptions::default(),
+            &AgentRuntimeOptions { max_recovery_attempts: 0, ..AgentRuntimeOptions::default() },
             &interactions,
         )
         .expect("agent completes");

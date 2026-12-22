@@ -44,6 +44,9 @@ pub(crate) const INTERACTION_EVENT: &str = "ai-chat-interaction";
 pub(crate) const TITLE_EVENT: &str = "ai-chat-title";
 /// An agent of the chat starts answering, or finished its message.
 pub(crate) const AGENT_EVENT: &str = "ai-chat-agent";
+/// Notia wrote a message in a saved chat outside a turn (an AI task asked
+/// there ended).
+pub(crate) const MESSAGE_EVENT: &str = "ai-chat-message";
 /// How long a question waits for the person before the turn is cancelled.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// How often a published turn passes the runtime's new events on.
@@ -182,6 +185,13 @@ pub(crate) struct ChatSendPayload {
     /// Library user of a published Task Manager asking through the host.
     #[serde(default)]
     library_user_id: Option<String>,
+    /// The task and the part of its workflow the side chat of «Tareas IA»
+    /// talks about (`mode: ai-task`).
+    #[serde(default)]
+    ai_task: Option<notia_backend_core::ai_tasks::chat::AiTaskChatFocus>,
+    /// The workflow «Pedirle a la IA» talks about (`mode: workflow`).
+    #[serde(default)]
+    workflow: Option<String>,
     chat: ChatTarget,
     /// «Reintentar»: answer the chat's last request again instead of a new
     /// message; its new replies replace the old ones (`message` and
@@ -206,6 +216,18 @@ pub(crate) struct ChatTurnOutcome {
     /// Why the turn stopped; what happened until then is saved in `document`.
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<BackendError>,
+    /// What the agents said, for a chat its caller keeps (the wiki's).
+    #[serde(skip)]
+    replies: Vec<StoredChatMessage>,
+}
+
+impl ChatTurnOutcome {
+    /// The messages the turn adds after the person's.
+    // The wiki's server, which keeps those chats, runs on computers.
+    #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+    pub(crate) fn replies(&self) -> &[StoredChatMessage] {
+        &self.replies
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -319,6 +341,14 @@ struct AgentEvent {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct MessageEvent {
+    library_id: String,
+    path: String,
+    message: StoredChatMessage,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct TitleEvent {
     library_id: String,
     path: String,
@@ -387,7 +417,7 @@ fn decision(interaction: &PendingInteraction, operation: &OperationToken, answer
         }
         (PendingInteraction::Confirmation(_), InteractionAnswer::Confirmation { accepted, hunk_ids, approve_all, suggestion }) => {
             let suggestion = suggestion.map(|value| value.trim().to_string()).filter(|value| !value.is_empty());
-            Some(ResumeDecision::Confirmation(ConfirmationDecision {
+            Some(ResumeDecision::Confirmation(ConfirmationDecision { expired: false,
                 operation_id: operation.operation_id.clone(),
                 accepted: accepted && suggestion.is_none(),
                 // A proposal rejects the change as a whole.
@@ -749,7 +779,10 @@ fn workspace_of(mode: TurnMode, workspace: Option<WorkspaceInput>) -> Result<Wor
             "La solicitud de IA necesita una biblioteca activa y un contexto válido para ejecutarse en el backend.",
         )),
         (TurnMode::Meeting, _) => Ok(fixed("meeting", "library")),
+        (TurnMode::AiTask, _) => Ok(fixed("ai-tasks", "library")),
+        (TurnMode::Workflow, _) => Ok(fixed("workflows", "library")),
         (TurnMode::Published, _) => Ok(fixed("task-manager", "published")),
+        (TurnMode::Wiki, _) => Ok(fixed("wiki", "wiki")),
     }
 }
 
@@ -816,6 +849,8 @@ struct TurnSetup {
     library_search: bool,
     tool_access: crate::backend::ToolAccess,
     permanent_block: Option<String>,
+    /// The saved chat of the turn, where an AI task it creates reports.
+    origin_chat: Option<String>,
 }
 
 impl TurnSetup {
@@ -835,6 +870,7 @@ impl TurnSetup {
         prompt: &str,
         attachments: &[StoredChatAttachment],
         prompt_name: Option<String>,
+        fixed_prompt: bool,
     ) -> BackendRequest {
         BackendRequest::Run(AgentRequest {
             context: identity.context.clone(),
@@ -852,7 +888,11 @@ impl TurnSetup {
             tool_areas: None,
             thinking: None,
             conversational: false,
+            prompt_contexts: None,
+            origin_chat: self.origin_chat.clone(),
+            fixed_prompt,
             ai_task: None,
+            workflow_node: None,
         })
     }
 }
@@ -936,7 +976,8 @@ fn run_agent_rounds(
                 .collect::<Vec<_>>();
             let prompt = setup.prompt(agent_rules::agent_turn_prompt(agent, &others, dynamic));
             let history = agent_rules::agent_history(conversation, &names);
-            let request = setup.request(&identity, &history, &prompt, &[], Some(agent.file_name.clone()));
+            // Each agent of the chat answers as itself: the router does not pick another.
+            let request = setup.request(&identity, &history, &prompt, &[], Some(agent.file_name.clone()), true);
             let response = run_agent(app, state, runtime, &turn_id, &identity, request);
             outcome.worked |= remember_undoable(state, runtime, &identity);
             // The questions this agent asked go before its answer, or stay
@@ -989,6 +1030,24 @@ fn strip_speaker_name(content: &str, name: &str) -> String {
 
 fn notia_reply(content: String) -> StoredChatMessage {
     StoredChatMessage { role: ChatRole::Assistant, content, attachments: Vec::new(), agent: None }
+}
+
+/// Writes Notia's `content` at the end of the saved chat `logical_path`
+/// (how an AI task asked there ended) and tells an open chat. A chat that
+/// was deleted or cannot be written only leaves a line in the log.
+pub(crate) fn post_task_message(app: &AppHandle, library_id: &str, logical_path: &str, content: &str) {
+    let message = notia_reply(content.to_string());
+    let posted = crate::chat_history::load(app, library_id, logical_path, chat_turn::DEFAULT_CHAT_TITLE).and_then(|mut document| {
+        document.messages.push(message.clone());
+        crate::chat_history::append_turn(app, library_id, logical_path, &document, 1)
+    });
+    match posted {
+        Ok(_) => {
+            let path = crate::library_session::visible_path(app, library_id, logical_path);
+            let _ = app.emit(MESSAGE_EVENT, MessageEvent { library_id: library_id.to_string(), path, message });
+        }
+        Err(error) => log::warn!("[notia:chat] no se pudo escribir el final de la Tarea IA en su chat ({:?})", error.code),
+    }
 }
 
 /// The reply to a `/image` message: the image (an edit of the first image
@@ -1061,13 +1120,56 @@ fn prompt_agent(prompt_name: Option<&str>) -> Option<String> {
 type TurnReplies = (Vec<StoredChatMessage>, bool, Option<BackendError>);
 
 fn send(app: &AppHandle, payload: ChatSendPayload) -> Result<ChatTurnOutcome, BackendError> {
+    // The wiki's chat runs only from the wiki's site, which names its space.
+    if payload.mode == TurnMode::Wiki {
+        return Err(BackendError::new(BackendErrorCode::Forbidden, "El chat de la wiki se usa desde el sitio de la wiki.", false));
+    }
     send_with(app, payload, None)
+}
+
+/// A message of the Owner in the chat of a wiki: the conversation so far,
+/// which the wiki keeps, and the context of the wiki and its open page.
+// The wiki's server, which asks for these turns, runs on computers.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) struct WikiTurn {
+    pub library_id: String,
+    pub request_id: String,
+    pub message: String,
+    pub messages: Vec<StoredChatMessage>,
+    pub context: String,
+}
+
+/// Runs a turn of a wiki's chat for the library's Owner, with the wiki's
+/// tools only and without the agent's memory. Its events and questions go
+/// to `forward`; the wiki saves the messages.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn run_wiki_turn(app: &AppHandle, turn: WikiTurn, forward: TurnForward) -> Result<ChatTurnOutcome, BackendError> {
+    let payload = ChatSendPayload {
+        library_id: turn.library_id,
+        request_id: turn.request_id,
+        mode: TurnMode::Wiki,
+        settings: None,
+        scope: "wiki".to_string(),
+        message: turn.message,
+        context: Some(turn.context),
+        attachments: Vec::new(),
+        prompt_name: None,
+        undo_operation_id: None,
+        workspace: None,
+        selection: ContextSelection::default(),
+        library_user_id: None,
+        ai_task: None,
+        workflow: None,
+        retry: false,
+        chat: ChatTarget::Transient { messages: turn.messages },
+    };
+    send_with(app, payload, Some(forward))
 }
 
 /// A question of a published Task Manager: what its guest wrote and the
 /// conversation so far, which only the page keeps.
-// The publication server, which asks for these turns, runs on Windows.
-#[cfg(target_os = "windows")]
+// The publication server, which asks for these turns, runs on Windows and Linux.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(crate) struct PublishedTurn {
     pub library_id: String,
     pub library_user_id: String,
@@ -1080,8 +1182,8 @@ pub(crate) struct PublishedTurn {
 /// Runs a published turn: the Task Manager agent without memory, over the
 /// published boards, as the session's library user. Its events, questions
 /// and messages go to `forward`; nothing is saved.
-// The publication server, which asks for these turns, runs on Windows.
-#[cfg(target_os = "windows")]
+// The publication server, which asks for these turns, runs on Windows and Linux.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(crate) fn run_published_turn(app: &AppHandle, turn: PublishedTurn, forward: TurnForward) -> Result<ChatTurnOutcome, BackendError> {
     let payload = ChatSendPayload {
         library_id: turn.library_id,
@@ -1098,14 +1200,28 @@ pub(crate) fn run_published_turn(app: &AppHandle, turn: PublishedTurn, forward: 
         workspace: None,
         selection: ContextSelection::default(),
         library_user_id: Some(turn.library_user_id),
+        ai_task: None,
+        workflow: None,
         chat: ChatTarget::Transient { messages: turn.messages },
     };
     send_with(app, payload, Some(forward))
 }
 
+/// Answers the question a wiki's turn waits on.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn answer_wiki_turn(app: &AppHandle, request_id: &str, answer: InteractionAnswer) -> Result<(), BackendError> {
+    answer_turn(&app.state::<AiChatState>(), request_id, answer)
+}
+
+/// Cancels a wiki's turn: the question it waits on, or the running agent.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn cancel_wiki_turn(app: &AppHandle, request_id: &str) -> Result<(), BackendError> {
+    cancel_turn(app, request_id, false)
+}
+
 /// The library user a published turn runs for, while it runs.
-// The publication server, which asks for these turns, runs on Windows.
-#[cfg(target_os = "windows")]
+// The publication server, which asks for these turns, runs on Windows and Linux.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(crate) fn published_turn_user(app: &AppHandle, request_id: &str) -> Option<String> {
     let state = app.state::<AiChatState>();
     let turns = state.turns.lock().ok()?;
@@ -1116,15 +1232,15 @@ pub(crate) fn published_turn_user(app: &AppHandle, request_id: &str) -> Option<S
 }
 
 /// Answers the question a published turn waits on.
-// The publication server, which asks for these turns, runs on Windows.
-#[cfg(target_os = "windows")]
+// The publication server, which asks for these turns, runs on Windows and Linux.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(crate) fn answer_published_turn(app: &AppHandle, request_id: &str, answer: InteractionAnswer) -> Result<(), BackendError> {
     answer_turn(&app.state::<AiChatState>(), request_id, answer)
 }
 
 /// Cancels a published turn: the question it waits on, or the running agent.
-// The publication server, which asks for these turns, runs on Windows.
-#[cfg(target_os = "windows")]
+// The publication server, which asks for these turns, runs on Windows and Linux.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(crate) fn cancel_published_turn(app: &AppHandle, request_id: &str) -> Result<(), BackendError> {
     cancel_turn(app, request_id, false)
 }
@@ -1176,6 +1292,17 @@ fn send_with(app: &AppHandle, payload: ChatSendPayload, forward: Option<TurnForw
     );
 
     let workspace = workspace_of(payload.mode, payload.workspace)?;
+    // The side chat of «Tareas IA» reads the task as it is now, from the
+    // library; the interface sends only which task and which part.
+    let turn_context = match (payload.mode, payload.ai_task.as_ref()) {
+        (TurnMode::AiTask, Some(focus)) => Some(crate::ai_task_runner::chat_context(app, &library_id, focus)?),
+        (TurnMode::AiTask, None) => return Err(BackendError::invalid_input("El chat de la tarea necesita la tarea en pantalla.")),
+        (TurnMode::Workflow, _) => match payload.workflow.as_deref() {
+            Some(name) => Some(crate::workflows::chat_context(app, &library_id, name)?),
+            None => return Err(BackendError::invalid_input("«Pedirle a la IA» necesita el workflow en pantalla.")),
+        },
+        _ => payload.context.clone(),
+    };
     let (channel, scope, route_policy) = chat_turn::turn_route(payload.mode, &payload.scope, Some(&workspace.view));
     let persistence_policy = chat_turn::chat_persistence_policy(route_policy, chat.as_ref());
     let library_user_id = match payload.mode {
@@ -1183,7 +1310,7 @@ fn send_with(app: &AppHandle, payload: ChatSendPayload, forward: Option<TurnForw
             .library_user_id
             .filter(|user| !user.trim().is_empty())
             .ok_or_else(|| BackendError::invalid_input("La consulta publicada necesita un usuario de la biblioteca."))?,
-        TurnMode::Chat | TurnMode::Meeting => OWNER_LIBRARY_USER_ID.to_string(),
+        TurnMode::Chat | TurnMode::Meeting | TurnMode::AiTask | TurnMode::Workflow | TurnMode::Wiki => OWNER_LIBRARY_USER_ID.to_string(),
     };
     let identity = RequestIdentity {
         idempotency_key: format!("{library_id}:{}", payload.request_id),
@@ -1236,7 +1363,7 @@ fn send_with(app: &AppHandle, payload: ChatSendPayload, forward: Option<TurnForw
     // `/image` goes to the image model as written, without the agents.
     let image_command = match payload.mode {
         TurnMode::Chat => notia_backend_core::image_generation::parse_image_command(&message),
-        TurnMode::Published | TurnMode::Meeting => None,
+        TurnMode::Published | TurnMode::Meeting | TurnMode::AiTask | TurnMode::Workflow | TurnMode::Wiki => None,
     };
     let result: Result<TurnReplies, BackendError> = match (payload.undo_operation_id.as_deref(), image_command) {
         (Some(operation_id), _) => undo(app, &state, &runtime, operation_id)
@@ -1251,16 +1378,21 @@ fn send_with(app: &AppHandle, payload: ChatSendPayload, forward: Option<TurnForw
                 library_search: library_context.library_search,
                 tool_access: chat_turn::chat_tool_access(chat.as_ref()),
                 permanent_block: chat_turn::permanent_context_block(chat.as_ref()),
+                origin_chat: logical_path.clone(),
             };
             if agents.is_empty() {
-                let prompt = setup.prompt(chat_turn::turn_prompt(payload.mode, &request_text, payload.context.as_deref()));
-                let request = setup.request(&identity, &history, &prompt, &attachments, payload.prompt_name.clone());
+                let prompt = setup.prompt(chat_turn::turn_prompt(payload.mode, &request_text, turn_context.as_deref()));
+                let request = setup.request(&identity, &history, &prompt, &attachments, payload.prompt_name.clone(), false);
                 let response = run_agent(app, &state, &runtime, &payload.request_id, &identity, request);
                 let worked = remember_undoable(&state, &runtime, &identity);
+                // The router may have handed the request to another agent: that one signs.
+                let answered_by = runtime
+                    .request_prompt(&identity.context, &identity.idempotency_key)
+                    .or_else(|| payload.prompt_name.clone());
                 let response = response.map(|response| {
                     let changed = response.changed || response.tool_results.iter().any(|result| result.ok && result.changed);
                     let mut reply = notia_reply(response.response.markdown);
-                    reply.agent = prompt_agent(payload.prompt_name.as_deref());
+                    reply.agent = prompt_agent(answered_by.as_deref());
                     reply.attachments = generated_attachments(&payload.request_id);
                     (reply, changed)
                 });
@@ -1291,6 +1423,8 @@ fn send_with(app: &AppHandle, payload: ChatSendPayload, forward: Option<TurnForw
     let result = if stopped_by_message { closed_by_message(result) } else { result };
     let (replies, data_changed, interrupted) = result?;
     let answer = replies.last().map(|reply| reply.content.clone()).unwrap_or_default();
+    // A chat its caller keeps gets the messages; a saved one has them in `document`.
+    let kept_replies = if chat.is_none() { replies.clone() } else { Vec::new() };
 
     // Save the turn in its chat.
     let document = match chat {
@@ -1327,6 +1461,7 @@ fn send_with(app: &AppHandle, payload: ChatSendPayload, forward: Option<TurnForw
         document,
         undone_operation_id: payload.undo_operation_id,
         error: interrupted,
+        replies: kept_replies,
     })
 }
 
@@ -1526,5 +1661,37 @@ mod tests {
         assert_eq!(strip_speaker_name("Ana: Hola", "Ana"), "Hola");
         assert_eq!(strip_speaker_name("Ana dice hola", "Ana"), "Ana dice hola");
         assert_eq!(strip_speaker_name("Hola", "Ana"), "Hola");
+    }
+
+    /// An AI task asked in a chat writes how it ended at the end of that
+    /// chat, after the messages it has, and a later turn keeps it.
+    #[test]
+    fn a_task_writes_how_it_ended_in_the_chat_it_was_asked_in() {
+        use crate::host::{AppPaths, HostPorts, Manager};
+        use crate::library_catalog::{backend_add_library, CatalogLibrary};
+        use crate::library_registry::LibraryBindingRegistry;
+
+        let root = std::env::temp_dir().join(format!("notia-task-chat-{}", uuid::Uuid::new_v4()));
+        let folder = root.join("gaia");
+        std::fs::create_dir_all(folder.join("chat/chats")).expect("chat folder");
+        let chat = "---\ntitle: Reuniones\n---\n\n# Reuniones\n\n<!-- NOTIA_CHAT_MESSAGE role:user -->\nRevisá las últimas meet\n\n<!-- NOTIA_CHAT_MESSAGE role:assistant -->\nLo armé como Tarea IA.\n";
+        std::fs::write(folder.join("chat/chats/Chat-1.md"), chat).expect("chat");
+        let app = crate::create_app(AppPaths::new(Some(root.join("data")), None), HostPorts::default());
+        app.manage(crate::mobile_directory_picker::AndroidDirectoryPickerState::empty());
+        let path = std::fs::canonicalize(&folder).expect("root").to_string_lossy().into_owned();
+        app.state::<LibraryBindingRegistry>().register_desktop_root("gaia", &folder).expect("binding");
+        backend_add_library(app.clone(), CatalogLibrary { id: "gaia".into(), name: "gaia".into(), path, android_tree_uri: None }, app.state())
+            .expect("library");
+
+        super::post_task_message(&app, "gaia", "chat/chats/Chat-1.md", "**Terminé la tarea «Reuniones»** · 3 de 3 pasos hechos.\n\nCreé 7 tarjetas.");
+        let document = crate::chat_history::load(&app, "gaia", "chat/chats/Chat-1.md", "Chat").expect("chat");
+        let contents = document.messages.iter().map(|message| message.content.as_str()).collect::<Vec<_>>();
+        assert_eq!(contents.len(), 3, "{contents:?}");
+        assert_eq!(contents[1], "Lo armé como Tarea IA.");
+        assert!(contents[2].starts_with("**Terminé la tarea «Reuniones»**") && contents[2].ends_with("Creé 7 tarjetas."));
+        assert_eq!(document.messages[2].role, ChatRole::Assistant);
+        // A chat that is gone only leaves a line in the log.
+        super::post_task_message(&app, "gaia", "chat/chats/Borrado.md", "x");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

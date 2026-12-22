@@ -18,6 +18,7 @@ import { setDialogState } from '../../../features/documents/documentsSlice'
 import type { OpenTextFileDocument } from '../../../types/views/fileDocument'
 import type { NotiaLibrary } from '../../../types/notia'
 import { publishedVisiblePath, usePublishedTicketTabs } from '../hooks/usePublishedTicketTabs'
+import { isValidTheme, nextTheme, type NotiaTheme } from '../../../services/preferences/themeStorage'
 import {
   getTaskManagerPublicationStatus,
   requestTaskManagerPublicationResync,
@@ -35,7 +36,7 @@ export interface PublishedTaskManagerBootstrap {
   vaultPath: string
   taskRootAtVault?: boolean
   taskRootFolder?: 'task-mannager' | 'task-manager'
-  theme: 'dark' | 'light'
+  theme: NotiaTheme
   publicationEpoch: string
   revision: number
   sequence: number
@@ -57,10 +58,10 @@ const THEME_STORAGE_KEY = 'task-manager:published-theme'
 const TOAST_MS = 2200
 
 /** The page's theme: the one chosen on this browser, else the host's. */
-function loadTheme(hostTheme: 'dark' | 'light'): 'dark' | 'light' {
+function loadTheme(hostTheme: NotiaTheme): NotiaTheme {
   try {
     const stored = window.localStorage.getItem(THEME_STORAGE_KEY)
-    return stored === 'dark' || stored === 'light' ? stored : hostTheme
+    return isValidTheme(stored) ? stored : hostTheme
   } catch {
     return hostTheme
   }
@@ -88,7 +89,7 @@ export function PublishedTaskManagerShell({ bootstrapData }: { bootstrapData: Pu
   const [activePanel, setActivePanel] = useState<string>(bootstrapData.settings.activeTab)
   const [libraryRevision, setLibraryRevision] = useState(0)
   const [lastSyncAt, setLastSyncAt] = useState<number | null>(null)
-  const [theme, setTheme] = useState<'dark' | 'light'>(() => loadTheme(bootstrapData.theme))
+  const [theme, setTheme] = useState<NotiaTheme>(() => loadTheme(isValidTheme(bootstrapData.theme) ? bootstrapData.theme : 'dark'))
   const [toast, setToast] = useState<string | null>(null)
   const contexts = useMemo(() => normalizeLibraryContexts(bootstrapData.contexts), [bootstrapData.contexts])
   useEffect(() => subscribeTaskManagerPublicationStatus((status) => {
@@ -202,7 +203,7 @@ export function PublishedTaskManagerShell({ bootstrapData }: { bootstrapData: Pu
         chatOpen={isChatOpen}
         onToggleChat={() => setIsChatOpen((current) => !current)}
         theme={theme}
-        onToggleTheme={() => setTheme((current) => (current === 'dark' ? 'light' : 'dark'))}
+        onToggleTheme={() => setTheme(nextTheme)}
         userName={bootstrapData.userName || 'Invitado'}
         userRole={bootstrapData.userRole || 'Invitado'}
         onLogout={logout}

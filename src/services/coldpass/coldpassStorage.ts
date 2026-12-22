@@ -74,6 +74,11 @@ export async function unlockColdPassSession(
   })
 }
 
+/** The unlocked vault read again if another device changed it (sync). */
+export async function refreshColdPassSession(libraryId: string): Promise<ColdPassSessionData> {
+  return invokeColdPass<ColdPassSessionData>('coldpass_refresh', { libraryId })
+}
+
 /** Opens the vault with this device's fingerprint (Android). */
 export async function unlockColdPassWithBiometric(libraryId: string): Promise<ColdPassSessionData> {
   return invokeColdPass<ColdPassSessionData>('coldpass_unlock_biometric', { libraryId })

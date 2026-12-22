@@ -37,6 +37,16 @@ pub enum TurnMode {
     Meeting,
     /// A person of a published Task Manager asks through the host.
     Published,
+    /// The side chat of «Tareas IA», about the task on screen and the part
+    /// of its workflow the person tapped; nothing is saved or remembered.
+    AiTask,
+    /// «Pedirle a la IA» in the workflow editor: about the workflow on
+    /// screen; nothing is saved or remembered.
+    Workflow,
+    /// The Owner's assistant of a public space's wiki: one chat per space,
+    /// kept by the wiki, over that wiki's pages only and without the
+    /// agent's memory.
+    Wiki,
 }
 
 /// Context files the chat composer has selected.
@@ -279,6 +289,10 @@ pub fn turn_prompt(mode: TurnMode, message: &str, context: Option<&str>) -> Stri
             message,
         ]
         .join("\n"),
+        TurnMode::AiTask | TurnMode::Workflow | TurnMode::Wiki => match context {
+            Some(context) => format!("{context}\n\nMENSAJE DE LA PERSONA:\n{message}"),
+            None => message.to_string(),
+        },
         TurnMode::Chat | TurnMode::Published => match context {
             Some(context) => format!(
                 "{message}\n\nContexto auxiliar de la sala o vista activa (solo consulta; no sos participante de esa sala):\n{context}"
@@ -352,6 +366,8 @@ pub fn scope_of(label: &str) -> BackendScope {
         BackendScope::Graph
     } else if label.contains("document") {
         BackendScope::Document
+    } else if label == "wiki" {
+        BackendScope::Wiki
     } else {
         BackendScope::Library
     }
@@ -374,6 +390,8 @@ pub fn turn_route(mode: TurnMode, scope_label: &str, view: Option<&str>) -> (Bac
     match mode {
         TurnMode::Meeting => (BackendChannel::Meeting, BackendScope::Library, PersistencePolicy::EphemeralNoMemory),
         TurnMode::Published => (BackendChannel::Published, BackendScope::TaskManager, PersistencePolicy::PublishedNoMemory),
+        TurnMode::AiTask | TurnMode::Workflow => (BackendChannel::App, BackendScope::Library, PersistencePolicy::EphemeralNoMemory),
+        TurnMode::Wiki => (BackendChannel::App, BackendScope::Wiki, PersistencePolicy::EphemeralNoMemory),
         TurnMode::Chat => {
             let scope = scope_of(scope_label);
             // A library chat opened over Meeting talks on the Meeting channel.
@@ -487,6 +505,65 @@ pub fn comparable_path(path: &str) -> String {
     path.trim().replace('\\', "/").trim_matches('/').to_string()
 }
 
+/// Scope of a chat opened next to a note: `document:` and the note's path.
+const DOCUMENT_SCOPE: &str = "document:";
+
+/// Whether a path is inside the library as written (not absolute, not a URI).
+fn is_relative_path(path: &str) -> bool {
+    !(path.starts_with(['/', '\\']) || path.contains("://") || path.as_bytes().get(1) == Some(&b':'))
+}
+
+/// A scope key as chats store it: a note's key keeps the note's path inside
+/// the library (`logical_path` turns the path the explorer shows into it),
+/// so the same note finds its chats on every device. Other keys, and a path
+/// outside the library, stay as they are.
+pub fn stored_scope_key(key: &str, logical_path: impl FnOnce(&str) -> Option<String>) -> String {
+    let Some(identity) = key.strip_prefix(DOCUMENT_SCOPE) else { return key.to_string() };
+    match logical_path(identity).map(|path| comparable_path(&path)) {
+        Some(path) if !path.is_empty() => format!("{DOCUMENT_SCOPE}{path}"),
+        _ => key.to_string(),
+    }
+}
+
+/// A scope key as the interface builds it: a note's key with the path the
+/// explorer of this device shows (`visible_path`).
+pub fn visible_scope_key(key: &str, visible_path: impl FnOnce(&str) -> String) -> String {
+    match key.strip_prefix(DOCUMENT_SCOPE) {
+        Some(path) if !path.trim().is_empty() && is_relative_path(path.trim()) => {
+            format!("{DOCUMENT_SCOPE}{}", visible_path(&comparable_path(path)))
+        }
+        _ => key.to_string(),
+    }
+}
+
+/// Whether a stored scope key is the scope of the view. Both come as
+/// `stored_scope_key` leaves them; a note's key stored by an older version
+/// keeps the path of the device that created it (an Android `content://`
+/// tree, another computer's folder) and is compared by the path inside the
+/// library.
+pub fn same_scope(stored: Option<&str>, current: Option<&str>) -> bool {
+    let (Some(stored), Some(current)) = (stored, current) else { return false };
+    if stored == current {
+        return true;
+    }
+    let (Some(stored), Some(current)) = (stored.strip_prefix(DOCUMENT_SCOPE), current.strip_prefix(DOCUMENT_SCOPE)) else {
+        return false;
+    };
+    let current = comparable_path(current);
+    if current.is_empty() || !is_relative_path(&current) || is_relative_path(stored.trim()) {
+        return false;
+    }
+    let stored = stored.trim().replace('\\', "/");
+    // `content://<authority>/tree/<tree>/<path inside the library>`.
+    if stored.starts_with("content://") {
+        return stored
+            .split_once("/tree/")
+            .and_then(|(_, tree)| tree.split_once('/'))
+            .is_some_and(|(_, path)| comparable_path(path) == current);
+    }
+    stored.trim_end_matches('/').ends_with(&format!("/{current}"))
+}
+
 fn comparable_set(paths: &[String]) -> Vec<String> {
     let mut paths = paths.iter().map(|path| comparable_path(path)).filter(|path| !path.is_empty()).collect::<Vec<_>>();
     paths.sort();
@@ -510,7 +587,7 @@ pub fn board_prefix(context: &ViewContext) -> Option<String> {
 /// How well a chat fits the context of a view: 3 same scope, 2 same mode
 /// and files, 1 files of the same board, 0 unrelated.
 pub fn context_match_score(document: &StoredChatDocument, context: &ViewContext, board_prefix: Option<&str>) -> u8 {
-    let same_scope = context.scope_key.is_some() && document.context_scope_key == context.scope_key;
+    let same_scope = same_scope(document.context_scope_key.as_deref(), context.scope_key.as_deref());
     let same_mode = context.mode == Some(document.selected_context_mode);
     let files = comparable_set(&document.selected_context_files);
     let same_files = same_mode && !context.files.is_empty() && files == comparable_set(&context.files);
@@ -563,6 +640,56 @@ pub fn undo_answer(path: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ANDROID_ROOT: &str = "content://com.android.externalstorage.documents/tree/primary%3Anotia";
+    const LINUX_ROOT: &str = "/run/media/ana/disco/gaia";
+
+    fn logical_in(root: &'static str) -> impl Fn(&str) -> Option<String> {
+        move |identity| crate::library_tree::library_logical_path(root, identity)
+    }
+
+    #[test]
+    fn a_note_scope_is_stored_with_its_path_inside_the_library() {
+        let android = format!("document:{ANDROID_ROOT}/Cursos/Ingles/anotaciones.md");
+        let linux = format!("document:{LINUX_ROOT}/Cursos/Ingles/anotaciones.md");
+        let windows = "document:D:\\gaia\\Cursos\\Ingles\\anotaciones.md";
+        assert_eq!(stored_scope_key(&android, logical_in(ANDROID_ROOT)), "document:Cursos/Ingles/anotaciones.md");
+        assert_eq!(stored_scope_key(&linux, logical_in(LINUX_ROOT)), "document:Cursos/Ingles/anotaciones.md");
+        assert_eq!(stored_scope_key(windows, logical_in("D:\\gaia")), "document:Cursos/Ingles/anotaciones.md");
+        // Already stored, other scopes and paths of another library stay.
+        assert_eq!(stored_scope_key("document:Cursos/a.md", logical_in(LINUX_ROOT)), "document:Cursos/a.md");
+        assert_eq!(stored_scope_key("task-manager:board:Equipo", logical_in(LINUX_ROOT)), "task-manager:board:Equipo");
+        assert_eq!(stored_scope_key(&android, logical_in(LINUX_ROOT)), android);
+    }
+
+    #[test]
+    fn a_note_scope_reaches_the_interface_with_this_device_path() {
+        let visible = |path: &str| crate::library_tree::library_visible_path(LINUX_ROOT, path);
+        assert_eq!(
+            visible_scope_key("document:Cursos/Ingles/anotaciones.md", visible),
+            format!("document:{LINUX_ROOT}/Cursos/Ingles/anotaciones.md")
+        );
+        let android = format!("document:{ANDROID_ROOT}/Cursos/a.md");
+        assert_eq!(visible_scope_key(&android, visible), android);
+        assert_eq!(visible_scope_key("graph-view:right-panel", visible), "graph-view:right-panel");
+    }
+
+    #[test]
+    fn a_chat_of_another_device_matches_the_same_note() {
+        let note = Some("document:Cursos/Ingles/anotaciones.md");
+        assert!(same_scope(note, note));
+        // Stored by an older version on the phone, on Linux and on Windows.
+        assert!(same_scope(Some(&format!("document:{ANDROID_ROOT}/Cursos/Ingles/anotaciones.md")), note));
+        assert!(same_scope(Some("document:/home/ana/gaia/Cursos/Ingles/anotaciones.md"), note));
+        assert!(same_scope(Some("document:C:\\gaia\\Cursos\\Ingles\\anotaciones.md"), note));
+        // Another note, a partial name or another kind of scope do not.
+        assert!(!same_scope(Some(&format!("document:{ANDROID_ROOT}/Trabajo/Envios/anotaciones.md")), note));
+        assert!(!same_scope(Some("document:/home/ana/gaia/Cursos/Ingles/mis-anotaciones.md"), note));
+        assert!(!same_scope(Some("document:Trabajo/anotaciones.md"), note));
+        assert!(!same_scope(Some("graph-view:right-panel"), note));
+        assert!(!same_scope(None, note));
+        assert!(!same_scope(note, None));
+    }
 
     #[test]
     fn a_message_with_only_files_asks_the_agent_to_decide() {
@@ -750,6 +877,10 @@ Respondé corto."));
         assert_eq!(turn_route(TurnMode::Chat, "library", Some("meeting")).0, BackendChannel::Meeting);
         assert_eq!(turn_route(TurnMode::Chat, "document", Some("meeting")).0, BackendChannel::App);
         assert_eq!(turn_route(TurnMode::Published, "", None).2, PersistencePolicy::PublishedNoMemory);
+        // The wiki's chat: the app's channel, its own scope, no agent memory.
+        assert_eq!(turn_route(TurnMode::Wiki, "wiki", None), (BackendChannel::App, BackendScope::Wiki, PersistencePolicy::EphemeralNoMemory));
+        assert_eq!(scope_of("wiki"), BackendScope::Wiki);
+        assert!(turn_prompt(TurnMode::Wiki, "¿qué falta?", Some("wiki «W»")).starts_with("wiki «W»"));
         let input = WorkspaceInput {
             snapshot_version: 1,
             view: "editor".into(),

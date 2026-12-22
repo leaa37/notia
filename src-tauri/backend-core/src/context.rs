@@ -19,6 +19,9 @@ pub enum BackendScope {
     TaskManager,
     Graph,
     Finance,
+    /// The Owner's assistant of a public space's wiki: only that wiki's
+    /// pages, through its own tools.
+    Wiki,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +77,16 @@ pub struct BackendRequestContext {
 }
 
 impl BackendRequestContext {
+    /// Whether this request reads and writes `words.md`, the Owner's
+    /// dictionary of words the voice transcription hears wrong. It is not
+    /// memory of a conversation: besides the turns that keep memory, the
+    /// Meeting chat uses it even though it is ephemeral, because correcting a
+    /// transcript is where those words come up.
+    pub fn allows_transcription_words(&self) -> bool {
+        self.actor.is_library_owner()
+            && (self.persistence_policy.allows_memory() || self.channel == BackendChannel::Meeting)
+    }
+
     pub fn validate(&self) -> Result<(), BackendError> {
         validate_identifier("requestId", &self.request_id, 128)?;
         validate_identifier("libraryId", &self.library_id, 512)?;

@@ -7,13 +7,15 @@
 //! platform ports and keeps it for the whole process.
 
 pub mod async_runtime;
+pub mod command_lanes;
 pub mod dialog;
 pub mod ipc;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "ios"))]
 mod lock;
 pub mod plugin;
+pub mod threads;
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "ios"))]
 pub use lock::DataDirLock;
 
 use std::any::{Any, TypeId};

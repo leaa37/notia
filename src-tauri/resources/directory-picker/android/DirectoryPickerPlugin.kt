@@ -44,22 +44,43 @@ import java.util.concurrent.Executors
  * grant surfaces as a recoverable rejection instead of a crash.
  *
  * Tauri delivers every command on the main thread. The storage work runs on
- * one background thread instead (`runSaf`), in the order it arrives, so a
- * slow provider never freezes touch, scrolling or the WebView. Only the
- * folder picker stays on the main thread.
+ * background threads instead (`runSaf`, see `NotiaStorageThread`), so a slow
+ * provider never freezes touch, scrolling or the WebView. Only the folder
+ * picker stays on the main thread.
  */
 /**
- * The thread of every SAF and database command (this plugin and
- * `LibraryDatabasePlugin`). One thread keeps them in the order they arrive,
- * as when they ran on the main thread, so a listing never runs while the
- * database is copied into the same folder. It outlives the activity, which
- * Android may recreate.
+ * The threads of the SAF and database commands (this plugin and
+ * `LibraryDatabasePlugin`). They outlive the activity, which Android may
+ * recreate.
+ *
+ * - `work`: one thread for what changes the folder (writes, creations,
+ *   renames, deletions) and the import of an old database, in the order
+ *   they arrive.
+ * - `reads`: a few threads for reading one file or entry, so opening the
+ *   note the person touched never waits behind a listing or a write.
+ * - `listings`: listings of folders, which a slow provider can stretch to
+ *   seconds; two at most, apart from the reads.
+ *
+ * Rust waits for each command before sending the next one of the same
+ * operation, so a read never overtakes the write it depends on.
  */
 internal object NotiaStorageThread {
     val work: ExecutorService = Executors.newSingleThreadExecutor { work ->
         Thread(work, "notia-storage").apply { isDaemon = true }
     }
+    val reads: ExecutorService = Executors.newFixedThreadPool(3) { work ->
+        Thread(work, "notia-storage-read").apply { isDaemon = true }
+    }
+    val listings: ExecutorService = Executors.newFixedThreadPool(2) { work ->
+        Thread(work, "notia-storage-list").apply {
+            isDaemon = true
+            priority = Thread.NORM_PRIORITY - 1
+        }
+    }
 }
+
+/** Which threads of `NotiaStorageThread` run a command. */
+private enum class SafLane { WORK, READ, LIST }
 
 @TauriPlugin
 class DirectoryPickerPlugin(private val activity: Activity) : Plugin(activity) {
@@ -119,7 +140,7 @@ class DirectoryPickerPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun readTree(invoke: Invoke) {
-        runSaf(invoke, "No se pudo leer la carpeta Android.") { args ->
+        runSaf(invoke, "No se pudo leer la carpeta Android.", SafLane.LIST) { args ->
             val treeUri = requireUri(args)
             val rootPath = treeUri.toString().trimEnd('/')
             val nodes = readChildrenRecursive(treeUri, rootPath = rootPath, depth = 0)
@@ -129,7 +150,7 @@ class DirectoryPickerPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun readDirectory(invoke: Invoke) {
-        runSaf(invoke, "No se pudo leer el directorio Android.") { args ->
+        runSaf(invoke, "No se pudo leer el directorio Android.", SafLane.LIST) { args ->
             val treeUri = requireUri(args)
             val rootPath = treeUri.toString().trimEnd('/')
             val nodes = readChildrenShallow(treeUri, rootPath = rootPath)
@@ -139,7 +160,7 @@ class DirectoryPickerPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun readFlatFileList(invoke: Invoke) {
-        runSaf(invoke, "No se pudo leer la lista de archivos Android.") { args ->
+        runSaf(invoke, "No se pudo leer la lista de archivos Android.", SafLane.LIST) { args ->
             val treeUri = requireUri(args)
             val rootPath = treeUri.toString().trimEnd('/')
             val files = JSONArray()
@@ -150,7 +171,7 @@ class DirectoryPickerPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun readFile(invoke: Invoke) {
-        runSaf(invoke, "No se pudo leer el archivo Android.") { args ->
+        runSaf(invoke, "No se pudo leer el archivo Android.", SafLane.READ) { args ->
             val documentUri = normalizeToDocumentUri(requireUri(args))
             val content = activity.contentResolver.openInputStream(documentUri)?.use { input ->
                 input.readBytes().toString(Charsets.UTF_8)
@@ -166,14 +187,38 @@ class DirectoryPickerPlugin(private val activity: Activity) : Plugin(activity) {
      */
     @Command
     fun readFileBinary(invoke: Invoke) {
-        runSaf(invoke, "No se pudo leer el archivo Android.") { args ->
+        runSaf(invoke, "No se pudo leer el archivo Android.", SafLane.READ) { args ->
             val documentUri = normalizeToDocumentUri(requireUri(args))
+            // A large file is read in parts (`offset`, `length`), so no part
+            // travels as a huge Base64 string through the bridge.
+            val offset = args.optLong("offset", 0L).coerceAtLeast(0L)
+            val length = args.optInt("length", 0)
+            var eof = true
             val bytes = activity.contentResolver.openInputStream(documentUri)?.use { input ->
-                input.readBytes()
+                if (length <= 0) {
+                    input.readBytes()
+                } else {
+                    var skipped = 0L
+                    while (skipped < offset) {
+                        val step = input.skip(offset - skipped)
+                        if (step <= 0) break
+                        skipped += step
+                    }
+                    val buffer = ByteArray(length)
+                    var read = 0
+                    while (read < length) {
+                        val step = input.read(buffer, read, length - read)
+                        if (step < 0) break
+                        read += step
+                    }
+                    eof = read < length || input.read() < 0
+                    buffer.copyOf(read)
+                }
             } ?: throw IOException("No se pudo abrir el archivo Android.")
             val displayName = queryDisplayName(documentUri) ?: "documento"
             JSObject()
                 .put("name", displayName)
+                .put("eof", eof)
                 .put("base64", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
         }
     }
@@ -191,7 +236,9 @@ class DirectoryPickerPlugin(private val activity: Activity) : Plugin(activity) {
                     }
                 }
                 ?: args.optString("content", "").toByteArray(Charsets.UTF_8)
-            activity.contentResolver.openOutputStream(documentUri, "wt")?.use { output ->
+            // `append` adds a part of a large file after the ones written.
+            val mode = if (args.optBoolean("append", false)) "wa" else "wt"
+            activity.contentResolver.openOutputStream(documentUri, mode)?.use { output ->
                 output.write(bytes)
             } ?: throw IOException("No se pudo abrir el archivo para escritura.")
             val result = JSObject().put("ok", true)
@@ -222,7 +269,7 @@ class DirectoryPickerPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun statEntry(invoke: Invoke) {
-        runSaf(invoke, "No se pudo leer la entrada Android.") { args ->
+        runSaf(invoke, "No se pudo leer la entrada Android.", SafLane.READ) { args ->
             val documentUri = normalizeToDocumentUri(requireUri(args))
             val isFolder = isDirectory(documentUri)
             if (!isFolder && !isDocumentReadable(documentUri)) {
@@ -253,7 +300,7 @@ class DirectoryPickerPlugin(private val activity: Activity) : Plugin(activity) {
      */
     @Command
     fun verifyDocumentUnderTree(invoke: Invoke) {
-        runSaf(invoke, "No se pudo verificar el documento Android.") { args ->
+        runSaf(invoke, "No se pudo verificar el documento Android.", SafLane.READ) { args ->
             val treeUri = requireTreeUri(args.optString("treeUri", ""))
             val documentUri = requireDocumentUri(args.optString("documentUri", ""))
             val documentId = documentIdOrNull(documentUri)
@@ -382,8 +429,13 @@ class DirectoryPickerPlugin(private val activity: Activity) : Plugin(activity) {
     // ── Execution wrapper ───────────────────────────────────────────────
 
     /** Runs [block] on the storage thread and answers from there. */
-    private fun runSaf(invoke: Invoke, fallbackMessage: String, block: (JSONObject) -> JSObject) {
-        NotiaStorageThread.work.execute {
+    private fun runSaf(invoke: Invoke, fallbackMessage: String, lane: SafLane = SafLane.WORK, block: (JSONObject) -> JSObject) {
+        val executor = when (lane) {
+            SafLane.WORK -> NotiaStorageThread.work
+            SafLane.READ -> NotiaStorageThread.reads
+            SafLane.LIST -> NotiaStorageThread.listings
+        }
+        executor.execute {
             try {
                 invoke.resolve(block(invoke.getArgs()))
             } catch (error: SecurityException) {

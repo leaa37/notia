@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   checkAiHealth: vi.fn(),
   startChatTurn: vi.fn(),
   subscribeChatTitles: vi.fn(),
+  subscribeChatMessages: vi.fn(),
   startPerformanceMeasurement: vi.fn(),
   buildAutoCreateChatPayload: vi.fn(),
   normalizeChatTitle: vi.fn(),
@@ -34,6 +35,7 @@ vi.mock('../../../../services/ai/aiRuntime', () => ({
 vi.mock('../../../../services/chat/aiChatRuntime', () => ({
   startChatTurn: mocks.startChatTurn,
   subscribeChatTitles: mocks.subscribeChatTitles,
+  subscribeChatMessages: mocks.subscribeChatMessages,
 }))
 vi.mock('../../../../services/runtime/performanceBaseline', () => ({
   startPerformanceMeasurement: mocks.startPerformanceMeasurement,
@@ -59,6 +61,7 @@ describe('useChatSubmitMessage lifecycle', () => {
     })
     mocks.checkAiHealth.mockResolvedValue({ ok: true, message: '' })
     mocks.subscribeChatTitles.mockResolvedValue(() => undefined)
+    mocks.subscribeChatMessages.mockResolvedValue(() => undefined)
     mocks.startPerformanceMeasurement.mockReturnValue({
       success: vi.fn(),
       error: vi.fn(),
@@ -104,7 +107,7 @@ describe('useChatSubmitMessage lifecycle', () => {
       requestAgentExecutionPlanApproval: vi.fn(),
       library,
       aiPreferences: {
-        ollamaUrl: 'http://localhost:11434', apiKey: '', selectedModel: 'qwen3',
+        ollamaUrl: 'http://localhost:11434', selectedModel: 'qwen3',
         thinkingEnabled: false, thinkingLevel: 'medium',
       },
       activeChatDocument,
@@ -195,7 +198,7 @@ describe('useChatSubmitMessage lifecycle', () => {
       requestAgentExecutionPlanApproval: vi.fn(),
       library: { id: 'library-1', name: 'Vault', path: 'C:/vault' } as never,
       aiPreferences: {
-        ollamaUrl: 'http://localhost:11434', apiKey: '', selectedModel: 'qwen3',
+        ollamaUrl: 'http://localhost:11434', selectedModel: 'qwen3',
         thinkingEnabled: false, thinkingLevel: 'medium',
       },
       activeChatDocument,
@@ -268,7 +271,7 @@ describe('useChatSubmitMessage lifecycle', () => {
         requestAgentExecutionPlanApproval: vi.fn(),
         library: { id: 'library-1', name: 'Vault', path: 'C:/vault' } as never,
         aiPreferences: {
-          ollamaUrl: 'http://localhost:11434', apiKey: '', selectedModel: 'qwen3',
+          ollamaUrl: 'http://localhost:11434', selectedModel: 'qwen3',
           thinkingEnabled: false, thinkingLevel: 'medium',
         },
         activeChatDocument: {
@@ -322,7 +325,7 @@ describe('useChatSubmitMessage lifecycle', () => {
       requestAgentExecutionPlanApproval: vi.fn(),
       library: { id: 'library-1', name: 'Vault', path: 'C:/vault' } as never,
       aiPreferences: {
-        ollamaUrl: 'http://localhost:11434', apiKey: '', selectedModel: 'qwen3',
+        ollamaUrl: 'http://localhost:11434', selectedModel: 'qwen3',
         thinkingEnabled: false, thinkingLevel: 'medium',
       },
       activeChatDocument: {
@@ -386,7 +389,7 @@ describe('useChatSubmitMessage lifecycle', () => {
       requestAgentExecutionPlanApproval: vi.fn(),
       library: { id: 'library-1', name: 'Vault', path: 'C:/vault' } as never,
       aiPreferences: {
-        ollamaUrl: 'http://localhost:11434', apiKey: '', selectedModel: 'qwen3',
+        ollamaUrl: 'http://localhost:11434', selectedModel: 'qwen3',
         thinkingEnabled: false, thinkingLevel: 'medium',
       },
       activeChatDocument: emptyChat,

@@ -27,7 +27,7 @@ pub(crate) enum StatusKind {
 
 impl StatusKind {
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Connecting => "connecting",
             Self::Connected => "connected",
@@ -101,6 +101,9 @@ pub(crate) fn describe(input: &StatusInput) -> Option<ClientStatus> {
             status(StatusKind::Syncing, "Sincronizando", text)
         }
         LinkState::Online => match &input.sync_error {
+            Some(error) if error == crate::host_mirror::COPY_FOLDER_LOST => {
+                status(StatusKind::Failed, "Volvé a elegir la carpeta de la copia", error.clone())
+            }
             Some(error) => status(StatusKind::Failed, "No se pudo sincronizar", error.clone()),
             None if input.skipped > 0 => status(
                 StatusKind::Connected,
@@ -113,7 +116,6 @@ pub(crate) fn describe(input: &StatusInput) -> Option<ClientStatus> {
 }
 
 /// The status of this device now.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) fn current(app: &AppHandle) -> Option<ClientStatus> {
     if !crate::connection::is_client(app) {
         return None;
@@ -133,13 +135,17 @@ pub(crate) fn current(app: &AppHandle) -> Option<ClientStatus> {
     })
 }
 
-/// Shows the status again when it changed (Android); elsewhere the window
-/// already shows it.
+/// Event with the status, for the chip of the window (`null`: not a client).
+pub(crate) const CLIENT_STATUS_EVENT: &str = "notia:client-status";
+
+/// Shows the status again when it changed: in the window's chip on every
+/// platform, and on Android also in the fixed notification.
 pub(crate) fn refresh(app: &AppHandle) {
+    use crate::host::Emitter;
+    let status = current(app);
+    let _ = app.emit(CLIENT_STATUS_EVENT, &status);
     #[cfg(target_os = "android")]
-    android::show(app, current(app));
-    #[cfg(not(target_os = "android"))]
-    let _ = app;
+    android::show(app, status);
 }
 
 #[cfg(target_os = "android")]
@@ -235,5 +241,15 @@ mod tests {
         );
         let changed = describe(&StatusInput { link_message: Some("El certificado del host cambió.".into()), ..client(LinkState::Offline) }).expect("changed");
         assert_eq!(changed.text, "El certificado del host cambió.");
+    }
+
+    #[test]
+    fn a_lost_copy_folder_asks_to_choose_it_again() {
+        let lost = StatusInput { sync_error: Some(crate::host_mirror::COPY_FOLDER_LOST.into()), ..client(LinkState::Online) };
+        let status = describe(&lost).expect("status");
+        assert_eq!((status.kind, status.title.as_str()), (StatusKind::Failed, "Volvé a elegir la carpeta de la copia"));
+        assert!(crate::host_mirror::permission_lost("java.lang.SecurityException: Permission Denial: reading com.android.externalstorage"));
+        assert!(crate::host_mirror::permission_lost("El permiso de la carpeta fue revocado. Volvé a seleccionar la biblioteca."));
+        assert!(!crate::host_mirror::permission_lost("No se pudo leer el archivo Android."));
     }
 }

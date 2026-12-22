@@ -1,17 +1,19 @@
-#![cfg(any(target_os = "windows", target_os = "android"))]
+#![cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 
 //! whisper.cpp through Notia's C bridge (`resources/whisper/runtime`). The
-//! bridge loads the ggml backends by path: on Windows the Vulkan one when the
-//! system has a Vulkan driver, otherwise and on Android the CPU one.
+//! bridge loads the ggml backends by path: on Windows and Linux the Vulkan one
+//! when the system has a Vulkan driver, otherwise and on Android the CPU one.
 
 use crate::host::AppHandle;
-#[cfg(all(target_os = "windows", not(debug_assertions)))]
+#[cfg(all(any(target_os = "windows", target_os = "linux"), not(debug_assertions)))]
 use crate::host::Manager;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "windows")]
 const RUNTIME_RELATIVE_PATH: &str = "resources/whisper/runtime/windows-x86_64/notia_whisper.dll";
+#[cfg(target_os = "linux")]
+const RUNTIME_RELATIVE_PATH: &str = "resources/whisper/runtime/linux-x86_64/libnotia_whisper.so";
 #[cfg(target_os = "android")]
 const ANDROID_RUNTIME_LIBRARY_NAME: &str = "libnotia_whisper.so";
 const LOAD_ERROR_CAPACITY: usize = 512;
@@ -26,20 +28,20 @@ type TranscribeFn =
     unsafe extern "C" fn(*mut c_void, *const f32, c_int, *const c_char, *const c_char, c_int) -> *const c_char;
 type LastErrorFn = unsafe extern "C" fn(*const c_void) -> *const c_char;
 
-/// The bridge library, resolved only from the packaged resources (Windows)
-/// or the APK's native libraries (Android).
+/// The bridge library, resolved only from the packaged resources (Windows,
+/// Linux) or the APK's native libraries (Android).
 pub fn runtime_path(app: &AppHandle) -> Result<PathBuf, String> {
     #[cfg(target_os = "android")]
     {
         let _ = app;
         Ok(PathBuf::from(ANDROID_RUNTIME_LIBRARY_NAME))
     }
-    #[cfg(all(target_os = "windows", debug_assertions))]
+    #[cfg(all(any(target_os = "windows", target_os = "linux"), debug_assertions))]
     {
         let _ = app;
         Ok(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/..")).join(RUNTIME_RELATIVE_PATH))
     }
-    #[cfg(all(target_os = "windows", not(debug_assertions)))]
+    #[cfg(all(any(target_os = "windows", target_os = "linux"), not(debug_assertions)))]
     {
         Ok(app
             .path()

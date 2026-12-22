@@ -33,9 +33,7 @@ pub(crate) use biometric::{
     coldpass_biometric_status, coldpass_disable_biometric, coldpass_enable_biometric, coldpass_unlock_biometric,
 };
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-mod browser;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(crate) use browser::BrowserVaults;
+pub(crate) mod browser;
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 pub(crate) use browser::test_support;
 
@@ -86,6 +84,10 @@ struct UnlockedVault {
     key: VaultKey,
     entries: Vec<ColdPassEntryDto>,
     pending_import: Option<Vec<ColdPassEntryDto>>,
+    /// The sealed vault as this session last read or wrote it: another one
+    /// in the file came from another device (the sync) and is read again
+    /// before any change, so a save never overwrites it.
+    sealed: String,
 }
 
 /// Unlocked vaults by library. Locking the view, signing the Owner out or
@@ -235,9 +237,46 @@ fn with_adapter<R>(
     operation(&TauriFilesystemDocumentAdapter::for_library(registry.inner(), library_id, picker.inner())?)
 }
 
-fn persist(app: &AppHandle, library_id: &str, key: &VaultKey, entries: &[ColdPassEntryDto]) -> Result<(), BackendError> {
+/// Seals `entries` with `key` and writes the vault; returns the sealed text.
+fn write_sealed(app: &AppHandle, library_id: &str, key: &VaultKey, entries: &[ColdPassEntryDto]) -> Result<String, BackendError> {
     let encrypted = encrypt_vault(&stringify_coldpass_markdown(entries)?, key)?;
-    with_adapter(app, library_id, |adapter| adapter.upsert_text_locator(&vault_locator(library_id)?, &encrypted))
+    with_adapter(app, library_id, |adapter| adapter.upsert_text_locator(&vault_locator(library_id)?, &encrypted))?;
+    Ok(encrypted)
+}
+
+fn persist(app: &AppHandle, library_id: &str, vault: &mut UnlockedVault, entries: Vec<ColdPassEntryDto>) -> Result<(), BackendError> {
+    vault.sealed = write_sealed(app, library_id, &vault.key, &entries)?;
+    vault.entries = entries;
+    Ok(())
+}
+
+/// Reads the vault again when its file is not the one this session last
+/// saw (another device changed it and it arrived with the sync). Returns
+/// whether the entries changed.
+fn refresh_from_file(app: &AppHandle, library_id: &str, vault: &mut UnlockedVault) -> Result<bool, BackendError> {
+    let locator = vault_locator(library_id)?;
+    let stored = with_adapter(app, library_id, |adapter| adapter.read_locator(&locator))?;
+    let content = vault_body(&stored);
+    if content == vault.sealed || vault_format(content)? != VaultFormat::Owner {
+        return Ok(false);
+    }
+    let markdown = decrypt_vault(content, &vault.key)?;
+    vault.entries = parse_coldpass_markdown(&markdown, &mut new_id);
+    vault.sealed = content.to_string();
+    Ok(true)
+}
+
+/// `coldpass_refresh`: the entries of the unlocked vault, read again when
+/// the file changed on another device.
+pub(crate) async fn coldpass_refresh(app: AppHandle, payload: ColdPassPayload) -> Result<ColdPassEntriesDto, BackendError> {
+    crate::host::async_runtime::spawn_blocking(move || {
+        with_vault(&app.state::<ColdPassState>(), &payload.library_id, |vault| {
+            refresh_from_file(&app, &payload.library_id, vault)?;
+            Ok(ColdPassEntriesDto::of(&vault.entries))
+        })
+    })
+    .await
+    .map_err(|_| BackendError::new(BackendErrorCode::Internal, "ColdPass no está disponible.", true))?
 }
 
 fn locked() -> BackendError {
@@ -423,11 +462,12 @@ pub(crate) async fn coldpass_unlock(app: AppHandle, payload: ColdPassPayload) ->
 fn unlock_with_password(app: &AppHandle, payload: ColdPassPayload) -> Result<ColdPassEntriesDto, BackendError> {
     let key = owner_vault_key(app, &payload.library_id, payload.password)?;
     let locator = vault_locator(&payload.library_id)?;
-    let markdown = with_adapter(app, &payload.library_id, |adapter| {
+    let (markdown, sealed) = with_adapter(app, &payload.library_id, |adapter| {
         if !adapter.exists_locator(&locator)? {
             let markdown = empty_coldpass_markdown();
-            adapter.upsert_text_locator(&locator, &encrypt_vault(&markdown, &key)?)?;
-            return Ok(markdown);
+            let sealed = encrypt_vault(&markdown, &key)?;
+            adapter.upsert_text_locator(&locator, &sealed)?;
+            return Ok((markdown, sealed));
         }
         let stored = adapter.read_locator(&locator)?;
         let content = vault_body(&stored);
@@ -439,7 +479,7 @@ fn unlock_with_password(app: &AppHandle, payload: ColdPassPayload) -> Result<Col
                     // frontmatter that broke it.
                     adapter.upsert_text_locator(&locator, content)?;
                 }
-                Ok(markdown)
+                Ok((markdown, content.to_string()))
             }
             VaultFormat::Legacy => {
                 let passkey = secret(
@@ -449,8 +489,9 @@ fn unlock_with_password(app: &AppHandle, payload: ColdPassPayload) -> Result<Col
                 let markdown = decrypt_legacy_vault(content, &passkey)?;
                 // The same text, sealed with the Owner's key: the old
                 // passkey is not needed any more.
-                adapter.upsert_text_locator(&locator, &encrypt_vault(&markdown, &key)?)?;
-                Ok(markdown)
+                let sealed = encrypt_vault(&markdown, &key)?;
+                adapter.upsert_text_locator(&locator, &sealed)?;
+                Ok((markdown, sealed))
             }
         }
     })?;
@@ -460,7 +501,7 @@ fn unlock_with_password(app: &AppHandle, payload: ColdPassPayload) -> Result<Col
         .vaults
         .lock()
         .map_err(|_| locked())?
-        .insert(payload.library_id.clone(), UnlockedVault { key, entries, pending_import: None });
+        .insert(payload.library_id.clone(), UnlockedVault { key, entries, pending_import: None, sealed });
     Ok(response)
 }
 
@@ -475,10 +516,10 @@ pub(crate) async fn coldpass_save_entry(app: AppHandle, payload: ColdPassPayload
     crate::host::async_runtime::spawn_blocking(move || {
         let entry = payload.entry.ok_or_else(|| BackendError::invalid_input("Falta la credencial."))?;
         with_vault(&app.state::<ColdPassState>(), &payload.library_id, |vault| {
+            refresh_from_file(&app, &payload.library_id, vault)?;
             let mut entries = vault.entries.clone();
             upsert_coldpass_entry(&mut entries, entry, payload.entry_id.as_deref(), &mut new_id, now_ms())?;
-            persist(&app, &payload.library_id, &vault.key, &entries)?;
-            vault.entries = entries;
+            persist(&app, &payload.library_id, vault, entries)?;
             Ok(ColdPassEntriesDto::of(&vault.entries))
         })
     })
@@ -494,14 +535,14 @@ pub(crate) async fn coldpass_delete_entry(app: AppHandle, payload: ColdPassPaylo
         let confirmed = owner_vault_key(&app, &payload.library_id, payload.password)?;
         with_vault(&app.state::<ColdPassState>(), &payload.library_id, |vault| {
             ensure_same_key(vault, &confirmed)?;
+            refresh_from_file(&app, &payload.library_id, vault)?;
             let entries = vault
                 .entries
                 .iter()
                 .filter(|entry| entry.id != entry_id)
                 .cloned()
                 .collect::<Vec<_>>();
-            persist(&app, &payload.library_id, &vault.key, &entries)?;
-            vault.entries = entries;
+            persist(&app, &payload.library_id, vault, entries)?;
             Ok(ColdPassEntriesDto::of(&vault.entries))
         })
     })
@@ -596,6 +637,7 @@ pub(crate) async fn coldpass_confirm_import(app: AppHandle, payload: ColdPassPay
         let confirmed = owner_vault_key(&app, &payload.library_id, payload.password)?;
         with_vault(&app.state::<ColdPassState>(), &payload.library_id, |vault| {
             ensure_same_key(vault, &confirmed)?;
+            refresh_from_file(&app, &payload.library_id, vault)?;
             let pending = vault
                 .pending_import
                 .take()
@@ -605,8 +647,7 @@ pub(crate) async fn coldpass_confirm_import(app: AppHandle, payload: ColdPassPay
                 return Err(BackendError::invalid_input("El vault superaría el máximo de credenciales."));
             }
             entries.extend(pending);
-            persist(&app, &payload.library_id, &vault.key, &entries)?;
-            vault.entries = entries;
+            persist(&app, &payload.library_id, vault, entries)?;
             Ok(ColdPassEntriesDto::of(&vault.entries))
         })
     })

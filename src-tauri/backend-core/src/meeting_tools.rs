@@ -1,6 +1,10 @@
 //! Agent tools over the open Meeting: read its state and Notas IA, replace
 //! or extend those notes, change the library context its AI reads and fix
-//! misheard words in the transcript. This module holds the tool names and
+//! misheard words in the transcript. Three of them also reach the meetings
+//! saved in the library: `list_saved_meetings` lists them with their
+//! speakers, `identify_meeting_speakers` names the ones the conversation
+//! identifies (the naming pass of the automatic review) and
+//! `rename_meeting_speakers` gives the names the person said. This module holds the tool names and
 //! the argument parsing; the record applies the changes (`meeting.rs`) and
 //! the app executes them where the meeting state lives.
 
@@ -9,15 +13,28 @@ use serde_json::Value;
 use crate::error::BackendError;
 use crate::library_config::normalize_context_tag;
 use crate::meeting::MeetingRecord;
+use crate::meeting_review::is_default_speaker_name;
 use crate::meeting_ai::{
     clip, normalized_folder, parse_clock, MeetingContextChoice, MeetingNoteTask, MeetingNoteTopic, MAX_ITEM_CHARS,
     MAX_LIST_ITEMS, MAX_NOTE_TASKS, MAX_OBJECTIVE_CHARS, MAX_TASK_FIELD_CHARS, MAX_TOPICS, MAX_TOPIC_TITLE_CHARS,
     UNTAGGED,
 };
 
-pub const MEETING_READ_TOOLS: [&str; 1] = ["get_meeting_overview"];
-pub const MEETING_WRITE_TOOLS: [&str; 4] =
-    ["update_meeting_notes", "add_meeting_notes", "set_meeting_ai_context", "correct_meeting_transcript"];
+pub const MEETING_READ_TOOLS: [&str; 2] = ["get_meeting_overview", "list_saved_meetings"];
+pub const MEETING_WRITE_TOOLS: [&str; 6] = [
+    "update_meeting_notes",
+    "add_meeting_notes",
+    "set_meeting_ai_context",
+    "correct_meeting_transcript",
+    "rename_meeting_speakers",
+    "identify_meeting_speakers",
+];
+
+/// Names of one `rename_meeting_speakers` call.
+pub const MAX_SPEAKER_RENAMES: usize = 20;
+/// Saved meetings `list_saved_meetings` returns by default and at most.
+const DEFAULT_SAVED_MEETINGS: usize = 10;
+const MAX_SAVED_MEETINGS: usize = 30;
 
 /// Replacements of one `correct_meeting_transcript` call.
 pub const MAX_TRANSCRIPT_REPLACEMENTS: usize = 20;
@@ -211,11 +228,138 @@ pub fn parse_replacements(arguments: &Value) -> Result<Vec<(String, String)>, Ba
         .collect()
 }
 
+/// `rename_meeting_speakers`: the meeting it names (`None`, the open one)
+/// and each speaker (its id or its current name) with its new name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpeakerRenames {
+    pub meeting: Option<String>,
+    pub names: Vec<(String, String)>,
+}
+
+pub fn parse_speaker_renames(arguments: &Value) -> Result<SpeakerRenames, BackendError> {
+    let meeting = named_meeting(arguments);
+    let entries = arguments
+        .get("speakers")
+        .and_then(Value::as_array)
+        .filter(|entries| !entries.is_empty())
+        .ok_or_else(|| invalid("Indicá speakers: [{speaker: \"speaker-1\" o \"Hablante 1\", name: \"Brenda\"}]."))?;
+    if entries.len() > MAX_SPEAKER_RENAMES {
+        return Err(invalid(format!("Hasta {MAX_SPEAKER_RENAMES} hablantes por llamada.")));
+    }
+    let names = entries
+        .iter()
+        .map(|entry| {
+            let speaker = entry.get("speaker").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            let name = entry.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            if speaker.is_empty() {
+                return Err(invalid("Cada speaker necesita el id del hablante (speaker-1) o su nombre actual (Hablante 1)."));
+            }
+            if name.is_empty() || name.chars().count() > crate::meeting::MAX_SPEAKER_NAME_CHARS || name.contains(['\n', '\r']) {
+                return Err(invalid(format!("Cada name necesita entre 1 y {} caracteres en una línea.", crate::meeting::MAX_SPEAKER_NAME_CHARS)));
+            }
+            Ok((speaker, name))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(SpeakerRenames { meeting, names })
+}
+
+/// Each rename as (speaker id, name before, name after), the speaker found
+/// by its id or by its current name (without minding capitals); an unknown
+/// one fails the whole call, listing the meeting's speakers.
+pub fn resolve_speaker_renames(record: &MeetingRecord, names: &[(String, String)]) -> Result<Vec<(String, String, String)>, BackendError> {
+    let speakers = record.speaker_names();
+    names
+        .iter()
+        .map(|(speaker, name)| {
+            let wanted = speaker.to_lowercase();
+            let (id, before) = speakers
+                .iter()
+                .find(|(id, _)| id == speaker)
+                .or_else(|| speakers.iter().find(|(_, current)| current.trim().to_lowercase() == wanted))
+                .ok_or_else(|| {
+                    let known = speakers.iter().map(|(id, name)| format!("{id} ({name})")).collect::<Vec<_>>().join(", ");
+                    invalid(format!("«{speaker}» no es un hablante de esta reunión. Sus hablantes: {}.", if known.is_empty() { "ninguno".to_string() } else { known }))
+                })?;
+            Ok((id.clone(), before.clone(), name.clone()))
+        })
+        .collect()
+}
+
+/// Gives the speakers their names; every name is checked before any
+/// changes. Answers what changed, as `resolve_speaker_renames`.
+pub fn apply_speaker_renames(record: &mut MeetingRecord, names: &[(String, String)]) -> Result<Vec<(String, String, String)>, BackendError> {
+    let renames = resolve_speaker_renames(record, names)?;
+    let mut copy = record.clone();
+    for (id, _, name) in &renames {
+        copy.rename_speaker(id, name)?;
+    }
+    *record = copy;
+    Ok(renames)
+}
+
+/// The meeting a call names (`meeting`); `None`, the open one.
+pub fn named_meeting(arguments: &Value) -> Option<String> {
+    arguments.get("meeting").and_then(Value::as_str).map(str::trim).filter(|id| !id.is_empty()).map(str::to_string)
+}
+
+/// The speakers that still have the name the separation gave them.
+pub fn unnamed_speakers(record: &MeetingRecord) -> Vec<(String, String)> {
+    record.speaker_names().into_iter().filter(|(_, name)| is_default_speaker_name(name)).collect()
+}
+
+/// What `identify_meeting_speakers` answers: the names it found and the
+/// speakers it could not name, which the model must not invent.
+pub fn identified_view(meeting: &str, named: &[(String, String, String)], unnamed: &[(String, String)], note_updated: bool) -> Value {
+    serde_json::json!({
+        "ok": true,
+        "changed": !named.is_empty(),
+        "meeting": meeting,
+        "named": named.iter().map(|(id, before, after)| serde_json::json!({ "speaker": id, "from": before, "to": after })).collect::<Vec<_>>(),
+        "stillUnnamed": unnamed.iter().map(|(id, name)| serde_json::json!({ "speaker": id, "name": name })).collect::<Vec<_>>(),
+        "noteUpdated": note_updated,
+        "note": if unnamed.is_empty() {
+            "Todos los hablantes tienen nombre."
+        } else {
+            "Los que siguen sin nombre no se identifican en la conversación: no inventes sus nombres. Si la persona sabe quiénes son, nombralos con rename_meeting_speakers."
+        },
+    })
+}
+
+/// How many saved meetings `list_saved_meetings` asks for.
+pub fn saved_meetings_limit(arguments: &Value) -> usize {
+    arguments.get("limit").and_then(Value::as_u64).map_or(DEFAULT_SAVED_MEETINGS, |limit| (limit as usize).clamp(1, MAX_SAVED_MEETINGS))
+}
+
+/// What `list_saved_meetings` returns of each meeting, newest first: its
+/// id, date, note and speakers, saying which still have no name.
+pub fn saved_meetings_view(records: &[&MeetingRecord]) -> Value {
+    let meetings = records
+        .iter()
+        .map(|record| {
+            let speakers = record.speaker_names();
+            serde_json::json!({
+                "meeting": record.id,
+                "title": record.title(),
+                "date": record.start.date_label,
+                "durationMinutes": record.duration_ms / 60_000,
+                "note": record.saved_note.as_ref().map(|note| note.logical_path.clone()),
+                "speakers": speakers.iter().map(|(id, name)| serde_json::json!({ "speaker": id, "name": name })).collect::<Vec<_>>(),
+                "unnamedSpeakers": speakers.iter().filter(|(_, name)| is_default_speaker_name(name)).count(),
+            })
+        })
+        .collect::<Vec<_>>();
+    serde_json::json!({
+        "meetings": meetings,
+        "note": "Lo que se dijo en una reunión guardada está en su nota (note): arriba las Notas IA (decisiones, temas y tareas de seguimiento) y abajo la transcripción; leela entera con read_library_documents antes de volcar algo de ella. Para nombrar a los hablantes sin nombre de una reunión, llamá identify_meeting_speakers con su meeting: busca los nombres en la conversación. Si la persona te dice quién es quién, usá rename_meeting_speakers.",
+    })
+}
+
 /// What the confirmation of a Meeting change shows, after checking its
 /// input as the execution will. A transcript correction lists each pair
 /// with how many times it changes the open meeting, tried in order on a
 /// copy as the execution applies them; the other changes show what they
-/// ask for. Without an open meeting only the AI context can change.
+/// ask for. Without an open meeting only the AI context can change; a
+/// rename of a saved meeting's speakers gets that meeting as `record`.
 pub fn preview_text(name: &str, arguments: &Value, record: Option<&MeetingRecord>) -> Result<String, BackendError> {
     let open = || record.ok_or_else(|| invalid("No hay una reunión abierta en Meeting."));
     let (summary, detail) = match name {
@@ -244,6 +388,22 @@ pub fn preview_text(name: &str, arguments: &Value, record: Option<&MeetingRecord
         "set_meeting_ai_context" => {
             parse_context_choice(arguments)?;
             ("Cambiar el contexto que lee la IA de Meeting".to_string(), pretty(arguments))
+        }
+        "identify_meeting_speakers" => {
+            let record = record.ok_or_else(|| invalid("No hay una reunión abierta en Meeting; indicá meeting con el id que da list_saved_meetings."))?;
+            let unnamed = unnamed_speakers(record);
+            if unnamed.is_empty() {
+                return Err(invalid("Todos los hablantes de esa reunión ya tienen nombre."));
+            }
+            let names = unnamed.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>().join(", ");
+            (format!("Buscar en la conversación los nombres de los hablantes de «{}» ({})", record.title(), record.start.date_label), format!("Sin nombre: {names}"))
+        }
+        "rename_meeting_speakers" => {
+            let request = parse_speaker_renames(arguments)?;
+            let record = record.ok_or_else(|| invalid("No hay una reunión abierta en Meeting; indicá meeting con el id que da list_saved_meetings."))?;
+            let renames = resolve_speaker_renames(record, &request.names)?;
+            let lines = renames.iter().map(|(_, before, after)| format!("- {before} → {after}")).collect::<Vec<_>>();
+            (format!("Nombrar a los hablantes de «{}» ({})", record.title(), record.start.date_label), lines.join("\n"))
         }
         _ => return Err(invalid("La herramienta de reunión no existe.")),
     };
@@ -393,5 +553,55 @@ mod tests {
         assert!(preview_text("correct_meeting_transcript", &arguments, None).is_err());
         assert!(preview_text("add_meeting_notes", &json!({}), Some(&record)).is_err());
         assert!(preview_text("set_meeting_ai_context", &json!({ "mode": "ninguno" }), None).is_ok());
+    }
+
+    #[test]
+    fn speakers_are_named_by_id_or_by_their_current_name() {
+        let mut record = record();
+        assert_eq!(unnamed_speakers(&record).len(), 2);
+        assert_eq!(
+            preview_text("identify_meeting_speakers", &json!({}), Some(&record)).expect("preview"),
+            "Buscar en la conversación los nombres de los hablantes de «Reunión 2026-10-16 10.00» (16/10/2026 10:00)\nSin nombre: Hablante 1, Hablante 2"
+        );
+        let arguments = json!({ "meeting": "m1", "speakers": [
+            { "speaker": "speaker-1", "name": "Brenda" },
+            { "speaker": "hablante 2", "name": "Gustavo" },
+        ] });
+        let request = parse_speaker_renames(&arguments).expect("renames");
+        assert_eq!(request.meeting.as_deref(), Some("m1"));
+        let preview = preview_text("rename_meeting_speakers", &arguments, Some(&record)).expect("preview");
+        assert_eq!(preview, "Nombrar a los hablantes de «Reunión 2026-10-16 10.00» (16/10/2026 10:00)\n- Hablante 1 → Brenda\n- Hablante 2 → Gustavo");
+        let renamed = apply_speaker_renames(&mut record, &request.names).expect("renamed");
+        assert_eq!(renamed[1], ("speaker-2".to_string(), "Hablante 2".to_string(), "Gustavo".to_string()));
+        assert_eq!(record.speaker_names(), vec![("speaker-1".to_string(), "Brenda".to_string()), ("speaker-2".to_string(), "Gustavo".to_string())]);
+        assert!(record.note_markdown().contains("Brenda"));
+        // An unknown speaker changes nothing and lists the real ones.
+        let before = record.clone();
+        let error = apply_speaker_renames(&mut record, &[("speaker-1".into(), "Ana".into()), ("Hablante 9".into(), "Eva".into())]).expect_err("unknown");
+        assert!(error.message.contains("speaker-1 (Brenda)"));
+        assert_eq!(record, before);
+        assert!(parse_speaker_renames(&json!({ "speakers": [{ "speaker": "speaker-1", "name": "" }] })).is_err());
+        assert!(parse_speaker_renames(&json!({ "speakers": [] })).is_err());
+        assert!(preview_text("rename_meeting_speakers", &arguments, None).is_err());
+        // Everyone has a name: nothing to look for.
+        assert!(preview_text("identify_meeting_speakers", &json!({}), Some(&record)).is_err());
+    }
+
+    #[test]
+    fn the_saved_meetings_say_which_speakers_have_no_name() {
+        let record = record();
+        let view = saved_meetings_view(&[&record]);
+        assert_eq!(view["meetings"][0]["meeting"], "m1");
+        assert_eq!(view["meetings"][0]["unnamedSpeakers"], 2);
+        // A task that listed the meetings never read them (2026-12-05): the
+        // answer says where what was said is and how to read it.
+        assert!(view["note"].as_str().is_some_and(|note| note.contains("read_library_documents") && note.contains("transcripción")));
+        assert_eq!(view["meetings"][0]["speakers"][0], json!({ "speaker": "speaker-1", "name": "Hablante 1" }));
+        assert_eq!(saved_meetings_limit(&json!({})), 10);
+        assert_eq!(saved_meetings_limit(&json!({ "limit": 500 })), 30);
+        let view = identified_view("m1", &[("speaker-1".into(), "Hablante 1".into(), "Brenda".into())], &[("speaker-2".into(), "Hablante 2".into())], true);
+        assert_eq!(view["named"][0]["to"], "Brenda");
+        assert_eq!(view["stillUnnamed"][0]["speaker"], "speaker-2");
+        assert!(view["note"].as_str().expect("note").contains("no inventes"));
     }
 }

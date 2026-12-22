@@ -60,6 +60,12 @@ pub enum ToolPolicy {
     /// The Python support scripts of `.agent/scripts`, run on the host PC:
     /// the Owner's, where the terminal is.
     Scripts,
+    /// The pages of one public space's wiki: the Owner's assistant on the
+    /// wiki's site, and nowhere else.
+    Wiki,
+    /// Where the Owner's Android devices are: the positions they share with
+    /// this computer. The Owner's, in the app chats and their Telegram.
+    DeviceLocation,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +73,9 @@ pub enum ToolCatalogProjection {
     Full,
     ReadOnly,
     PublishedTaskManager,
+    /// The wiki's assistant: its `wiki_*` tools and the questions to the
+    /// person, nothing else.
+    Wiki,
 }
 
 /// Returns the catalog owned by the backend.
@@ -96,12 +105,12 @@ pub fn canonical_tool_catalog() -> Vec<ToolDefinition> {
         public_tool(
             "request_user_clarification",
             "Solicita un dato que falta antes de continuar.",
-            vec![BackendScope::Library, BackendScope::Document, BackendScope::TaskManager, BackendScope::Finance],
+            vec![BackendScope::Library, BackendScope::Document, BackendScope::TaskManager, BackendScope::Finance, BackendScope::Wiki],
         ),
         public_tool(
             "request_user_confirmation",
             "Prepara una decisión explícita del usuario.",
-            vec![BackendScope::Library, BackendScope::Document, BackendScope::TaskManager, BackendScope::Finance],
+            vec![BackendScope::Library, BackendScope::Document, BackendScope::TaskManager, BackendScope::Finance, BackendScope::Wiki],
         ),
         public_tool(
             "get_workspace_context",
@@ -117,6 +126,7 @@ pub fn canonical_tool_catalog() -> Vec<ToolDefinition> {
         memory_tool("add_agent_biography", "Suma un hecho de la vida del usuario a su biografía narrada."),
         memory_tool("add_agent_talk", "Anota un rasgo de cómo habla el usuario."),
         memory_tool("add_agent_person", "Anota quién es una persona que menciona el usuario."),
+        memory_tool("add_agent_word", "Anota cómo se escribe una palabra que la transcripción de voz oye mal."),
         memory_tool(
             "add_agent_improvement",
             "Anota en improve.md un error de una herramienta, una herramienta que falta o algo de Notia a mejorar.",
@@ -231,6 +241,9 @@ pub fn canonical_tool_catalog() -> Vec<ToolDefinition> {
     catalog.extend(browser_tools());
     catalog.extend(whatsapp_tools());
     catalog.extend(script_tools());
+    catalog.extend(workflow_tools());
+    catalog.extend(wiki_tools());
+    catalog.extend(device_location_tools());
     catalog.into_iter().map(with_canonical_schema).collect()
 }
 
@@ -270,6 +283,23 @@ fn image_tools() -> Vec<ToolDefinition> {
             input_schema: serde_json::json!({"type": "object"}),
             scopes: vec![BackendScope::Library, BackendScope::Document, BackendScope::TaskManager],
             read_only: false,
+            requires_confirmation: false,
+        })
+        .collect()
+}
+
+/// Where the Owner's phones and tablets are: they read what the devices
+/// sent, or ask them for a fix now (`request_device_location`), which
+/// changes nothing; none asks for confirmation.
+fn device_location_tools() -> Vec<ToolDefinition> {
+    super::device_location::DEVICE_LOCATION_TOOLS
+        .into_iter()
+        .map(|name| ToolDefinition {
+            name: name.to_string(),
+            description: "Consulta la ubicación que comparten los dispositivos Android del Owner.".to_string(),
+            input_schema: serde_json::json!({"type": "object"}),
+            scopes: vec![BackendScope::Library],
+            read_only: true,
             requires_confirmation: false,
         })
         .collect()
@@ -341,6 +371,53 @@ fn script_tools() -> Vec<ToolDefinition> {
             requires_confirmation: name == super::agent_scripts::SAVE_TOOL,
         })
         .collect()
+}
+
+/// The workflows chain the support scripts, so they follow their rules:
+/// saving or deleting one asks for confirmation (the person sees the
+/// diagram and the changes), running a saved one does not. Listing and
+/// reading are the read-only ones.
+fn workflow_tools() -> Vec<ToolDefinition> {
+    use super::workflows::tools::{is_workflow_write_tool, GET_TOOL, LIST_TOOL, WORKFLOW_TOOLS};
+    WORKFLOW_TOOLS
+        .into_iter()
+        .map(|name| ToolDefinition {
+            name: name.to_string(),
+            description: "Usa los workflows de scripts del agente.".to_string(),
+            input_schema: serde_json::json!({"type": "object"}),
+            scopes: vec![BackendScope::Library, BackendScope::Document, BackendScope::TaskManager],
+            read_only: matches!(name, LIST_TOOL | GET_TOOL),
+            requires_confirmation: is_workflow_write_tool(name),
+        })
+        .collect()
+}
+
+/// The wiki's assistant reads its pages freely; every change of a page
+/// asks for confirmation with the text it changes. Its style guide, which
+/// is not a page, is saved without asking. They exist only in the wiki's
+/// scope.
+fn wiki_tools() -> Vec<ToolDefinition> {
+    use super::public_spaces::assistant::{is_wiki_write_tool, STYLE_TOOL, WIKI_READ_TOOLS, WIKI_WRITE_TOOLS};
+    WIKI_READ_TOOLS
+        .into_iter()
+        .chain(WIKI_WRITE_TOOLS)
+        .chain([STYLE_TOOL])
+        .map(|name| ToolDefinition {
+            name: name.to_string(),
+            description: "Lee o cambia las páginas de la wiki.".to_string(),
+            input_schema: serde_json::json!({"type": "object"}),
+            scopes: vec![BackendScope::Wiki],
+            read_only: WIKI_READ_TOOLS.contains(&name),
+            requires_confirmation: is_wiki_write_tool(name),
+        })
+        .collect()
+}
+
+/// What the wiki's assistant may use: its pages and the questions to the
+/// Owner.
+fn is_wiki_scope_tool(tool: &ToolDefinition) -> bool {
+    matches!(tool.name.as_str(), "request_user_clarification" | "request_user_confirmation")
+        || super::public_spaces::assistant::is_wiki_tool(&tool.name)
 }
 
 /// Plan tools open an approval interaction; they never mutate by themselves.
@@ -600,6 +677,7 @@ pub fn restrict_tool_access(tools: Vec<ToolDefinition>, access: ToolAccess, libr
 pub fn tool_policy(tool_name: &str) -> ToolPolicy {
     match tool_name {
         name if super::mail_tools::is_mail_tool(name) => ToolPolicy::Mail,
+        name if super::public_spaces::assistant::is_wiki_tool(name) => ToolPolicy::Wiki,
         "search_web"
         | "get_weather"
         | "request_user_clarification"
@@ -611,6 +689,7 @@ pub fn tool_policy(tool_name: &str) -> ToolPolicy {
         | "add_agent_biography"
         | "add_agent_talk"
         | "add_agent_person"
+        | "add_agent_word"
         | "add_agent_improvement" => {
             ToolPolicy::Memory
         }
@@ -665,9 +744,10 @@ pub fn tool_policy(tool_name: &str) -> ToolPolicy {
         name if super::meeting_tools::is_meeting_write_tool(name) => ToolPolicy::MeetingWrite,
         name if super::image_generation::is_image_tool(name) => ToolPolicy::Images,
         name if super::terminal::is_terminal_tool(name) => ToolPolicy::Terminal,
+        name if super::device_location::is_device_location_tool(name) => ToolPolicy::DeviceLocation,
         name if super::browser::is_browser_tool(name) => ToolPolicy::Browser,
         name if super::whatsapp::is_whatsapp_tool(name) => ToolPolicy::WhatsApp,
-        name if super::agent_scripts::is_script_tool(name) => ToolPolicy::Scripts,
+        name if super::agent_scripts::is_script_tool(name) || super::workflows::tools::is_workflow_tool(name) => ToolPolicy::Scripts,
         "list_agenda" => ToolPolicy::AgendaRead,
         "create_agenda_event"
         | "delete_agenda_event"
@@ -734,9 +814,20 @@ pub fn authorize_tool_call(
             false,
         ));
     }
+    // The wiki's chat reaches only that wiki, whatever the projection;
+    // tools without a scope (mail, memory, images…) stay out too.
+    if (context.scope == BackendScope::Wiki || matches!(projection, ToolCatalogProjection::Wiki)) && !is_wiki_scope_tool(tool) {
+        return Err(BackendError::new(
+            BackendErrorCode::Forbidden,
+            "La herramienta no está disponible en el chat de la wiki.",
+            false,
+        ));
+    }
 
     match tool_policy(&tool.name) {
         ToolPolicy::Public | ToolPolicy::LibraryRead | ToolPolicy::LibraryWrite => Ok(()),
+        // The transcription words also reach the Meeting chat, which keeps no memory.
+        ToolPolicy::Memory if tool.name == "add_agent_word" && context.allows_transcription_words() => Ok(()),
         ToolPolicy::Memory
             if context.actor.is_library_owner() && context.persistence_policy.allows_memory() =>
         {
@@ -864,9 +955,11 @@ pub fn authorize_tool_call(
             "Las acciones de IA son solo del Owner de la biblioteca.",
             false,
         )),
-        // The tasks keep the Owner's memory and answer the Owner.
+        // The tasks answer the Owner, also from an ephemeral chat (the side
+        // chat of «Tareas IA»); their phases run with the Owner's memory.
         ToolPolicy::AiTaskRead | ToolPolicy::AiTaskWrite
-            if context.actor.is_library_owner() && context.persistence_policy.allows_memory() =>
+            if context.actor.is_library_owner()
+                && context.persistence_policy != super::context::PersistencePolicy::PublishedNoMemory =>
         {
             Ok(())
         }
@@ -896,6 +989,29 @@ pub fn authorize_tool_call(
         ToolPolicy::FinanceRead | ToolPolicy::FinanceWrite => Err(BackendError::new(
             BackendErrorCode::Forbidden,
             "La herramienta financiera requiere autorización del contexto confidencial.",
+            false,
+        )),
+        // Where the Owner's devices are is the Owner's alone: the app chats
+        // (an AI task runs as one) and their Telegram; never a published
+        // board, Meeting, a chat without memory nor another user.
+        ToolPolicy::DeviceLocation
+            if context.actor.is_library_owner()
+                && matches!(context.channel, BackendChannel::App | BackendChannel::Telegram)
+                && !matches!(projection, ToolCatalogProjection::PublishedTaskManager)
+                && context.persistence_policy != super::context::PersistencePolicy::PublishedNoMemory =>
+        {
+            Ok(())
+        }
+        ToolPolicy::DeviceLocation => Err(BackendError::new(
+            BackendErrorCode::Forbidden,
+            "La ubicación de los dispositivos la consulta solo el Owner, desde los chats de la app o su Telegram.",
+            false,
+        )),
+        // The wiki is edited only by the library's Owner, from its site.
+        ToolPolicy::Wiki if context.actor.is_library_owner() && context.scope == BackendScope::Wiki => Ok(()),
+        ToolPolicy::Wiki => Err(BackendError::new(
+            BackendErrorCode::Forbidden,
+            "Las páginas de la wiki las cambia solo su Owner, desde el chat de la wiki.",
             false,
         )),
     }
@@ -1007,6 +1123,44 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_wiki_chat_reaches_only_its_pages_and_only_for_the_owner() {
+        let mut wiki = context(BackendScope::Wiki);
+        wiki.persistence_policy = super::super::PersistencePolicy::EphemeralNoMemory;
+        let names = |context: &BackendRequestContext, principal: &AuthorizationPrincipal, projection| {
+            project_tool_catalog(context, principal, &canonical_tool_catalog(), projection)
+                .expect("catalog")
+                .into_iter()
+                .map(|tool| tool.name)
+                .collect::<Vec<_>>()
+        };
+        let mut tools = names(&wiki, &principal(), ToolCatalogProjection::Wiki);
+        tools.sort();
+        assert_eq!(
+            tools,
+            ["request_user_clarification", "request_user_confirmation", "wiki_create_page", "wiki_edit_page", "wiki_list_pages", "wiki_read_page", "wiki_save_style", "wiki_search", "wiki_write_page"]
+        );
+        // The same scope with any projection: no mail, memory, terminal nor library.
+        assert_eq!(names(&wiki, &principal(), ToolCatalogProjection::Full).len(), tools.len());
+        for scope in [BackendScope::Library, BackendScope::Document, BackendScope::TaskManager, BackendScope::Finance, BackendScope::Graph] {
+            assert!(!names(&context(scope.clone()), &principal(), ToolCatalogProjection::Full).iter().any(|name| name.starts_with("wiki_")), "{scope:?}");
+        }
+        let mut guest = wiki.clone();
+        guest.actor.library_user_id = "user-guest".into();
+        let guest_principal = AuthorizationPrincipal { library_user_id: "user-guest".into(), ..principal() };
+        assert!(!names(&guest, &guest_principal, ToolCatalogProjection::Wiki).iter().any(|name| name.starts_with("wiki_")));
+        let catalog = canonical_tool_catalog();
+        for name in super::super::public_spaces::assistant::WIKI_WRITE_TOOLS {
+            let tool = catalog.iter().find(|tool| tool.name == name).expect("tool");
+            assert!(tool.requires_confirmation && !tool.read_only, "{name}");
+            assert!(tool_schemas().contains_key(name), "{name} has no schema");
+        }
+        for name in super::super::public_spaces::assistant::WIKI_READ_TOOLS {
+            assert!(catalog.iter().any(|tool| tool.name == name && tool.read_only && !tool.requires_confirmation), "{name}");
+            assert!(tool_schemas().contains_key(name), "{name} has no schema");
+        }
+    }
+
     fn tool(name: &str, scope: BackendScope, read_only: bool) -> ToolDefinition {
         ToolDefinition {
             name: name.into(),
@@ -1075,6 +1229,41 @@ mod tests {
         // Read-only chats and runs (the hourly review) leave it out.
         let read_only = restrict_tool_access(vec![terminal], ToolAccess::ReadOnly, true);
         assert!(read_only.is_empty());
+    }
+
+    #[test]
+    fn where_the_devices_are_is_the_owners_alone() {
+        let names = |context: &BackendRequestContext, principal: &AuthorizationPrincipal, projection| {
+            project_tool_catalog(context, principal, &canonical_tool_catalog(), projection)
+                .map(|tools| tools.into_iter().filter(|tool| crate::device_location::is_device_location_tool(&tool.name)).map(|tool| tool.name).collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
+        let owner = names(&context(BackendScope::Library), &principal(), ToolCatalogProjection::Full);
+        assert_eq!(owner, crate::device_location::DEVICE_LOCATION_TOOLS.map(String::from).to_vec());
+        let tool = canonical_tool_catalog().into_iter().find(|tool| tool.name == "get_device_location").expect("tool");
+        assert!(tool.read_only && !tool.requires_confirmation);
+        assert!(tool.input_schema["properties"]["device"].is_object());
+        assert_eq!(tool_policy("list_device_locations"), ToolPolicy::DeviceLocation);
+        assert_eq!(crate::tool_routing::tool_area("get_device_location"), Some(crate::tool_routing::ToolArea::Location));
+        let mut telegram = context(BackendScope::Library);
+        telegram.channel = BackendChannel::Telegram;
+        telegram.actor.external_identity =
+            Some(crate::context::ExternalIdentity { provider: "telegram".into(), user_id: "1".into(), chat_id: Some(1) });
+        assert_eq!(names(&telegram, &principal(), ToolCatalogProjection::Full).len(), 3);
+        // Another user, even with every context, a published board, Meeting
+        // and the wiki never get them.
+        let mut guest = context(BackendScope::Library);
+        guest.actor.library_user_id = "user-ana".into();
+        let guest_principal = AuthorizationPrincipal { library_user_id: "user-ana".into(), all_contexts: true, ..principal() };
+        assert!(names(&guest, &guest_principal, ToolCatalogProjection::Full).is_empty());
+        let mut published = context(BackendScope::TaskManager);
+        published.channel = BackendChannel::Published;
+        published.persistence_policy = super::super::PersistencePolicy::PublishedNoMemory;
+        assert!(names(&published, &principal(), ToolCatalogProjection::PublishedTaskManager).is_empty());
+        let mut meeting = context(BackendScope::Library);
+        meeting.channel = BackendChannel::Meeting;
+        assert!(names(&meeting, &principal(), ToolCatalogProjection::Full).is_empty());
+        assert!(names(&context(BackendScope::Wiki), &principal(), ToolCatalogProjection::Wiki).is_empty());
     }
 
     #[test]
@@ -1453,12 +1642,19 @@ mod tests {
         assert!(authorize_tool_call(&context(BackendScope::Library), &principal(), &thought, ToolCatalogProjection::Full).is_ok());
         assert!(authorize_tool_call(&without_memory, &principal(), &thought, ToolCatalogProjection::Full).is_err());
         assert_eq!(restrict_tool_access(vec![thought], ToolAccess::ReadOnly, false).len(), 1);
-        for name in ["add_agent_biography", "add_agent_talk", "add_agent_person", "add_agent_improvement"] {
+        for name in ["add_agent_biography", "add_agent_talk", "add_agent_person", "add_agent_word", "add_agent_improvement"] {
             let tool = canonical_tool_catalog().into_iter().find(|tool| tool.name == name).expect("tool");
             assert!(!tool.requires_confirmation && tool_policy(name) == ToolPolicy::Memory);
             assert!(authorize_tool_call(&context(BackendScope::Library), &principal(), &tool, ToolCatalogProjection::Full).is_ok());
             assert!(authorize_tool_call(&without_memory, &principal(), &tool, ToolCatalogProjection::Full).is_err());
         }
+        // The Meeting chat keeps no memory but notes the words it corrects.
+        let mut meeting = without_memory.clone();
+        meeting.channel = super::super::BackendChannel::Meeting;
+        let word = canonical_tool_catalog().into_iter().find(|tool| tool.name == "add_agent_word").expect("tool");
+        assert!(authorize_tool_call(&meeting, &principal(), &word, ToolCatalogProjection::Full).is_ok());
+        assert!(authorize_tool_call(&meeting, &principal(), &memory, ToolCatalogProjection::Full).is_err());
+        assert!(authorize_tool_call(&meeting, &principal(), &note_chat_memory, ToolCatalogProjection::Full).is_err());
     }
 
     #[test]
@@ -1478,4 +1674,3 @@ mod tests {
         );
     }
 }
-

@@ -50,13 +50,11 @@ fn reindex(app: &AppHandle, library_id: &str) -> Result<(usize, i64, bool), Back
     let binding = app.state::<LibraryBindingRegistry>().lookup(library_id)?;
     let entries = collect_entries(app, &binding)?;
     let mut connection = open_connection(app, &binding)?;
-    // The same library keeps its generation: nothing is written, and on
-    // Android the database is not copied back to the library.
+    // The same library keeps its generation: nothing is written.
     if let Some(generation) = published_unchanged(&connection, &entries) {
         return Ok((entries.len(), generation, false));
     }
     let generation = publish_snapshot(&mut connection, &entries)?;
-    sync_connection(app, &binding)?;
     Ok((entries.len(), generation, true))
 }
 
@@ -318,7 +316,7 @@ pub(crate) fn publish_snapshot(connection: &mut Connection, entries: &[IndexedEn
     Ok(generation)
 }
 
-fn open_connection(app: &AppHandle, binding: &LibraryBinding) -> Result<Connection, BackendError> {
+fn open_connection(app: &AppHandle, binding: &LibraryBinding) -> Result<crate::database::LibraryConnection, BackendError> {
     match &binding.root {
         Some(LibraryBindingRoot::Desktop { canonical_root }) => {
             let _ = app;
@@ -350,17 +348,6 @@ fn open_connection(app: &AppHandle, binding: &LibraryBinding) -> Result<Connecti
         }
         None => Err(unavailable()),
     }
-}
-
-/// Android works on a local SQLite copy that must be written back via SAF.
-fn sync_connection(app: &AppHandle, binding: &LibraryBinding) -> Result<(), BackendError> {
-    #[cfg(target_os = "android")]
-    if let Some(LibraryBindingRoot::Android { tree_uri }) = &binding.root {
-        return crate::database::sync_mobile_library_connection(app, tree_uri.as_str())
-            .map_err(|_| storage("No se pudo guardar el índice en la biblioteca Android."));
-    }
-    let _ = (app, binding);
-    Ok(())
 }
 
 fn storage(message: &str) -> BackendError {

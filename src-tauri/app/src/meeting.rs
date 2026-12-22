@@ -83,6 +83,9 @@ struct MeetingInner {
     settings: Option<AiSettings>,
     /// The part of the library the meeting's AI consults.
     ai_context: Option<MeetingAiContext>,
+    /// The library the meeting belongs to: its `words.md` corrects what the
+    /// recognizer misheard in every AI pass.
+    library_id: Option<String>,
     live: LiveAnswers,
 }
 
@@ -228,6 +231,16 @@ fn with_library_passages(app: &AppHandle, kind: MeetingAiKind, prompt: &str, lib
     }
 }
 
+/// `prompt` with the corrections of the meeting library's `words.md`, so
+/// every AI pass over the transcript writes those words right.
+fn with_transcription_words(app: &AppHandle, prompt: &str) -> String {
+    let library_id = lock(app).ok().and_then(|inner| inner.library_id.clone());
+    match library_id.and_then(|library_id| crate::agent_workspace::transcription_words(app, &library_id)) {
+        Some(words) => format!("{prompt}\n\n{words}"),
+        None => prompt.to_string(),
+    }
+}
+
 /// Reads the library context in the background so the first request of the
 /// recording does not wait for it.
 fn warm_library_corpus(app: AppHandle, context: MeetingAiContext) {
@@ -250,7 +263,7 @@ fn complete_text(
     prompt: &str,
     library: Option<&LibraryLookup>,
 ) -> Result<String, BackendError> {
-    let prompt = with_library_passages(app, kind, prompt, library);
+    let prompt = with_transcription_words(app, &with_library_passages(app, kind, prompt, library));
     crate::ai_tasks::complete(app, settings, kind.system_prompt(), &prompt, Vec::new())
 }
 
@@ -270,7 +283,7 @@ fn with_record<T>(
 }
 
 /// Labels of this moment in the device's time zone.
-#[cfg_attr(not(any(target_os = "windows", target_os = "android")), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "android", target_os = "linux")), allow(dead_code))]
 fn start_labels() -> MeetingStart {
     let now = chrono::Local::now();
     MeetingStart {
@@ -283,7 +296,7 @@ fn start_labels() -> MeetingStart {
 // --- Hooks of the speech session ------------------------------------------
 
 /// A Meeting session is starting: its record replaces the previous one.
-#[cfg_attr(not(any(target_os = "windows", target_os = "android")), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "android", target_os = "linux")), allow(dead_code))]
 pub(crate) fn begin(app: &AppHandle, session_id: &str, sources: CaptureSources, options: &MeetingSessionOptions) {
     let settings = options.settings.as_ref().map(AiSettingsInput::normalize);
     let Ok(mut inner) = lock(app) else { return };
@@ -298,6 +311,10 @@ pub(crate) fn begin(app: &AppHandle, session_id: &str, sources: CaptureSources, 
     inner.record = Some(record);
     inner.settings = settings;
     inner.ai_context = options.ai_context.clone();
+    inner.library_id = options
+        .library_id
+        .clone()
+        .or_else(|| options.ai_context.as_ref().map(|context| context.library_id.clone()));
     drop(inner);
     announce(app, session_id);
     if let Some(context) = options.ai_context.clone() {
@@ -309,20 +326,27 @@ pub(crate) fn begin(app: &AppHandle, session_id: &str, sources: CaptureSources, 
 /// A meeting transcribed from `file`. It exists before the first line of
 /// the file arrives and is processing from the start: there is nothing to
 /// capture and no live answers.
-#[cfg_attr(not(any(target_os = "windows", target_os = "android")), allow(dead_code))]
-pub(crate) fn begin_file(app: &AppHandle, session_id: &str, file: MeetingSourceFile, settings: Option<AiSettings>) {
+#[cfg_attr(not(any(target_os = "windows", target_os = "android", target_os = "linux")), allow(dead_code))]
+pub(crate) fn begin_file(
+    app: &AppHandle,
+    session_id: &str,
+    file: MeetingSourceFile,
+    settings: Option<AiSettings>,
+    library_id: Option<String>,
+) {
     let Ok(mut inner) = lock(app) else { return };
     inner.live.cancel();
     inner.record = Some(MeetingRecord::from_file(session_id, start_labels(), file));
     // Only the review uses them: a file has no live answers or Notas IA.
     inner.settings = settings;
     inner.ai_context = None;
+    inner.library_id = library_id;
     drop(inner);
     announce(app, session_id);
 }
 
 /// The recognizer confirmed `text`, spoken during `span` (ms of the recording).
-#[cfg_attr(not(any(target_os = "windows", target_os = "android")), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "android", target_os = "linux")), allow(dead_code))]
 pub(crate) fn on_line(app: &AppHandle, session_id: &str, span: Option<(u64, u64)>, text: &str) {
     if text.trim().is_empty() {
         return;
@@ -353,7 +377,7 @@ pub(crate) fn on_line(app: &AppHandle, session_id: &str, span: Option<(u64, u64)
 }
 
 /// The recording stopped and its speakers are being separated.
-#[cfg_attr(not(any(target_os = "windows", target_os = "android")), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "android", target_os = "linux")), allow(dead_code))]
 pub(crate) fn on_processing(app: &AppHandle, session_id: &str, duration_ms: u64) {
     let changed = with_record(app, session_id, |record| {
         record.begin_processing(duration_ms);
@@ -367,7 +391,7 @@ pub(crate) fn on_processing(app: &AppHandle, session_id: &str, duration_ms: u64)
     }
 }
 
-#[cfg_attr(not(any(target_os = "windows", target_os = "android")), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "android", target_os = "linux")), allow(dead_code))]
 pub(crate) fn on_completed(app: &AppHandle, session_id: &str, transcript: &DiarizedTranscriptDto, duration_ms: u64) {
     let segments = transcript
         .segments
@@ -412,9 +436,12 @@ fn spawn_review(app: AppHandle, meeting_id: String) {
     }
 }
 
-/// The two steps of the review: the cleanup of the transcript, then the
-/// speakers' names. "Pasar por IA" waits for it, so both never edit the
-/// transcript at once.
+/// The two steps of the review: the speakers' names, then the cleanup of
+/// the transcript. The names go first: they take one short call, while the
+/// cleanup takes one per ~6000 characters (minutes with a local model), so
+/// the names are there before the person saves the note. "Pasar por IA"
+/// waits for it, so both never edit the transcript at once. A note saved
+/// while it ran is written again with what it changed.
 fn run_review(app: &AppHandle, meeting_id: &str, settings: &AiSettings) {
     let meeting_state = state(app);
     if meeting_state.generating.swap(true, Ordering::AcqRel) {
@@ -422,7 +449,7 @@ fn run_review(app: &AppHandle, meeting_id: &str, settings: &AiSettings) {
     }
     let _generating = GeneratingGuard(&meeting_state.generating);
     let steps: [(MeetingReviewStage, fn(&AppHandle, &str, &AiSettings) -> Result<(), BackendError>); 2] =
-        [(MeetingReviewStage::Cleanup, review_cleanup), (MeetingReviewStage::Names, review_names)];
+        [(MeetingReviewStage::Names, review_names), (MeetingReviewStage::Cleanup, review_cleanup)];
     for (stage, step) in steps {
         if set_review(app, meeting_id, |review| review.stage = Some(stage)).is_err() {
             return;
@@ -433,6 +460,38 @@ fn run_review(app: &AppHandle, meeting_id: &str, settings: &AiSettings) {
         }
     }
     let _ = set_review(app, meeting_id, |review| review.stage = None);
+    save_reviewed_note(app, meeting_id);
+}
+
+/// The library and folder of the note to write again after the review:
+/// only when the meeting was saved and the review named or cleaned something.
+fn reviewed_note_target(record: &MeetingRecord, library_id: Option<&str>) -> Option<(String, String)> {
+    let saved = record.saved_note.as_ref()?;
+    let library_id = library_id?;
+    if record.review.named == 0 && !record.review.cleaned {
+        return None;
+    }
+    let folder = saved.logical_path.rsplit_once('/').map_or("", |(parent, _)| parent);
+    Some((library_id.to_string(), folder.to_string()))
+}
+
+/// Writes again the note saved while the review ran, so it carries the
+/// speakers' names and the cleaned transcript. A note the person changed
+/// meanwhile is kept as it is (`write_note_here` answers a conflict).
+fn save_reviewed_note(app: &AppHandle, meeting_id: &str) {
+    let target = {
+        let Ok(inner) = lock(app) else { return };
+        inner
+            .record
+            .as_ref()
+            .filter(|record| record.id == meeting_id)
+            .and_then(|record| reviewed_note_target(record, inner.library_id.as_deref()))
+    };
+    let Some((library_id, folder)) = target else { return };
+    match save_note(app, meeting_id, &library_id, &folder, None) {
+        Ok(_) => log::info!("[notia:meeting] the saved note now carries the AI review"),
+        Err(error) => log::warn!("[notia:meeting] the saved note kept its text without the AI review ({:?})", error.code),
+    }
 }
 
 fn set_review(app: &AppHandle, meeting_id: &str, change: impl FnOnce(&mut MeetingReviewState)) -> Result<(), BackendError> {
@@ -470,7 +529,7 @@ fn review_names(app: &AppHandle, meeting_id: &str, settings: &AiSettings) -> Res
 }
 
 /// The session failed: what was recognized stays as the transcript.
-#[cfg_attr(not(any(target_os = "windows", target_os = "android")), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "android", target_os = "linux")), allow(dead_code))]
 pub(crate) fn on_interrupted(app: &AppHandle, session_id: &str) {
     let changed = with_record(app, session_id, |record| {
         if record.status != MeetingStatus::Completed {
@@ -486,7 +545,7 @@ pub(crate) fn on_interrupted(app: &AppHandle, session_id: &str) {
 
 /// A meeting saved before becomes the current one, finished. Never over a
 /// recording or one still separating speakers.
-pub(crate) fn open_saved(app: &AppHandle, archive: MeetingArchive) -> Result<(), BackendError> {
+pub(crate) fn open_saved(app: &AppHandle, library_id: &str, archive: MeetingArchive) -> Result<(), BackendError> {
     let meeting_id = archive.record.id.clone();
     {
         let mut inner = lock(app)?;
@@ -497,6 +556,7 @@ pub(crate) fn open_saved(app: &AppHandle, archive: MeetingArchive) -> Result<(),
         inner.record = Some(archive.record.reopened());
         inner.settings = None;
         inner.ai_context = archive.ai_context;
+        inner.library_id = Some(library_id.to_string());
     }
     announce(app, &meeting_id);
     Ok(())
@@ -586,7 +646,7 @@ fn run_answer(app: &AppHandle, job: AnswerJob) -> Option<AnswerJob> {
         });
         let _ = app.emit(ANSWER_EVENT, json!({ "meetingId": job.meeting_id, "answerId": job.answer_id, "text": text }));
     };
-    let prompt = with_library_passages(app, MeetingAiKind::LiveAnswer, &job.prompt, job.library.as_ref());
+    let prompt = with_transcription_words(app, &with_library_passages(app, MeetingAiKind::LiveAnswer, &job.prompt, job.library.as_ref()));
     let result = crate::ai_tasks::stream_complete(
         app,
         &job.settings,
@@ -651,55 +711,67 @@ fn finish_notes(app: &AppHandle, job: NotesJob) {
     }
 }
 
-/// The automatic notes passes of the recording `meeting_id`, on their own
-/// thread: each one when it is due, and a last one with what was said
-/// since the previous pass when the recording stops.
+/// The automatic notes passes of the recording `meeting_id`: each one when
+/// it is due, and a last one with what was said since the previous pass
+/// when the recording stops. A task of the async runtime looks every tick
+/// without holding a thread; each look runs on the blocking pool.
 fn spawn_notes_schedule(app: AppHandle, meeting_id: String) {
-    let spawned = std::thread::Builder::new().name("notia-meeting-notes".to_string()).spawn(move || loop {
-        std::thread::sleep(NOTES_SCHEDULE_TICK);
-        let (live, due, enabled, running) = {
-            let Ok(inner) = lock(&app) else { return };
-            let Some(record) = inner.record.as_ref().filter(|record| record.id == meeting_id) else { return };
-            let notes = &record.ai_notes;
-            (record.status == MeetingStatus::Live, record.notes_pass_due(now_ms()), notes.enabled, notes.running)
-        };
-        if live {
-            if !due {
-                continue;
+    crate::host::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(NOTES_SCHEDULE_TICK).await;
+            let (app, meeting_id) = (app.clone(), meeting_id.clone());
+            let go_on = crate::host::async_runtime::spawn_blocking(move || notes_schedule_step(&app, &meeting_id)).await;
+            if !go_on.unwrap_or_else(|_| {
+                log::warn!("[notia:meeting] a look of the notes schedule failed");
+                false
+            }) {
+                return;
             }
-            match begin_notes(&app, &meeting_id, false) {
-                Ok(Some(job)) => finish_notes(&app, job),
-                // Nothing new, or no AI: the next look is one interval later.
-                started => {
-                    if let Err(error) = started {
-                        log::warn!("[notia:meeting] the automatic notes pass did not start ({:?})", error.code);
-                    }
-                    let postponed = with_record(&app, &meeting_id, |record| {
-                        record.ai_notes.next_pass_at = Some(now_ms() + meeting_ai::NOTES_PASS_INTERVAL_MS);
-                        Ok(())
-                    });
-                    if postponed.is_ok() {
-                        announce(&app, &meeting_id);
-                    }
+        }
+    });
+}
+
+/// One look of the notes schedule; whether it should look again.
+fn notes_schedule_step(app: &AppHandle, meeting_id: &str) -> bool {
+    let (live, due, enabled, running) = {
+        let Ok(inner) = lock(app) else { return false };
+        let Some(record) = inner.record.as_ref().filter(|record| record.id == meeting_id) else { return false };
+        let notes = &record.ai_notes;
+        (record.status == MeetingStatus::Live, record.notes_pass_due(now_ms()), notes.enabled, notes.running)
+    };
+    if live {
+        if !due {
+            return true;
+        }
+        match begin_notes(app, meeting_id, false) {
+            Ok(Some(job)) => finish_notes(app, job),
+            // Nothing new, or no AI: the next look is one interval later.
+            started => {
+                if let Err(error) = started {
+                    log::warn!("[notia:meeting] the automatic notes pass did not start ({:?})", error.code);
+                }
+                let postponed = with_record(app, meeting_id, |record| {
+                    record.ai_notes.next_pass_at = Some(now_ms() + meeting_ai::NOTES_PASS_INTERVAL_MS);
+                    Ok(())
+                });
+                if postponed.is_ok() {
+                    announce(app, meeting_id);
                 }
             }
-            continue;
         }
-        if !enabled {
-            return;
-        }
-        // The pass the person called finishes before the last one.
-        if running {
-            continue;
-        }
-        if let Ok(Some(job)) = begin_notes(&app, &meeting_id, false) {
-            finish_notes(&app, job);
-        }
-        return;
-    });
-    if let Err(error) = spawned {
-        log::warn!("[notia:meeting] notes schedule thread not started: {error}");
+        return true;
     }
+    if !enabled {
+        return false;
+    }
+    // The pass the person called finishes before the last one.
+    if running {
+        return true;
+    }
+    if let Ok(Some(job)) = begin_notes(app, meeting_id, false) {
+        finish_notes(app, job);
+    }
+    false
 }
 
 // --- Commands ---------------------------------------------------------------
@@ -1097,15 +1169,209 @@ pub(crate) fn execute_agent_tool(
             })
         }
         "set_meeting_ai_context" => set_agent_ai_context(app, library_id, arguments),
+        "list_saved_meetings" => {
+            let query = arguments.get("query").and_then(serde_json::Value::as_str).unwrap_or("").trim().to_lowercase();
+            let mut archives = crate::meeting_history::saved_archives(app, library_id)?;
+            archives.retain(|archive| archive.record.mentions(&query));
+            archives.sort_by_key(|archive| std::cmp::Reverse(archive.record.start.unix_ms));
+            archives.truncate(tools::saved_meetings_limit(arguments));
+            Ok(tools::saved_meetings_view(&archives.iter().map(|archive| &archive.record).collect::<Vec<_>>()))
+        }
+        "rename_meeting_speakers" => rename_agent_speakers(app, library_id, arguments),
+        "identify_meeting_speakers" => identify_agent_speakers(app, library_id, arguments),
         _ => Err(BackendError::new(BackendErrorCode::Unsupported, "La herramienta de reunión no existe.", false)),
     }
 }
 
-/// The confirmation text of an agent change to the open meeting of this
-/// device; invalid input goes back to the model before asking the person.
-pub(crate) fn preview_agent_tool(app: &AppHandle, name: &str, arguments: &serde_json::Value) -> Result<String, BackendError> {
+/// The confirmation text of an agent change to a meeting; invalid input
+/// goes back to the model before asking the person. Naming a saved
+/// meeting's speakers shows that meeting; the rest, the open one.
+pub(crate) fn preview_agent_tool(app: &AppHandle, library_id: &str, name: &str, arguments: &serde_json::Value) -> Result<String, BackendError> {
+    use notia_backend_core::meeting_tools as tools;
+    if name == "rename_meeting_speakers" || name == "identify_meeting_speakers" {
+        if name == "rename_meeting_speakers" {
+            tools::parse_speaker_renames(arguments)?;
+        }
+        if let Some(meeting_id) = tools::named_meeting(arguments).filter(|id| !is_open_meeting(app, id)) {
+            let archive = crate::meeting_history::read_archive(app, library_id, &meeting_id)?;
+            return tools::preview_text(name, arguments, Some(&archive.record));
+        }
+    }
     let inner = lock(app)?;
-    notia_backend_core::meeting_tools::preview_text(name, arguments, inner.record.as_ref())
+    tools::preview_text(name, arguments, inner.record.as_ref())
+}
+
+fn is_open_meeting(app: &AppHandle, meeting_id: &str) -> bool {
+    lock(app).is_ok_and(|inner| inner.record.as_ref().is_some_and(|record| record.id == meeting_id))
+}
+
+/// `rename_meeting_speakers`: names the speakers of the open meeting (and
+/// writes its saved note again) or of a saved one (its archive and its note).
+fn rename_agent_speakers(app: &AppHandle, library_id: &str, arguments: &serde_json::Value) -> Result<serde_json::Value, BackendError> {
+    let request = notia_backend_core::meeting_tools::parse_speaker_renames(arguments)?;
+    let saved_id = request.meeting.clone().filter(|id| !is_open_meeting(app, id));
+    let (meeting_id, renamed, note_updated) = match saved_id {
+        Some(meeting_id) => {
+            let mut archive = crate::meeting_history::read_archive(app, library_id, &meeting_id)?;
+            let renamed = notia_backend_core::meeting_tools::apply_speaker_renames(&mut archive.record, &request.names)?;
+            (meeting_id, renamed, rewrite_saved_meeting(app, library_id, archive)?)
+        }
+        None => rename_open_speakers(app, &request.names)?,
+    };
+    let note = if note_updated {
+        "La nota guardada de la reunión ya tiene los nombres."
+    } else {
+        "La nota guardada no se reescribió (no hay nota, o la persona la editó): los nombres quedaron en la reunión."
+    };
+    Ok(json!({
+        "ok": true,
+        "changed": true,
+        "meeting": meeting_id,
+        "renamed": renamed.iter().map(|(id, before, after)| json!({ "speaker": id, "from": before, "to": after })).collect::<Vec<_>>(),
+        "noteUpdated": note_updated,
+        "note": note,
+    }))
+}
+
+/// Each renamed speaker: its id, the name before and the name after.
+type RenamedSpeakers = Vec<(String, String, String)>;
+
+/// Names the open meeting's speakers; a finished meeting with a saved note
+/// writes it again with the names. Answers the meeting, what changed and
+/// whether the note changed.
+fn rename_open_speakers(app: &AppHandle, names: &[(String, String)]) -> Result<(String, RenamedSpeakers, bool), BackendError> {
+    let (meeting_id, renamed, note_target) = {
+        let mut inner = lock(app)?;
+        let library_id = inner.library_id.clone();
+        let record = inner
+            .record
+            .as_mut()
+            .ok_or_else(|| BackendError::invalid_input("No hay una reunión abierta en Meeting; indicá meeting con el id que da list_saved_meetings."))?;
+        let renamed = notia_backend_core::meeting_tools::apply_speaker_renames(record, names)?;
+        (record.id.clone(), renamed, open_note_target(record, library_id))
+    };
+    announce(app, &meeting_id);
+    let note_updated = save_open_note(app, &meeting_id, note_target);
+    Ok((meeting_id, renamed, note_updated))
+}
+
+/// The library and folder of the open meeting's saved note, when it is
+/// finished and has one.
+fn open_note_target(record: &MeetingRecord, library_id: Option<String>) -> Option<(String, String)> {
+    record
+        .saved_note
+        .as_ref()
+        .filter(|_| record.status == MeetingStatus::Completed)
+        .zip(library_id)
+        .map(|(saved, library_id)| (library_id, note_parent(&saved.logical_path).to_string()))
+}
+
+/// Writes the open meeting's saved note again; a note the person edited
+/// stays (`false`).
+fn save_open_note(app: &AppHandle, meeting_id: &str, target: Option<(String, String)>) -> bool {
+    target.is_some_and(|(library_id, folder)| match save_note(app, meeting_id, &library_id, &folder, None) {
+        Ok(_) => true,
+        Err(error) => {
+            log::warn!("[notia:meeting] the saved note kept its speakers ({:?})", error.code);
+            false
+        }
+    })
+}
+
+/// The library's AI settings, for a Meeting call the agent asks for.
+fn library_ai_settings(app: &AppHandle, library_id: &str) -> Result<AiSettings, BackendError> {
+    let ia = crate::library_config::read_library_config(app, library_id)?
+        .and_then(|config| config.get("ia").cloned())
+        .unwrap_or(serde_json::Value::Null);
+    Ok(serde_json::from_value::<AiSettingsInput>(ia).unwrap_or_default().normalize())
+}
+
+/// The names the conversation gives to `record`'s unnamed speakers: the
+/// naming call of the automatic review.
+fn found_speaker_names(app: &AppHandle, settings: &AiSettings, record: &MeetingRecord) -> Result<Vec<(String, String)>, BackendError> {
+    let Some((prompt, ids)) = record.naming_request() else { return Ok(Vec::new()) };
+    let answer = complete_text(app, settings, MeetingAiKind::Review, &prompt, None)?;
+    Ok(meeting_review::parse_speaker_names(&answer, &ids))
+}
+
+/// What naming changed: each speaker whose name is not the one before.
+fn renamed_since(before: &[(String, String)], record: &MeetingRecord) -> RenamedSpeakers {
+    record
+        .speaker_names()
+        .into_iter()
+        .filter_map(|(id, name)| {
+            let old = before.iter().find(|(known, _)| *known == id)?.1.clone();
+            (old != name).then_some((id, old, name))
+        })
+        .collect()
+}
+
+/// `identify_meeting_speakers`: names the unnamed speakers of a saved
+/// meeting or of the open one, as the automatic review does, and writes
+/// the meeting and its note.
+fn identify_agent_speakers(app: &AppHandle, library_id: &str, arguments: &serde_json::Value) -> Result<serde_json::Value, BackendError> {
+    use notia_backend_core::meeting_tools as tools;
+    let settings = library_ai_settings(app, library_id)?;
+    if let Some(meeting_id) = tools::named_meeting(arguments).filter(|id| !is_open_meeting(app, id)) {
+        let mut archive = crate::meeting_history::read_archive(app, library_id, &meeting_id)?;
+        let before = archive.record.speaker_names();
+        let names = found_speaker_names(app, &settings, &archive.record)?;
+        archive.record.apply_speaker_names(&names);
+        let named = renamed_since(&before, &archive.record);
+        let unnamed = tools::unnamed_speakers(&archive.record);
+        let note_updated = !named.is_empty() && rewrite_saved_meeting(app, library_id, archive)?;
+        return Ok(tools::identified_view(&meeting_id, &named, &unnamed, note_updated));
+    }
+    // The open meeting: never while the automatic review edits it.
+    let meeting_state = state(app);
+    if meeting_state.generating.swap(true, Ordering::AcqRel) {
+        return Err(BackendError::invalid_input("La reunión abierta está pasando por la IA; esperá a que termine."));
+    }
+    let _generating = GeneratingGuard(&meeting_state.generating);
+    let record = lock(app)?
+        .record
+        .clone()
+        .ok_or_else(|| BackendError::invalid_input("No hay una reunión abierta en Meeting; indicá meeting con el id que da list_saved_meetings."))?;
+    let names = found_speaker_names(app, &settings, &record)?;
+    let (named, unnamed, note_target) = {
+        let mut inner = lock(app)?;
+        let library_id = inner.library_id.clone();
+        let current = inner.record.as_mut().filter(|current| current.id == record.id).ok_or_else(missing)?;
+        let before = current.speaker_names();
+        current.apply_speaker_names(&names);
+        (renamed_since(&before, current), tools::unnamed_speakers(current), open_note_target(current, library_id))
+    };
+    announce(app, &record.id);
+    let note_updated = !named.is_empty() && save_open_note(app, &record.id, note_target);
+    Ok(tools::identified_view(&record.id, &named, &unnamed, note_updated))
+}
+
+fn note_parent(logical_path: &str) -> &str {
+    logical_path.rsplit_once('/').map_or("", |(parent, _)| parent)
+}
+
+/// Writes a saved meeting that is not open: its note again, when it is
+/// still there and the person did not change it, and always its archive,
+/// so the history shows the change. Answers whether the note changed.
+fn rewrite_saved_meeting(app: &AppHandle, library_id: &str, archive: MeetingArchive) -> Result<bool, BackendError> {
+    let record = &archive.record;
+    if let Some(saved) = record.saved_note.clone() {
+        let exists = crate::library_documents::with_documents(app, library_id, |documents| documents.read(&saved.logical_path))?.is_some();
+        if exists {
+            let body = record.note_markdown();
+            let content = notia_backend_core::markdown_editing::ensure_markdown_defaults(&body, record.start.unix_ms).unwrap_or(body);
+            let previous = PreviousNote { logical_path: saved.logical_path.clone(), revision: saved.revision.clone() };
+            let folder = note_parent(&saved.logical_path).to_string();
+            match write_note_here(app, library_id, &folder, &record.note_file_name(), &content, Some(&previous), None, Some(archive.clone())) {
+                Ok(_) => return Ok(true),
+                Err(error) if error.code == BackendErrorCode::Conflict => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    let path = meeting::archive_path(&archive.record.id)?;
+    crate::library_documents::with_documents(app, library_id, |documents| documents.write(&path, None, &archive.to_json()))?;
+    Ok(false)
 }
 
 fn no_open_meeting() -> serde_json::Value {
@@ -1698,6 +1964,92 @@ mod tests {
         assert!(super::discard_session(&app, &meeting_id));
         assert!(!super::discard_session(&app, &meeting_id));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_note_saved_during_the_review_is_written_again_with_it() {
+        use notia_backend_core::meeting::{MeetingRecord, MeetingSources, MeetingStart, SavedMeetingNote};
+        let start = MeetingStart { date_label: "04/12/2026 13:01".into(), file_stamp: "2026-12-04 13.01".into(), unix_ms: 0 };
+        let mut record = MeetingRecord::new("m1", start, MeetingSources { microphone: true, system: false }, false);
+        record.review.named = 2;
+        // Not saved: nothing to write again.
+        assert_eq!(super::reviewed_note_target(&record, Some("lib")), None);
+        record.saved_note = Some(SavedMeetingNote {
+            logical_path: "Meetings/Equipo/Reunión 2026-12-04 13.01.md".into(),
+            visible_path: String::new(),
+            revision: "r1".into(),
+        });
+        assert_eq!(super::reviewed_note_target(&record, Some("lib")), Some(("lib".into(), "Meetings/Equipo".into())));
+        assert_eq!(super::reviewed_note_target(&record, None), None);
+        // A review that changed nothing leaves the note alone.
+        record.review.named = 0;
+        assert_eq!(super::reviewed_note_target(&record, Some("lib")), None);
+        record.review.cleaned = true;
+        assert!(super::reviewed_note_target(&record, Some("lib")).is_some());
+    }
+
+    /// The AI names the speakers of a meeting saved earlier: its archive
+    /// and its note change; a note the person edited keeps their text.
+    #[test]
+    fn the_agent_names_the_speakers_of_a_saved_meeting() {
+        use crate::host::{AppPaths, HostPorts, Manager};
+        use crate::library_catalog::{backend_add_library, CatalogLibrary};
+        use crate::library_registry::LibraryBindingRegistry;
+        use notia_backend_core::meeting::{MeetingArchive, MeetingRecord, MeetingSegment, MeetingSources, MeetingStart};
+        use serde_json::json;
+
+        let root = std::env::temp_dir().join(format!("notia-meeting-speakers-{}", uuid::Uuid::new_v4()));
+        let folder = root.join("gaia");
+        std::fs::create_dir_all(folder.join("Reuniones")).expect("folder");
+        let app = crate::create_app(AppPaths::new(Some(root.join("data")), None), HostPorts::default());
+        app.manage(crate::mobile_directory_picker::AndroidDirectoryPickerState::empty());
+        let path = std::fs::canonicalize(&folder).expect("root").to_string_lossy().into_owned();
+        app.state::<LibraryBindingRegistry>().register_desktop_root("gaia", &folder).expect("binding");
+        backend_add_library(app.clone(), CatalogLibrary { id: "gaia".into(), name: "gaia".into(), path, android_tree_uri: None }, app.state())
+            .expect("library");
+
+        let start = MeetingStart { date_label: "04/12/2026 13:01".into(), file_stamp: "2026-12-04 13.01".into(), unix_ms: 1_000 };
+        let mut record = MeetingRecord::new("m1", start, MeetingSources { microphone: true, system: false }, false);
+        record.complete(
+            vec![
+                MeetingSegment { start_ms: 0, end_ms: 1_000, speaker_id: Some("speaker-1".into()), text: "Soy Brenda, de Galicia.".into() },
+                MeetingSegment { start_ms: 1_000, end_ms: 2_000, speaker_id: Some("speaker-2".into()), text: "Gustavo, de pagos.".into() },
+            ],
+            2_000,
+        );
+        let content = record.note_markdown();
+        let stored = super::write_note_here(&app, "gaia", "Reuniones", &record.note_file_name(), &content, None, None, Some(MeetingArchive::new(record, None)))
+            .expect("saved");
+
+        let listed = super::execute_agent_tool(&app, "gaia", "list_saved_meetings", &json!({})).expect("list");
+        assert_eq!(listed["meetings"][0]["meeting"], "m1");
+        assert_eq!(listed["meetings"][0]["unnamedSpeakers"], 2);
+        let arguments = json!({ "meeting": "m1", "speakers": [{ "speaker": "Hablante 1", "name": "Brenda" }] });
+        assert!(super::preview_agent_tool(&app, "gaia", "rename_meeting_speakers", &arguments).expect("preview").ends_with("- Hablante 1 → Brenda"));
+        let renamed = super::execute_agent_tool(&app, "gaia", "rename_meeting_speakers", &arguments).expect("renamed");
+        assert_eq!(renamed["noteUpdated"], true);
+        let note = std::fs::read_to_string(folder.join(&stored.logical_path)).expect("note");
+        assert!(note.contains("Brenda") && !note.contains("Hablante 1"), "{note}");
+        let archive = crate::meeting_history::read_archive(&app, "gaia", "m1").expect("archive");
+        assert_eq!(archive.record.speaker_names()[0].1, "Brenda");
+
+        // The person edited the note: it stays, and the meeting keeps the name.
+        std::fs::write(folder.join(&stored.logical_path), format!("{note}\nMi comentario.\n")).expect("edit");
+        let renamed = super::execute_agent_tool(&app, "gaia", "rename_meeting_speakers", &json!({ "meeting": "m1", "speakers": [{ "speaker": "speaker-2", "name": "Gustavo" }] }))
+            .expect("renamed");
+        assert_eq!(renamed["noteUpdated"], false);
+        assert!(std::fs::read_to_string(folder.join(&stored.logical_path)).expect("note").ends_with("Mi comentario.\n"));
+        let archive = crate::meeting_history::read_archive(&app, "gaia", "m1").expect("archive");
+        assert_eq!(archive.record.speaker_names()[1].1, "Gustavo");
+        // Everyone has a name: identifying asks the AI nothing and says so.
+        let identified = super::execute_agent_tool(&app, "gaia", "identify_meeting_speakers", &json!({ "meeting": "m1" })).expect("identified");
+        assert_eq!(identified["named"], json!([]));
+        assert_eq!(identified["stillUnnamed"], json!([]));
+        assert!(super::preview_agent_tool(&app, "gaia", "identify_meeting_speakers", &json!({ "meeting": "m1" })).is_err());
+        // An unknown meeting or speaker is an error the model reads.
+        assert!(super::execute_agent_tool(&app, "gaia", "rename_meeting_speakers", &json!({ "meeting": "m1", "speakers": [{ "speaker": "Hablante 7", "name": "Eva" }] })).is_err());
+        assert!(super::execute_agent_tool(&app, "gaia", "rename_meeting_speakers", &json!({ "meeting": "nada", "speakers": [{ "speaker": "speaker-1", "name": "Eva" }] })).is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

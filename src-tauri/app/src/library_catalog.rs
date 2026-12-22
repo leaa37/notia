@@ -205,6 +205,79 @@ pub(crate) fn backend_save_library_catalog(
     Ok(catalog)
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AddedLibraryDto {
+    /// The library now selected: the one added, or the one of the catalog
+    /// that already had that folder.
+    pub(crate) library: CatalogLibrary,
+    pub(crate) catalog: LibraryCatalog,
+}
+
+/// Whether two catalog entries are the same folder: the same Android grant,
+/// or the same desktop root (after resolving links when both exist).
+fn same_folder(known: &CatalogLibrary, picked: &CatalogLibrary) -> bool {
+    if let (Some(known_uri), Some(picked_uri)) = (&known.android_tree_uri, &picked.android_tree_uri) {
+        return known_uri == picked_uri;
+    }
+    if known.path == picked.path {
+        return true;
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if let (Ok(known_root), Ok(picked_root)) = (std::fs::canonicalize(&known.path), std::fs::canonicalize(&picked.path)) {
+        return known_root == picked_root;
+    }
+    false
+}
+
+/// Adds the folder the picker just bound to `library.id` and selects it, in
+/// one write, so the library can be opened as soon as this returns. A folder
+/// already in the catalog keeps its id (and gains the Android grant it
+/// lacked); the binding the picker made for the new id is then dropped.
+pub(crate) fn backend_add_library(
+    app: AppHandle,
+    library: CatalogLibrary,
+    state: crate::host::State<'_, LibraryCatalogState>,
+) -> Result<AddedLibraryDto, BackendError> {
+    let registry = app.state::<crate::library_registry::LibraryBindingRegistry>();
+    if registry.lookup(&library.id).is_err() {
+        return Err(BackendError::new(
+            BackendErrorCode::NotFound,
+            "La carpeta elegida ya no está autorizada; elegila de nuevo.",
+            true,
+        ));
+    }
+    let mut picked = library;
+    show_library(&mut picked);
+    let _guard = state.lock.lock().map_err(|_| storage())?;
+    let mut catalog = read_catalog(&app)?;
+    let selected_id = match catalog.libraries.iter_mut().find(|known| same_folder(known, &picked)) {
+        Some(known) => {
+            if known.android_tree_uri.is_none() && picked.android_tree_uri.is_some() {
+                known.android_tree_uri = picked.android_tree_uri.clone();
+            }
+            if known.id != picked.id {
+                let _ = registry.revoke(&picked.id);
+            }
+            known.id.clone()
+        }
+        None => {
+            catalog.libraries.push(picked.clone());
+            picked.id.clone()
+        }
+    };
+    catalog.selected_library_id = Some(selected_id.clone());
+    let catalog = normalize_catalog(catalog)?;
+    write_catalog(&app, &catalog)?;
+    let library = catalog
+        .libraries
+        .iter()
+        .find(|known| known.id == selected_id)
+        .cloned()
+        .ok_or_else(storage)?;
+    Ok(AddedLibraryDto { library, catalog })
+}
+
 /// Windows canonical paths carry the `\\?\` prefix; the catalog keeps the
 /// plain drive path people recognize (`C:\...`). UNC paths are left as is.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -288,6 +361,8 @@ pub(crate) fn add_android_library(app: &AppHandle, tree_uri: &str) -> Result<Cat
 /// Selects `library_id` (when it is in the catalog, or none) and returns
 /// the library selected before.
 pub(crate) fn select_library(app: &AppHandle, library_id: Option<&str>) -> Result<Option<String>, BackendError> {
+    // The connections of the library left behind close now.
+    crate::database::release_all_connections();
     let state = app.state::<LibraryCatalogState>();
     let _guard = state.lock.lock().map_err(|_| storage())?;
     let mut catalog = read_catalog(app)?;
@@ -335,6 +410,36 @@ mod tests {
         assert_eq!(catalog.selected_library_id.as_deref(), Some(added.id.as_str()));
         assert!(app.state::<crate::library_registry::LibraryBindingRegistry>().lookup(&added.id).is_ok());
         assert!(add_desktop_library(&app, &root.join("no-existe")).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn adding_a_picked_library_stores_and_selects_it_before_it_is_opened() {
+        use crate::host::{AppPaths, HostPorts};
+        let root = std::env::temp_dir().join(format!("notia-catalog-add-{}", uuid::Uuid::new_v4()));
+        let folder = root.join("Migrada");
+        std::fs::create_dir_all(&folder).expect("library folder");
+        let app = crate::create_app(AppPaths::new(Some(root.join("data")), None), HostPorts::default());
+        let path = std::fs::canonicalize(&folder).expect("root").to_string_lossy().into_owned();
+        let picked = |id: &str| CatalogLibrary { id: id.into(), name: "Migrada".into(), path: path.clone(), android_tree_uri: None };
+        let registry = app.state::<crate::library_registry::LibraryBindingRegistry>();
+
+        // Without the picker's binding the folder is not trusted.
+        assert!(backend_add_library(app.clone(), picked("sin-grant"), app.state()).is_err());
+
+        registry.register_desktop_root("nueva", &folder).expect("picker binding");
+        let added = backend_add_library(app.clone(), picked("nueva"), app.state()).expect("added");
+        assert_eq!(added.library.id, "nueva");
+        assert_eq!(added.catalog.selected_library_id.as_deref(), Some("nueva"));
+        assert!(catalog_library(&app, "nueva").is_some(), "the catalog holds it before the library opens");
+
+        // The same folder picked again keeps the first id and drops the new binding.
+        registry.register_desktop_root("repetida", &folder).expect("second picker binding");
+        let again = backend_add_library(app.clone(), picked("repetida"), app.state()).expect("kept");
+        assert_eq!(again.library.id, "nueva");
+        assert_eq!(again.catalog.libraries.len(), 1);
+        assert!(registry.lookup("repetida").is_err());
+        assert!(registry.lookup("nueva").is_ok());
         let _ = std::fs::remove_dir_all(&root);
     }
 

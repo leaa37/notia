@@ -268,6 +268,15 @@ fn mark_cache_fresh(state: &AndroidDirectoryPickerState, tree_uri: &str) {
     }
 }
 
+/// Lets go of the path → URI lookups kept for bursts of reads; they are
+/// resolved again through SAF when needed.
+#[cfg(target_os = "android")]
+pub(crate) fn release_lookup_cache(state: &AndroidDirectoryPickerState) {
+    if let Ok(mut lru) = state.saf_path_lru.lock() {
+        lru.clear();
+    }
+}
+
 /// Mark the SAF path cache as stale for the given tree URI without doing any
 /// I/O. The next call to `refresh_android_tree_path_cache` with `force=false`
 /// will perform a full `readTree` to rebuild the cache.
@@ -304,6 +313,7 @@ pub(crate) fn library_writes() -> u64 {
 #[cfg(target_os = "android")]
 pub fn mark_tree_mutated(state: &AndroidDirectoryPickerState, tree_uri: &str) {
     LIBRARY_WRITES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    crate::sync_signal::note_change();
     if let Ok(mut epochs) = state.cache_epochs.lock() {
         let epoch = epochs.entry(tree_uri.to_string()).or_insert(0);
         *epoch = epoch.wrapping_add(1);
@@ -1086,7 +1096,14 @@ pub fn read_android_content_text(
 struct ReadFileBinaryResponse {
     name: Option<String>,
     base64: Option<String>,
+    #[serde(default)]
+    eof: Option<bool>,
 }
+
+/// Part of a SAF file that crosses the bridge at once: a larger file is read
+/// and written in parts, so Kotlin never holds it whole as Base64.
+#[cfg(target_os = "android")]
+const SAF_PART_BYTES: usize = 4 * 1024 * 1024;
 
 /// Reads the raw bytes of a SAF document, Base64-decoded by Rust. Used for
 /// binary documents (PDF/images) that must not go through text decoding.
@@ -1105,25 +1122,29 @@ pub fn read_android_content_bytes(
         return Err("El selector de carpetas no esta disponible.".to_string());
     };
 
-    let response = handle
-        .run_mobile_plugin::<ReadFileBinaryResponse>(
-            "readFileBinary",
-            serde_json::json!({ "uri": content_uri }),
-        )
-        .map_err(|error| format!("No se pudo leer el archivo Android: {error}"))?;
-    let Some(base64_payload) = response.base64 else {
-        return Err("No se pudo leer el contenido del archivo Android.".to_string());
-    };
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(base64_payload.trim())
-        .map_err(|_| "El contenido binario del documento es inválido.".to_string())?;
-    Ok((
-        response
-            .name
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| "documento".to_string()),
-        bytes,
-    ))
+    let mut bytes = Vec::new();
+    let mut name = None;
+    loop {
+        let response = handle
+            .run_mobile_plugin::<ReadFileBinaryResponse>(
+                "readFileBinary",
+                serde_json::json!({ "uri": content_uri, "offset": bytes.len(), "length": SAF_PART_BYTES }),
+            )
+            .map_err(|error| format!("No se pudo leer el archivo Android: {error}"))?;
+        let Some(base64_payload) = response.base64 else {
+            return Err("No se pudo leer el contenido del archivo Android.".to_string());
+        };
+        let part = base64::engine::general_purpose::STANDARD
+            .decode(base64_payload.trim())
+            .map_err(|_| "El contenido binario del documento es inválido.".to_string())?;
+        let done = response.eof.unwrap_or(true) || part.len() < SAF_PART_BYTES;
+        bytes.extend_from_slice(&part);
+        name = name.or(response.name);
+        if done {
+            break;
+        }
+    }
+    Ok((name.filter(|value| !value.trim().is_empty()).unwrap_or_else(|| "documento".to_string()), bytes))
 }
 
 #[cfg(target_os = "android")]
@@ -1160,22 +1181,31 @@ pub(crate) fn write_android_content_bytes_stamped(
         return Err("El selector de carpetas no esta disponible.".to_string());
     };
 
-    let payload_base64 = {
-        use base64::Engine as _;
-        base64::engine::general_purpose::STANDARD.encode(data)
-    };
-
-    let response = handle
-        .run_mobile_plugin::<WriteFileResponse>(
-            "writeFile",
-            serde_json::json!({ "uri": content_uri, "base64": payload_base64 }),
-        )
-        .map_err(|error| format!("No se pudo escribir el archivo Android: {error}"))?;
-
-    if !response.ok {
-        return Err("No se pudo escribir el archivo Android.".to_string());
+    // A large file goes in parts: the first replaces the file, the rest are
+    // added after it. The last answer says how the folder keeps it.
+    let mut response = None;
+    let parts: Vec<&[u8]> = if data.is_empty() { vec![data] } else { data.chunks(SAF_PART_BYTES).collect() };
+    for (index, part) in parts.into_iter().enumerate() {
+        let payload_base64 = {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD.encode(part)
+        };
+        let written = handle
+            .run_mobile_plugin::<WriteFileResponse>(
+                "writeFile",
+                serde_json::json!({ "uri": content_uri, "base64": payload_base64, "append": index > 0 }),
+            )
+            .map_err(|error| format!("No se pudo escribir el archivo Android: {error}"))?;
+        if !written.ok {
+            return Err("No se pudo escribir el archivo Android.".to_string());
+        }
+        response = Some(written);
     }
+    let Some(response) = response else {
+        return Err("No se pudo escribir el archivo Android.".to_string());
+    };
     LIBRARY_WRITES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    crate::sync_signal::note_change();
 
     Ok(response.size.zip(response.last_modified))
 }

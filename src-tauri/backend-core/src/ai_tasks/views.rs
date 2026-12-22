@@ -42,9 +42,18 @@ pub struct AiTaskStepView {
     pub detail: String,
     pub status: super::StepStatus,
     pub status_label: String,
+    /// The agent that works the step instead of the executor
+    /// (`contador.md` → «contador»).
+    pub agent_label: Option<String>,
     pub report: Option<String>,
     /// What it did before each wait and how each wait ended.
     pub notes: Vec<String>,
+    /// What the person told the agent about this step.
+    pub guidance: Vec<String>,
+    /// The task pauses when it gets to this step.
+    pub pause_before: bool,
+    /// The step is still to be done: it can be marked to pause before it.
+    pub can_pause_before: bool,
     pub time_label: Option<String>,
 }
 
@@ -84,6 +93,15 @@ pub struct AiTaskApprovalView {
     pub options: Vec<String>,
 }
 
+/// A part of the workflow the side chat can talk about: its node id in the
+/// diagram and how the chat names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiTaskNodeView {
+    pub id: String,
+    pub label: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiTaskDetail {
@@ -98,7 +116,13 @@ pub struct AiTaskDetail {
     pub error: Option<String>,
     /// The workflow as a Mermaid flowchart.
     pub workflow: String,
+    /// The nodes of the workflow the side chat can talk about.
+    pub nodes: Vec<AiTaskNodeView>,
+    /// What the person told the agents about the whole task.
+    pub guidance: Vec<String>,
     pub can_cancel: bool,
+    /// A runner works on it: «Pausar» stops it where it is.
+    pub can_pause: bool,
     pub can_resume: bool,
     /// «Reanudar», or «Seguir sin esperar» for a waiting task.
     pub resume_label: String,
@@ -121,6 +145,9 @@ fn when(zone: &TimeZone, ms: i64, now_ms: i64) -> String {
 fn phase_label(task: &AiTask) -> String {
     let (done, total) = task.progress();
     match task.status {
+        AiTaskStatus::Planning if task.recovery.is_some() => {
+            format!("Un paso falló: planifica de nuevo lo que falta ({} de {})", task.recoveries, super::MAX_RECOVERIES)
+        }
         AiTaskStatus::Planning => "Armando el plan".to_string(),
         AiTaskStatus::Running => match task.next_work() {
             super::NextWork::Execute(index) => format!("Paso {} de {total}", index + 1),
@@ -135,6 +162,12 @@ fn phase_label(task: &AiTask) -> String {
         AiTaskStatus::Waiting => match task.wait.as_ref() {
             Some(wait) => format!("Paso {} de {total} · {}", task.steps.iter().position(|step| step.id == wait.step_id).map_or(done + 1, |index| index + 1), wait.reason),
             None => format!("{done} de {total} pasos"),
+        },
+        AiTaskStatus::Paused => match task.next_work() {
+            super::NextWork::Plan => "Pausada antes del plan".to_string(),
+            super::NextWork::Execute(index) => format!("Pausada en el paso {} de {total}", index + 1),
+            super::NextWork::Review => "Pausada antes de la revisión".to_string(),
+            super::NextWork::Done => format!("Pausada · {done} de {total} pasos"),
         },
         AiTaskStatus::Completed => format!("{total} pasos · {} revisiones", task.reviews.len()),
         AiTaskStatus::Failed | AiTaskStatus::Cancelled | AiTaskStatus::Interrupted => format!("{done} de {total} pasos hechos"),
@@ -202,8 +235,12 @@ pub fn detail(task: &AiTask, zone: &TimeZone, now_ms: i64) -> AiTaskDetail {
             detail: step.detail.clone(),
             status: step.status,
             status_label: step.status.label().to_string(),
+            agent_label: step.agent.as_deref().map(|agent| agent.strip_suffix(".md").unwrap_or(agent).to_string()),
             report: step.report.clone(),
             notes: step.notes.clone(),
+            guidance: step.guidance.clone(),
+            pause_before: step.pause_before,
+            can_pause_before: !matches!(step.status, super::StepStatus::Done | super::StepStatus::Running | super::StepStatus::Waiting),
             time_label: step.finished_at_ms.or(step.started_at_ms).map(|ms| when(zone, ms, now_ms)),
         })
         .collect();
@@ -236,11 +273,29 @@ pub fn detail(task: &AiTask, zone: &TimeZone, now_ms: i64) -> AiTaskDetail {
         result: task.result.clone(),
         error: task.error.clone(),
         workflow: workflow_mermaid(task),
-        can_cancel: task.status.is_active(),
+        nodes: nodes(task),
+        guidance: task.guidance.clone(),
+        can_cancel: task.status.is_active() || task.status == AiTaskStatus::Paused,
+        can_pause: task.status.is_pausable(),
         can_resume: task.status.is_resumable(),
         resume_label: if task.status == AiTaskStatus::Waiting { "Seguir sin esperar".to_string() } else { "Reanudar".to_string() },
         expires_label: expires_label(task, zone, now_ms),
     }
+}
+
+/// The parts of the workflow a person may tap, in the diagram's order.
+fn nodes(task: &AiTask) -> Vec<AiTaskNodeView> {
+    let mut ids = vec!["start".to_string(), "plan".to_string()];
+    ids.extend(task.steps.iter().map(|step| step.id.clone()));
+    let reviews = if task.steps.is_empty() { 0 } else { task.current_round() as usize + 1 };
+    ids.extend((1..=reviews).map(|number| format!("r{number}")));
+    ids.push("fin".to_string());
+    ids.into_iter()
+        .filter_map(|id| {
+            let node = super::chat::focus_node(task, Some(&id)).ok()?;
+            Some(AiTaskNodeView { label: super::chat::focus_label(task, node), id })
+        })
+        .collect()
 }
 
 /// What the panel keeps of a phase's thinking: the tail, so a long run

@@ -72,9 +72,16 @@ function UnreachableScreen({ connection, message, onRetry }: { connection: Conne
     }
   }
 
+  // Retrying with an edited address saves it first; otherwise the retry
+  // would go to the saved host and the field would come back unchanged.
+  const changed = address.trim() !== '' && address.trim() !== connection.hostAddress
   const submitAddress = (event: FormEvent) => {
     event.preventDefault()
-    if (!address.trim() || busy) return
+    if (busy) return
+    if (!changed) {
+      onRetry()
+      return
+    }
     void apply({ mode: 'client', hostAddress: address, trustNewCertificate: true })
   }
 
@@ -104,10 +111,9 @@ function UnreachableScreen({ connection, message, onRetry }: { connection: Conne
         </div>
         <div className="notia-login-actions">
           {error ? <p className="notia-login-error" role="alert">{error}</p> : null}
-          <button type="button" className="notia-login-primary" disabled={busy} onClick={onRetry}>Reintentar</button>
-          {address.trim() && address.trim() !== connection.hostAddress ? (
-            <button type="submit" className="notia-login-link" disabled={busy}>Guardar esta dirección</button>
-          ) : null}
+          <button type="submit" className="notia-login-primary" disabled={busy}>
+            {changed ? 'Conectar a esta dirección' : 'Reintentar'}
+          </button>
           <button
             type="button"
             className="notia-login-link"
@@ -182,7 +188,14 @@ function CopyingScreen({ connection, onReady }: { connection: ConnectionView; on
  */
 export function ClientApp({ initial }: { initial: ConnectionView }) {
   const [connection, setConnection] = useState(initial)
+  const [shownInitial, setShownInitial] = useState(initial)
   const [stage, setStage] = useState<Stage>({ kind: 'checking' })
+  // The window first paints what the last start saw; the backend's answer
+  // arrives as a new `initial` and replaces it.
+  if (shownInitial !== initial) {
+    setShownInitial(initial)
+    setConnection(initial)
+  }
 
   const open = useCallback(async () => {
     setStage({ kind: 'checking' })

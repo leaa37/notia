@@ -38,7 +38,7 @@ export function PageArticle({ page, dark, onNavigate }: PageArticleProps) {
     <article className="ps-article">
       <header className="ps-article-head">
         {page.trail.length > 0 ? <p className="ps-breadcrumb">{page.trail.join(' / ')}</p> : null}
-        <h1 className="ps-article-title">{page.title}</h1>
+        <h1 className={`ps-article-title${page.draft ? ' ps-article-title--draft' : ''}`}>{page.title}</h1>
         {page.description ? <p className="ps-article-description">{page.description}</p> : null}
       </header>
       {/* The server writes this HTML and filters what a note may contain. */}

@@ -129,3 +129,35 @@ export function pickCopyFolder(): Promise<ConnectionView> {
 export function syncCopyNow(): Promise<CopyStatus> {
   return callBackend<CopyStatus>('sync_copy_now')
 }
+
+/** How this device's copy is with its host; `null` when it is not a client. */
+export type ClientStatusKind = 'connecting' | 'connected' | 'syncing' | 'failed' | 'offline'
+
+export interface ClientStatus {
+  kind: ClientStatusKind
+  title: string
+  text: string
+}
+
+export const CLIENT_STATUS_EVENT = 'notia:client-status'
+
+export function fetchClientStatus(): Promise<ClientStatus | null> {
+  return callBackend<ClientStatus | null>('client_status')
+}
+
+/** What a sync could not reconcile by itself (`sync_conflicts.rs`). */
+export interface SyncConflictItem {
+  kind: 'file' | 'row'
+  id: string
+  title: string
+  detail: string
+  atMs: number
+}
+
+export function fetchSyncConflicts(libraryId: string): Promise<{ items: SyncConflictItem[] }> {
+  return callBackend<{ items: SyncConflictItem[] }>('sync_conflicts', { payload: { libraryId } })
+}
+
+export function dismissSyncConflict(libraryId: string, item: Pick<SyncConflictItem, 'kind' | 'id'>): Promise<{ items: SyncConflictItem[] }> {
+  return callBackend<{ items: SyncConflictItem[] }>('sync_conflict_dismiss', { payload: { libraryId, kind: item.kind, id: item.id } })
+}

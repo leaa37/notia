@@ -14,7 +14,7 @@ use crate::host::{AppHandle, Manager};
 
 use crate::backend::config_envelope::{classify_stored_config, locked_error, serialize_envelope, ConfigEnvelope, StoredConfig};
 use crate::backend::library_config::{
-    default_library_config, normalize_library_config, parse_library_config,
+    default_library_config, keep_stored_ai_key, normalize_library_config, parse_library_config,
     serialize_library_config, LIBRARY_CONFIG_DIRECTORY, LIBRARY_CONFIG_LOGICAL_PATH,
 };
 use crate::backend::mail_accounts::{without_google_secrets, GOOGLE_CLOUD_KEY, MAIL_ACCOUNTS_KEY};
@@ -249,9 +249,26 @@ fn unavailable() -> BackendError {
     )
 }
 
+/// Whether a configuration carries the AI credential, for diagnostics:
+/// never the value, only if it is there.
+fn ai_key_state(config: Option<&Value>) -> &'static str {
+    match config.and_then(|config| config.get("ia")) {
+        None => "sin-ia",
+        Some(ai) => match ai.get("opencodeApiKey").and_then(Value::as_str).map(str::trim) {
+            Some(key) if !key.is_empty() => "con-clave",
+            _ => "sin-clave",
+        },
+    }
+}
+
 /// Reads the normalized configuration, migrating legacy files in place.
 pub(crate) fn backend_read_library_config(payload: LibraryConfigPayload, app: &AppHandle) -> LibraryConfigResult {
-    LibraryConfigResult::from_result(LibraryConfigStore::open(app, &payload.library_id).and_then(|store| store.read()))
+    let result = LibraryConfigStore::open(app, &payload.library_id).and_then(|store| store.read());
+    match &result {
+        Ok(config) => log::info!("[notia:config] read ok config={} ai={}", config.is_some(), ai_key_state(config.as_ref())),
+        Err(error) => log::warn!("[notia:config] read failed code={:?}", error.code),
+    }
+    LibraryConfigResult::from_result(result)
 }
 
 /// Sections only the host changes: a client's write and its offline copy
@@ -298,6 +315,10 @@ pub(crate) fn backend_write_library_config(payload: LibraryConfigPayload, app: &
         } else {
             None
         };
+        let stored_ai = stored.as_ref().and_then(|stored| stored.get("ia")).map(|ai| serde_json::json!({ "ia": ai }));
+        let sent_ai = ai_key_state(Some(config));
+        let mut config = config.clone();
+        keep_stored_ai_key(&mut config, stored.as_ref());
         let mut merged = stored.unwrap_or_else(|| Value::Object(Default::default()));
         if let (Some(target), Some(updates)) = (merged.as_object_mut(), config.as_object()) {
             // The Google Cloud client, the mail accounts, the weather place,
@@ -310,6 +331,11 @@ pub(crate) fn backend_write_library_config(payload: LibraryConfigPayload, app: &
             }
         }
         let normalized = normalize_library_config(&merged).config;
+        log::info!(
+            "[notia:config] write from_client={from_client} sent_ai={sent_ai} stored_ai={} kept_ai={}",
+            ai_key_state(stored_ai.as_ref()),
+            ai_key_state(Some(&normalized)),
+        );
         store.persist(&normalized, exists)?;
         Ok(Some(normalized))
     })())
@@ -347,6 +373,10 @@ pub(crate) fn merge_client_config(app: &AppHandle, library_id: &str, text: &str)
     };
     let exists = store.exists()?;
     let stored = if exists { store.read()? } else { None };
+    // A copy that saved its configuration before reading the key does not
+    // erase the host's.
+    let mut uploaded = uploaded;
+    keep_stored_ai_key(&mut uploaded, stored.as_ref());
     let merged = with_host_sections(uploaded, stored.as_ref());
     store.persist(&normalize_library_config(&merged).config, exists)
 }

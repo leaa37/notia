@@ -319,9 +319,14 @@ pub(crate) fn load_persisted_bindings(app: &crate::host::AppHandle) {
 pub(crate) fn init() -> crate::host::plugin::TauriPlugin<crate::host::Wry> {
     crate::host::plugin::Builder::new("library-registry")
         .setup(|app, _api| {
-            #[cfg(not(target_os = "android"))]
-            load_persisted_bindings(app);
-            crate::library_session::rehydrate_bindings(app);
+            // Once per process: a recreated Android activity runs the hooks
+            // again, and the bindings already live in the registry.
+            static LOADED: std::sync::Once = std::sync::Once::new();
+            LOADED.call_once(|| {
+                #[cfg(not(target_os = "android"))]
+                load_persisted_bindings(app);
+                crate::library_session::rehydrate_bindings(app);
+            });
             Ok(())
         })
         .build()

@@ -7,9 +7,14 @@
 /// Words that do not narrow a search.
 const STOPWORDS: [&str; 19] = ["de", "del", "con", "y", "e", "o", "u", "al", "a", "la", "el", "los", "las", "en", "un", "una", "para", "por", "que"];
 
-/// Text folded for comparisons: lower case, without accents.
+/// Text folded for comparisons: lower case, without accents, and with
+/// decorative letters (`𝖆𝖑𝖙 𝖗𝖊𝖋𝖚𝖌𝖊`, fullwidth or styled) as plain ones
+/// (compatibility normalization), so «alt refuge» finds that chat.
 pub fn fold(value: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
     value
+        .nfkc()
+        .collect::<String>()
         .to_lowercase()
         .chars()
         .map(|character| match character {
@@ -70,6 +75,13 @@ pub fn rank<'a, T>(items: impl IntoIterator<Item = &'a T>, terms: &[String], tex
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn decorative_letters_fold_to_plain_ones() {
+        assert_eq!(super::fold("𝖆𝖑𝖙 𝖗𝖊𝖋𝖚𝖌𝖊"), "alt refuge");
+        assert_eq!(super::fold("ＣＡＦÉ Ñandú"), "cafe nandu");
+    }
+
     use super::*;
 
     #[test]

@@ -4,30 +4,30 @@ use crate::dto::speech::{
     SpeechTranscriptSegmentDto,
 };
 use std::sync::Mutex;
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 use std::sync::{Arc, Mutex as StdMutex};
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 use std::time::Instant;
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 use crate::host::{AppHandle, Emitter, Manager};
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 use crate::services::whisper_recognizer::{WhisperAsrConfig, WhisperVadRecognizer};
 
 pub const MAX_SPEECH_SESSION_SECONDS: u32 = 12 * 60 * 60;
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 const DIARIZATION_WINDOW_SAMPLES: usize = 16_000 * 15 * 60;
 /// How far before the 15 minutes a window may end to cut in a pause.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 const WINDOW_PAUSE_SEARCH_SAMPLES: usize = 16_000 * 120;
 /// A last window shorter than this joins the previous one.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 const WINDOW_MIN_TAIL_SAMPLES: usize = 16_000 * 60;
 /// Silence between two lines that counts as a pause to cut at.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 const WINDOW_MIN_PAUSE_SAMPLES: u64 = 16_000 / 5;
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 const GLOBAL_SPEAKER_MATCH_THRESHOLD: f32 = 0.72;
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 pub(crate) type PreloadedRecognizer = Arc<StdMutex<Option<WhisperVadRecognizer>>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,29 +47,29 @@ const ACTIVE_SPEECH_PHASES: [SpeechPhase; 3] = [
 
 pub struct SpeechRuntimeState {
     pub phase: Mutex<SpeechPhase>,
-    #[cfg(any(target_os = "windows", target_os = "android"))]
+    #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
     active_session: Mutex<Option<ActivePlatformSpeechSession>>,
-    #[cfg(any(target_os = "windows", target_os = "android"))]
+    #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
     preloaded_recognizer: PreloadedRecognizer,
     /// Serializes the startup preload and interface requests so the same
     /// model is never loaded twice at once.
-    #[cfg(any(target_os = "windows", target_os = "android"))]
+    #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
     preparation: StdMutex<()>,
     /// Audio check before recording: the sources open only to measure them.
-    #[cfg(any(target_os = "windows", target_os = "android"))]
+    #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
     monitor: Mutex<Option<AudioMonitor>>,
     /// Session whose speaker separation the person asked to skip.
     skip_diarization: Mutex<Option<String>>,
     /// Session that stopped recording and is separating its speakers.
-    #[cfg(any(target_os = "windows", target_os = "android"))]
+    #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
     finalizing_session: Mutex<Option<String>>,
 }
 
 /// Longest an audio check stays open without being stopped.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 const AUDIO_MONITOR_LIFETIME: std::time::Duration = std::time::Duration::from_secs(120);
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 struct AudioMonitor {
     id: String,
     // Dropped first: it stops emitting before the capture closes.
@@ -77,12 +77,35 @@ struct AudioMonitor {
     _capture: crate::services::speech_audio::PlatformAudioCapture,
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+/// Lets go of the recognizer kept in memory for the next dictation, unless a
+/// recording uses it. The next dictation or Meeting loads it again.
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
+pub(crate) fn release_idle_model(app: &AppHandle) -> bool {
+    let state = app.state::<SpeechRuntimeState>();
+    let Ok(_preparing) = state.preparation.try_lock() else {
+        return false;
+    };
+    if state.active_session.lock().map_or(true, |slot| slot.is_some()) {
+        return false;
+    }
+    let released = state.preloaded_recognizer.lock().ok().and_then(|mut cache| cache.take()).is_some();
+    if released {
+        log::info!("[notia:speech] the idle recognizer was released to free memory");
+    }
+    released
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "android", target_os = "linux")))]
+pub(crate) fn release_idle_model(_app: &AppHandle) -> bool {
+    false
+}
+
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 pub(crate) fn recognizer_cache(state: &SpeechRuntimeState) -> PreloadedRecognizer {
     Arc::clone(&state.preloaded_recognizer)
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 pub fn transcribe_external_audio(
     app: &AppHandle,
     cache: &PreloadedRecognizer,
@@ -125,7 +148,7 @@ pub fn transcribe_external_audio(
     result
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn load_recognizer(
     app: &AppHandle,
     model: &WhisperAsrConfig,
@@ -138,20 +161,20 @@ fn load_recognizer(
 
 /// The recognition model with the saved language, for audio that does not
 /// come from a session started by the interface.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn preferred_asr_model(app: &AppHandle) -> Result<WhisperAsrConfig, String> {
     let selection = SavedAsrSelection::read(app);
     crate::services::speech_model_repository::resolve_asr_model(app, &selection.language)
 }
 
 /// The `speechRecognition` device preference, already normalized by the backend.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 struct SavedAsrSelection {
     language: String,
     enabled: bool,
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 impl SavedAsrSelection {
     fn read(app: &AppHandle) -> Self {
         let preferences = crate::device_preferences::section(app, "speechRecognition");
@@ -167,17 +190,25 @@ impl SavedAsrSelection {
 pub(crate) fn init_preload() -> crate::host::plugin::TauriPlugin<crate::host::Wry> {
     crate::host::plugin::Builder::new("notia-speech-preload")
         .setup(|app, _api| {
-            #[cfg(any(target_os = "windows", target_os = "android"))]
+            #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
             preload_at_startup(app.clone());
-            #[cfg(not(any(target_os = "windows", target_os = "android")))]
+            #[cfg(not(any(target_os = "windows", target_os = "android", target_os = "linux")))]
             let _ = app;
             Ok(())
         })
         .build()
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn preload_at_startup(app: AppHandle) {
+    // On a phone the model loads when dictation or Meeting opens (the
+    // interface prepares it then): at startup it would compete with the
+    // library for memory, storage and CPU, and the first time it copies and
+    // verifies the models extracted from the APK.
+    if cfg!(target_os = "android") {
+        log::info!("[notia:speech] startup preload deferred until dictation or Meeting opens");
+        return;
+    }
     let selection = SavedAsrSelection::read(&app);
     if !selection.enabled {
         log::info!("[notia:speech] startup preload skipped: speech recognition disabled");
@@ -186,6 +217,7 @@ fn preload_at_startup(app: AppHandle) {
     let spawned = std::thread::Builder::new()
         .name("notia-speech-preload".to_string())
         .spawn(move || {
+            crate::host::threads::lower_priority();
             let started_at = Instant::now();
             match prepare_recognizer(&app, &selection.language) {
                 Ok(()) => log::info!(
@@ -211,7 +243,7 @@ fn commit_external_update(
     update.endpoint_detected
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 struct ActivePlatformSpeechSession {
     session_id: String,
     // Dropped first: it stops emitting before the capture closes.
@@ -223,7 +255,7 @@ struct ActivePlatformSpeechSession {
 }
 
 /// Where a session's audio comes from.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 enum SessionAudio {
     /// The microphone and the computer's audio, recorded live.
     Capture(crate::services::speech_audio::PlatformAudioCapture),
@@ -232,7 +264,7 @@ enum SessionAudio {
     File { _feeder: crate::services::speech_file::FileFeeder },
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 impl SessionAudio {
     fn pause(&self) -> Result<(), String> {
         match self {
@@ -249,26 +281,26 @@ impl SessionAudio {
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 const FILE_SESSION_CANNOT_PAUSE: &str = "La transcripción de un archivo no se puede pausar.";
 
 /// What the session confirmed while recording: the whole text and each line
 /// with the samples it spans, which the speaker separation reuses.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 #[derive(Default)]
 struct ConfirmedSpeech {
     text: String,
     lines: Vec<ConfirmedLine>,
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 #[derive(Debug, Clone, PartialEq)]
 struct ConfirmedLine {
     span: crate::services::speech_worker::SampleSpan,
     text: String,
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 impl ConfirmedSpeech {
     /// Adds a confirmed utterance and returns the text added. An utterance
     /// without its samples is placed where the previous one ended.
@@ -289,22 +321,22 @@ impl Default for SpeechRuntimeState {
     fn default() -> Self {
         Self {
             phase: Mutex::new(SpeechPhase::Idle),
-            #[cfg(any(target_os = "windows", target_os = "android"))]
+            #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
             active_session: Mutex::new(None),
-            #[cfg(any(target_os = "windows", target_os = "android"))]
+            #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
             preloaded_recognizer: Arc::new(StdMutex::new(None)),
-            #[cfg(any(target_os = "windows", target_os = "android"))]
+            #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
             preparation: StdMutex::new(()),
-            #[cfg(any(target_os = "windows", target_os = "android"))]
+            #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
             monitor: Mutex::new(None),
             skip_diarization: Mutex::new(None),
-            #[cfg(any(target_os = "windows", target_os = "android"))]
+            #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
             finalizing_session: Mutex::new(None),
         }
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 pub fn prepare_recognizer(app: &AppHandle, language: &str) -> Result<(), String> {
     let state = app.state::<SpeechRuntimeState>();
     // A request that arrives while the startup preload is loading waits here
@@ -340,17 +372,17 @@ pub fn prepare_recognizer(app: &AppHandle, language: &str) -> Result<(), String>
     Ok(())
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "android")))]
+#[cfg(not(any(target_os = "windows", target_os = "android", target_os = "linux")))]
 pub fn prepare_recognizer(_app: &crate::host::AppHandle, _language: &str) -> Result<(), String> {
     Err(not_integrated_error())
 }
 
 pub fn runtime_integrated() -> bool {
-    cfg!(any(target_os = "windows", target_os = "android"))
+    cfg!(any(target_os = "windows", target_os = "android", target_os = "linux"))
 }
 
 /// What a session records besides the recognizer model.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 pub struct SessionCapture {
     pub sources: crate::services::speech_audio::CaptureSources,
     pub max_duration_seconds: u32,
@@ -361,7 +393,7 @@ pub struct SessionCapture {
     pub meeting: bool,
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 pub fn start_platform_session(
     app: &AppHandle,
     state: &SpeechRuntimeState,
@@ -423,7 +455,7 @@ pub fn start_platform_session(
 }
 
 /// A file a session transcribes: its decodable copy and its duration.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 pub struct FileCapture {
     pub path: std::path::PathBuf,
     pub duration_ms: u64,
@@ -433,7 +465,7 @@ pub struct FileCapture {
 /// Starts a session that transcribes a file for a Meeting. It reports
 /// `finalizing` with the share of the file transcribed, then separates the
 /// speakers as a recording does.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 pub fn start_file_session(
     app: &AppHandle,
     state: &SpeechRuntimeState,
@@ -500,7 +532,7 @@ pub fn start_file_session(
 /// The whole file reached the recognizer: the session ends as a stopped
 /// recording does, recognizing what is left and separating the speakers.
 /// Nothing happens when the session was cancelled meanwhile.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 pub(crate) fn finish_file_session(app: &AppHandle, session_id: &str) {
     let state = app.state::<SpeechRuntimeState>();
     let session = state.active_session.lock().ok().and_then(|mut slot| {
@@ -529,7 +561,7 @@ pub(crate) fn finish_file_session(app: &AppHandle, session_id: &str) {
 }
 
 /// What kind of session a worker serves.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 struct SessionKind {
     expected_speakers: Option<u32>,
     meeting: bool,
@@ -539,7 +571,7 @@ struct SessionKind {
 }
 
 /// Starts the recognizer worker of a session over `buffer`.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 #[allow(clippy::too_many_arguments)]
 fn start_session_worker(
     app: &AppHandle,
@@ -608,7 +640,7 @@ fn start_session_worker(
 }
 
 /// Position of the recording of `session_id`, without its pauses.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 pub fn session_position_ms(state: &SpeechRuntimeState, session_id: &str) -> Result<u64, String> {
     let slot = state
         .active_session
@@ -620,14 +652,14 @@ pub fn session_position_ms(state: &SpeechRuntimeState, session_id: &str) -> Resu
         .ok_or_else(|| "La grabación ya terminó.".to_string())
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "android")))]
+#[cfg(not(any(target_os = "windows", target_os = "android", target_os = "linux")))]
 pub fn session_position_ms(_state: &SpeechRuntimeState, _session_id: &str) -> Result<u64, String> {
     Err(not_integrated_error())
 }
 
 /// Opens `sources` only to measure them and emits their levels under a new
 /// id until stopped, a recording starts or two minutes pass.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 pub fn start_audio_monitor(
     app: &AppHandle,
     state: &SpeechRuntimeState,
@@ -668,7 +700,7 @@ pub fn start_audio_monitor(
     Ok(id)
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "android")))]
+#[cfg(not(any(target_os = "windows", target_os = "android", target_os = "linux")))]
 pub fn start_audio_monitor(
     _app: &crate::host::AppHandle,
     _state: &SpeechRuntimeState,
@@ -679,7 +711,7 @@ pub fn start_audio_monitor(
 
 /// Closes the audio check `id`; another check or none is left as is.
 pub fn stop_audio_monitor(state: &SpeechRuntimeState, id: &str) -> Result<(), String> {
-    #[cfg(any(target_os = "windows", target_os = "android"))]
+    #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
     {
         let stopped = {
             let mut slot = state
@@ -690,12 +722,12 @@ pub fn stop_audio_monitor(state: &SpeechRuntimeState, id: &str) -> Result<(), St
         };
         drop(stopped);
     }
-    #[cfg(not(any(target_os = "windows", target_os = "android")))]
+    #[cfg(not(any(target_os = "windows", target_os = "android", target_os = "linux")))]
     let _ = (state, id);
     Ok(())
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn stop_any_audio_monitor(state: &SpeechRuntimeState) {
     let stopped = state.monitor.lock().ok().and_then(|mut slot| slot.take());
     drop(stopped);
@@ -719,7 +751,7 @@ pub fn skip_diarization(state: &SpeechRuntimeState, session_id: &str) -> Result<
     Ok(())
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn diarization_skipped(app: &AppHandle, session_id: &str) -> bool {
     app.state::<SpeechRuntimeState>()
         .skip_diarization
@@ -728,7 +760,7 @@ fn diarization_skipped(app: &AppHandle, session_id: &str) -> bool {
         .unwrap_or(false)
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 pub fn consume_platform_turn(
     state: &SpeechRuntimeState,
     session_id: &str,
@@ -758,7 +790,7 @@ pub fn consume_platform_turn(
     Ok(text)
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "android")))]
+#[cfg(not(any(target_os = "windows", target_os = "android", target_os = "linux")))]
 pub fn consume_platform_turn(
     _state: &SpeechRuntimeState,
     _session_id: &str,
@@ -766,7 +798,7 @@ pub fn consume_platform_turn(
     Err("La captura de voz todavia no esta integrada en esta plataforma.".to_string())
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "android")))]
+#[cfg(not(any(target_os = "windows", target_os = "android", target_os = "linux")))]
 pub fn start_platform_session(
     _app: &crate::host::AppHandle,
     _state: &SpeechRuntimeState,
@@ -778,7 +810,7 @@ pub fn start_platform_session(
     Err("La captura de voz todavia no esta integrada en esta plataforma.".to_string())
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 pub fn pause_platform_audio(state: &SpeechRuntimeState) -> Result<(), String> {
     let slot = state
         .active_session
@@ -791,12 +823,12 @@ pub fn pause_platform_audio(state: &SpeechRuntimeState) -> Result<(), String> {
     session.worker.pause()
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "android")))]
+#[cfg(not(any(target_os = "windows", target_os = "android", target_os = "linux")))]
 pub fn pause_platform_audio(_state: &SpeechRuntimeState) -> Result<(), String> {
     Err("La captura de voz todavia no esta integrada en esta plataforma.".to_string())
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 pub fn resume_platform_audio(state: &SpeechRuntimeState) -> Result<(), String> {
     let slot = state
         .active_session
@@ -809,13 +841,13 @@ pub fn resume_platform_audio(state: &SpeechRuntimeState) -> Result<(), String> {
     session.worker.resume()
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "android")))]
+#[cfg(not(any(target_os = "windows", target_os = "android", target_os = "linux")))]
 pub fn resume_platform_audio(_state: &SpeechRuntimeState) -> Result<(), String> {
     Err("La captura de voz todavia no esta integrada en esta plataforma.".to_string())
 }
 
 pub fn cancel_platform_audio(state: &SpeechRuntimeState) -> Result<(), String> {
-    #[cfg(any(target_os = "windows", target_os = "android"))]
+    #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
     {
         let session = state
             .active_session
@@ -835,7 +867,7 @@ pub fn cancel_platform_audio(state: &SpeechRuntimeState) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 pub fn stop_platform_session(state: &SpeechRuntimeState) -> Result<(), String> {
     let session = state
         .active_session
@@ -867,7 +899,7 @@ pub fn stop_platform_session(state: &SpeechRuntimeState) -> Result<(), String> {
 /// then the microphone stayed open and no other session could start. Runs on
 /// the worker thread, so the worker is detached instead of joined. Returns
 /// whether the session was still held.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn release_ended_session(app: &AppHandle, session_id: &str) -> bool {
     let state = app.state::<SpeechRuntimeState>();
     let session = state.active_session.lock().ok().and_then(|mut slot| {
@@ -890,7 +922,7 @@ fn release_ended_session(app: &AppHandle, session_id: &str) -> bool {
     true
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn set_finalizing_session(state: &SpeechRuntimeState, session_id: Option<String>) {
     if let Ok(mut finalizing) = state.finalizing_session.lock() {
         *finalizing = session_id;
@@ -900,7 +932,7 @@ fn set_finalizing_session(state: &SpeechRuntimeState, session_id: Option<String>
 /// State of `session_id` while it records or separates its speakers, so an
 /// interface that opens again can follow it. The clock is the recording
 /// position without pauses.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 pub fn session_state(state: &SpeechRuntimeState, session_id: &str) -> Result<SpeechSessionStateDto, String> {
     const ENDED: &str = "La grabación ya terminó.";
     let phase = *state
@@ -927,17 +959,17 @@ pub fn session_state(state: &SpeechRuntimeState, session_id: &str) -> Result<Spe
     }
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "android")))]
+#[cfg(not(any(target_os = "windows", target_os = "android", target_os = "linux")))]
 pub fn session_state(_state: &SpeechRuntimeState, _session_id: &str) -> Result<SpeechSessionStateDto, String> {
     Err(not_integrated_error())
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "android")))]
+#[cfg(not(any(target_os = "windows", target_os = "android", target_os = "linux")))]
 pub fn stop_platform_session(_state: &SpeechRuntimeState) -> Result<(), String> {
     Err("La captura de voz todavia no esta integrada en esta plataforma.".to_string())
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 pub fn validate_active_session(
     state: &SpeechRuntimeState,
     session_id: &str,
@@ -953,7 +985,7 @@ pub fn validate_active_session(
     Ok(session.meter.position_ms())
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "android")))]
+#[cfg(not(any(target_os = "windows", target_os = "android", target_os = "linux")))]
 pub fn validate_active_session(
     _state: &SpeechRuntimeState,
     _session_id: &str,
@@ -964,7 +996,7 @@ pub fn validate_active_session(
 /// Whether `session_id` is gone: no session holds it and none is finishing
 /// it, as when its worker ended without reporting it. A recording phase left
 /// without any session returns to idle, so another recording can start.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 pub fn release_lost_session(state: &SpeechRuntimeState, session_id: &str) -> bool {
     let Ok(slot) = state.active_session.lock() else { return false };
     if slot.as_ref().is_some_and(|session| session.session_id == session_id) {
@@ -990,13 +1022,13 @@ pub fn release_lost_session(state: &SpeechRuntimeState, session_id: &str) -> boo
     true
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "android")))]
+#[cfg(not(any(target_os = "windows", target_os = "android", target_os = "linux")))]
 pub fn release_lost_session(_state: &SpeechRuntimeState, _session_id: &str) -> bool {
     false
 }
 
 /// How a finished session separates its speakers.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 struct DiarizationSetup<'a> {
     runtime_path: Option<&'a std::path::Path>,
     model: Option<&'a crate::services::speech_model_repository::ResolvedDiarizationModel>,
@@ -1006,20 +1038,20 @@ struct DiarizationSetup<'a> {
 }
 
 /// Returned when the person skipped the speaker separation.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 const DIARIZATION_SKIPPED: &str = "La separación de hablantes se omitió.";
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 /// Who a worker's events are for: a Meeting (its lines go through the
 /// meeting) and whether its audio is a file.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 #[derive(Clone, Copy)]
 struct WorkerEventTarget {
     meeting: bool,
     file: bool,
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn handle_worker_event(
     app: &AppHandle,
     session_id: &str,
@@ -1106,7 +1138,7 @@ fn handle_worker_event(
                     .runtime_path
                     .ok_or_else(|| "No se encontró el runtime de diarización.".to_string())
                     .and_then(|runtime_path| {
-                        diarize_recorded_audio(
+                        diarize(
                             app,
                             session_id,
                             runtime_path,
@@ -1146,6 +1178,19 @@ fn handle_worker_event(
             );
             set_finalizing_session(&app.state::<SpeechRuntimeState>(), None);
             set_runtime_phase(app, SpeechPhase::Idle);
+            // A phone has no final pass: a copy leaves the meeting's audio in
+            // the library for the computer that runs the services.
+            #[cfg(target_os = "android")]
+            if meeting && !target.file {
+                crate::meeting_second_pass::queue_recording(
+                    app,
+                    session_id,
+                    audio.path(),
+                    &diarization.asr.language,
+                    diarization.expected_speakers,
+                    audio.duration_ms(),
+                );
+            }
         }
         SpeechWorkerEvent::Error(message) => {
             release_ended_session(app, session_id);
@@ -1156,7 +1201,7 @@ fn handle_worker_event(
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn emit_finalizing(app: &AppHandle, session_id: &str, stage: &'static str, progress: f32) {
     emit_state(
         app,
@@ -1168,12 +1213,73 @@ fn emit_finalizing(app: &AppHandle, session_id: &str, stage: &'static str, progr
     );
 }
 
+/// [`diarize_recorded_audio`], on Windows and Linux in a process of its own
+/// (`isolated`): the GPU, large-v3 and the speaker models load there, so a
+/// native failure ends that process and not the app (the recording keeps
+/// its live text), and their memory goes back when it ends. A worker that
+/// cannot start falls back to this process.
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
+#[allow(clippy::too_many_arguments)]
+fn diarize(
+    app: &AppHandle,
+    session_id: &str,
+    runtime_path: &std::path::Path,
+    model: &crate::services::speech_model_repository::ResolvedDiarizationModel,
+    expected_speakers: Option<u32>,
+    asr: &WhisperAsrConfig,
+    audio: &crate::services::speech_worker::RecordedAudio,
+    lines: &[ConfirmedLine],
+) -> Result<DiarizedTranscriptDto, String> {
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    match isolated::diarize_in_worker(app, session_id, runtime_path, model, expected_speakers, asr, audio, lines) {
+        Ok(result) => return result,
+        Err(reason) => log::warn!("[notia:speech] the speech worker did not start ({reason}); separating speakers here"),
+    }
+    // A recording that arrives without its live lines (a phone's meeting)
+    // is recognized first: the final pass works over those lines.
+    let recognized;
+    let lines = if lines.is_empty() {
+        recognized = live_lines(app, asr, audio)?;
+        recognized.as_slice()
+    } else {
+        lines
+    };
+    diarize_recorded_audio(app, session_id, runtime_path, model, expected_speakers, asr, audio, lines)
+}
+
+/// The lines the live recognizer gives for a whole recording, with their
+/// samples, as a session would have confirmed them.
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
+fn live_lines(app: &AppHandle, asr: &WhisperAsrConfig, audio: &crate::services::speech_worker::RecordedAudio) -> Result<Vec<ConfirmedLine>, String> {
+    use crate::services::speech_worker::StreamingRecognizer;
+    /// About five minutes of audio in memory at a time.
+    const PART_SAMPLES: usize = 16_000 * 300;
+    let whisper_runtime = crate::services::whisper_runtime::runtime_path(app)?;
+    let sherpa_runtime = crate::services::sherpa_runtime::resolve_platform_runtime_path(app)?;
+    let mut recognizer = WhisperVadRecognizer::load(&whisper_runtime, &sherpa_runtime, asr)?;
+    recognizer.enable_live_partials();
+    let mut confirmed = ConfirmedSpeech::default();
+    let ends: Vec<usize> = (1..).map(|part| part * PART_SAMPLES).take_while(|end| *end < audio.sample_count()).collect();
+    audio.for_each_window(&ends, |_, samples| {
+        for batch in samples.chunks(3_200) {
+            let update = recognizer.accept_waveform(batch)?;
+            if update.endpoint_detected {
+                confirmed.confirm(&update.text, update.span);
+            }
+        }
+        Ok(())
+    })?;
+    let update = recognizer.finish()?;
+    confirmed.confirm(&update.text, update.span);
+    Ok(confirmed.lines)
+}
+
 /// Separates the speakers of the recording window by window. On a GPU the
 /// final pass transcribes each window again and gives every word its speaker;
 /// elsewhere, or when that pass fails, each live line takes its speaker.
 /// Reports the stage and progress of each window and stops when the person
 /// skips it.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 #[allow(clippy::too_many_arguments)]
 fn diarize_recorded_audio(
     app: &AppHandle,
@@ -1304,13 +1410,34 @@ fn diarize_recorded_audio(
     Ok(transcript)
 }
 
+/// The final pass over a meeting audio kept in the library, recorded on a
+/// device without it (Android): speakers separated and every window
+/// transcribed again with large-v3 (`meeting_second_pass`). Fails on a
+/// computer without the final pass.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+pub(crate) fn second_pass_transcript(
+    app: &AppHandle,
+    id: &str,
+    audio: &crate::services::speech_worker::RecordedAudio,
+    language: &str,
+    expected_speakers: Option<u32>,
+) -> Result<DiarizedTranscriptDto, String> {
+    if crate::services::speech_model_repository::resolve_final_pass_model(app).is_none() {
+        return Err("Esta computadora no tiene el modelo de la segunda pasada.".to_string());
+    }
+    let asr = crate::services::speech_model_repository::resolve_asr_model(app, language)?;
+    let model = crate::services::speech_model_repository::resolve_diarization_model(app, language)?;
+    let runtime = crate::services::sherpa_runtime::resolve_platform_runtime_path(app)?;
+    diarize(app, id, &runtime, &model, expected_speakers, &asr, audio, &[])
+}
+
 /// The final pass: Whisper large-v3 on a GPU. `None` on a CPU or without the
 /// model, where the live lines keep their text: a second pass with the live
 /// model (large-v3-turbo) wrote worse text than the live one on the probe
 /// meetings (3.4 % of words wrong against 3.1 %; large-v3, 2.6 %).
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn load_final_pass(app: &AppHandle, asr: &WhisperAsrConfig) -> Option<crate::services::whisper_recognizer::WhisperFinalPass> {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
         let model = crate::services::speech_model_repository::resolve_final_pass_model(app)?;
         let loaded = crate::services::whisper_runtime::runtime_path(app).and_then(|runtime| {
@@ -1342,7 +1469,7 @@ fn load_final_pass(app: &AppHandle, asr: &WhisperAsrConfig) -> Option<crate::ser
 /// less than half of its live words in keeps its live text: Whisper may skip
 /// a whole sentence of a block. `on_block` hears the progress before each
 /// block and stops the pass with an error.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn final_pass_chunk(
     pass: &mut crate::services::whisper_recognizer::WhisperFinalPass,
     samples: &[f32],
@@ -1420,7 +1547,7 @@ fn final_pass_chunk(
 /// between two confirmed lines closest before that mark (up to two minutes
 /// earlier), so no word is split between two windows. Without a pause there
 /// it cuts at the mark. A last window under a minute joins the previous one.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn diarization_window_ends(
     spans: &[crate::services::speech_worker::SampleSpan],
     total_samples: usize,
@@ -1457,21 +1584,21 @@ fn diarization_window_ends(
     ends
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 struct GlobalSpeakerRegistry {
     profiles: Vec<GlobalSpeakerProfile>,
     observed_speakers: std::collections::BTreeSet<String>,
     next_speaker_index: usize,
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 struct GlobalSpeakerProfile {
     id: String,
     centroid: Vec<f32>,
     observations: usize,
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 impl GlobalSpeakerRegistry {
     fn new() -> Self {
         Self {
@@ -1576,12 +1703,12 @@ impl GlobalSpeakerRegistry {
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn global_speaker_id(profile_index: usize) -> String {
     format!("speaker-{}", profile_index + 1)
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn normalize_embedding(embedding: &[f32]) -> Vec<f32> {
     let norm = embedding
         .iter()
@@ -1594,7 +1721,7 @@ fn normalize_embedding(embedding: &[f32]) -> Vec<f32> {
     embedding.iter().map(|value| value / norm).collect()
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn cosine_similarity(left: &[f32], right: &[f32]) -> Option<f32> {
     if left.len() != right.len() || left.is_empty() {
         return None;
@@ -1617,7 +1744,7 @@ fn cosine_similarity(left: &[f32], right: &[f32]) -> Option<f32> {
     )
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn append_diarized_chunk(
     target: &mut DiarizedTranscriptDto,
     mut chunk: DiarizedTranscriptDto,
@@ -1647,7 +1774,7 @@ fn append_diarized_chunk(
     target.segments.extend(chunk.segments);
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn elapsed_ms(started_at: Instant) -> u64 {
     started_at.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
 }
@@ -1761,7 +1888,7 @@ fn words_match(left: &str, right: &str) -> bool {
         .eq_ignore_ascii_case(right.trim_matches(|character: char| !character.is_alphanumeric()))
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn transcript_without_diarization(text: &str, elapsed_ms: u64) -> DiarizedTranscriptDto {
     let text = text.trim().to_string();
     let segments = (!text.is_empty())
@@ -1787,7 +1914,7 @@ fn transcript_without_diarization(text: &str, elapsed_ms: u64) -> DiarizedTransc
 /// a speaker change is transcribed again, piece by piece. Before, every turn
 /// of the recording was transcribed again. `on_line` hears the progress
 /// before each line and stops the pass with an error.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn attribute_lines(
     app: &AppHandle,
     samples: &[f32],
@@ -1842,13 +1969,13 @@ fn attribute_lines(
     })
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn samples_to_seconds(samples: usize) -> f32 {
     samples as f32 / crate::services::speech_audio::SPEECH_SAMPLE_RATE as f32
 }
 
 /// Part of a line spoken by one speaker (`None` when the window found none).
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct LinePiece {
     start_seconds: f32,
@@ -1856,7 +1983,7 @@ struct LinePiece {
     speaker: Option<i32>,
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 impl LinePiece {
     fn duration(&self) -> f32 {
         self.end_seconds - self.start_seconds
@@ -1876,7 +2003,7 @@ impl LinePiece {
 /// speaker stays whole with the speaker heard the most, and a line with
 /// several splits halfway through the gap between their turns. A line no turn
 /// touches takes the speaker of the nearest turn.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn line_pieces(
     turns: &[crate::services::sherpa_diarization::DiarizationSegment],
     start: f32,
@@ -1951,14 +2078,14 @@ fn line_pieces(
 /// The resident recognizer, taken from its cache the first time a line must
 /// be transcribed again and returned to it when dropped. Without it the line
 /// keeps its live text.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 struct BorrowedRecognizer {
     cache: PreloadedRecognizer,
     recognizer: Option<WhisperVadRecognizer>,
     unavailable: bool,
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 impl BorrowedRecognizer {
     fn new(app: &AppHandle) -> Self {
         Self {
@@ -1996,7 +2123,7 @@ impl BorrowedRecognizer {
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 impl Drop for BorrowedRecognizer {
     fn drop(&mut self) {
         use crate::services::speech_worker::StreamingRecognizer;
@@ -2012,7 +2139,7 @@ impl Drop for BorrowedRecognizer {
 }
 
 /// Recognizes one piece of audio on its own.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn transcribe_piece(recognizer: &mut WhisperVadRecognizer, samples: &[f32]) -> Result<String, String> {
     use crate::services::speech_worker::StreamingRecognizer;
 
@@ -2042,7 +2169,7 @@ fn transcribe_piece(recognizer: &mut WhisperVadRecognizer, samples: &[f32]) -> R
 /// kept talking inside the other turn (a "sí" said over someone). The overlap
 /// stays with the turn that started first; a leftover too short to hold a
 /// word is dropped, and segments of one speaker less than 0.5 s apart join.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn speaker_turns(
     source: &[crate::services::sherpa_diarization::DiarizationSegment],
 ) -> Vec<crate::services::sherpa_diarization::DiarizationSegment> {
@@ -2093,7 +2220,7 @@ fn nearest_sentence_boundary(words: &[&str], minimum: usize, ideal: usize) -> us
         .unwrap_or_else(|| ideal.clamp(minimum.saturating_add(1), words.len()))
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn emit_state(app: &AppHandle, session_id: &str, state: SpeechSessionStateDto) {
     let _ = app.emit(
         "speech://state",
@@ -2104,12 +2231,12 @@ fn emit_state(app: &AppHandle, session_id: &str, state: SpeechSessionStateDto) {
     );
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 pub fn emit_session_state(app: &AppHandle, session_id: &str, state: SpeechSessionStateDto) {
     emit_state(app, session_id, state);
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn emit_error(app: &AppHandle, session_id: &str, code: &str, message: &str) {
     emit_state(
         app,
@@ -2123,7 +2250,7 @@ fn emit_error(app: &AppHandle, session_id: &str, code: &str, message: &str) {
     );
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn set_runtime_phase(app: &AppHandle, phase: SpeechPhase) {
     if let Ok(mut current) = app.state::<SpeechRuntimeState>().phase.lock() {
         *current = phase;
@@ -2162,11 +2289,13 @@ pub fn current_capabilities(
         "windows"
     } else if cfg!(target_os = "android") {
         "android"
+    } else if cfg!(target_os = "linux") {
+        "linux"
     } else {
         "other"
     };
 
-    let platform_supported = cfg!(any(target_os = "windows", target_os = "android"));
+    let platform_supported = cfg!(any(target_os = "windows", target_os = "android", target_os = "linux"));
     let asr_ready = model_status
         .profiles
         .iter()
@@ -2183,7 +2312,7 @@ pub fn current_capabilities(
         permission: permission.to_string(),
         asr_model_installed: asr_ready,
         diarization_model_installed: diarization_ready,
-        system_audio_supported: cfg!(target_os = "windows"),
+        system_audio_supported: crate::services::speech_audio::SYSTEM_AUDIO_SUPPORTED,
         unavailable_reason: (!supported).then(|| {
             if platform_supported {
                 "not-integrated"
@@ -2213,25 +2342,25 @@ pub fn not_integrated_error() -> String {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(any(target_os = "windows", target_os = "android"))]
+    #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
     use super::{
         diarization_window_ends, line_pieces, speaker_turns, ConfirmedSpeech, GlobalSpeakerRegistry,
         LinePiece, DIARIZATION_WINDOW_SAMPLES,
     };
-    #[cfg(any(target_os = "windows", target_os = "android"))]
+    #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
     use crate::services::speech_worker::SampleSpan;
     use super::{
         append_text, commit_external_update, current_capabilities, nearest_sentence_boundary,
         unconfirmed_suffix, validate_start_input, SpeechPhase, MAX_SPEECH_SESSION_SECONDS,
     };
     use crate::dto::speech::SpeechModelStatusDto;
-    #[cfg(any(target_os = "windows", target_os = "android"))]
+    #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
     use crate::services::sherpa_diarization::{
         DiarizationResult, DiarizationSegment, SpeakerEmbedding,
     };
     use crate::services::speech_worker::RecognitionUpdate;
 
-    #[cfg(any(target_os = "windows", target_os = "android"))]
+    #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
     #[test]
     fn only_a_session_nobody_holds_or_finishes_is_lost() {
         use super::{release_lost_session, set_finalizing_session, SpeechRuntimeState};
@@ -2267,7 +2396,7 @@ mod tests {
         assert!(validate_start_input("es", MAX_SPEECH_SESSION_SECONDS + 1).is_err());
     }
 
-    #[cfg(any(target_os = "windows", target_os = "android"))]
+    #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
     #[test]
     fn global_speaker_registry_matches_local_ids_across_windows() {
         let mut registry = GlobalSpeakerRegistry::new();
@@ -2334,7 +2463,7 @@ mod tests {
         assert_ne!(second_mapping["speaker-5"], second_mapping["speaker-9"]);
     }
 
-    #[cfg(any(target_os = "windows", target_os = "android"))]
+    #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
     #[test]
     fn a_line_inside_one_turn_keeps_its_speaker_and_a_line_across_a_change_splits() {
         let turn = |start_seconds, end_seconds, speaker| DiarizationSegment { start_seconds, end_seconds, speaker };
@@ -2354,7 +2483,7 @@ mod tests {
         assert_eq!(line_pieces(&[], 1.0, 2.0), vec![piece(1.0, 2.0, None)]);
     }
 
-    #[cfg(any(target_os = "windows", target_os = "android"))]
+    #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
     #[test]
     fn diarization_windows_end_in_the_pause_closest_before_15_minutes() {
         const MINUTE: u64 = 16_000 * 60;
@@ -2377,7 +2506,7 @@ mod tests {
         assert_eq!(diarization_window_ends(&[], (20 * MINUTE) as usize)[0] as u64, window);
     }
 
-    #[cfg(any(target_os = "windows", target_os = "android"))]
+    #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
     #[test]
     fn confirmed_lines_keep_their_samples() {
         let mut confirmed = ConfirmedSpeech::default();
@@ -2389,7 +2518,7 @@ mod tests {
         assert_eq!(confirmed.lines[1].span, SampleSpan { start: 20, end: 20 });
     }
 
-    #[cfg(any(target_os = "windows", target_os = "android"))]
+    #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
     #[test]
     fn speaker_turns_transcribe_overlapping_speech_once() {
         let segment = |start_seconds, end_seconds, speaker| DiarizationSegment {
@@ -2423,7 +2552,7 @@ mod tests {
         );
         assert_eq!(
             capabilities.supported,
-            cfg!(any(target_os = "windows", target_os = "android"))
+            cfg!(any(target_os = "windows", target_os = "android", target_os = "linux"))
         );
         assert!(!capabilities.asr_model_installed);
         assert!(!capabilities.diarization_model_installed);
@@ -2530,7 +2659,7 @@ mod tests {
     /// speaker change) and the final pass with turbo (`.final-turbo.txt`) and
     /// large-v3 (`.final-large.txt`). Each line is `start_ms end_ms speaker
     /// text`. `NOTIA_FINAL_EXPECTED` passes the count of `<stem>.speakers.txt`.
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     #[test]
     #[ignore = "requires the speech models, the whisper.cpp and sherpa-onnx runtimes and a GPU"]
     fn final_pass_probe_recordings() {
@@ -2545,8 +2674,16 @@ mod tests {
             return;
         };
         let root = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/.."));
-        let whisper_runtime = root.join("resources/whisper/runtime/windows-x86_64/notia_whisper.dll");
-        let sherpa_runtime = root.join("resources/speech/runtime/windows-x86_64/sherpa-onnx-c-api.dll");
+        #[cfg(target_os = "windows")]
+        let (whisper_runtime, sherpa_runtime) = (
+            root.join("resources/whisper/runtime/windows-x86_64/notia_whisper.dll"),
+            root.join("resources/speech/runtime/windows-x86_64/sherpa-onnx-c-api.dll"),
+        );
+        #[cfg(target_os = "linux")]
+        let (whisper_runtime, sherpa_runtime) = (
+            root.join("resources/whisper/runtime/linux-x86_64/libnotia_whisper.so"),
+            root.join("resources/speech/runtime/linux-x86_64/libsherpa-onnx-c-api.so"),
+        );
         let models = root.join("resources/speech/models");
         let turbo = models.join("whisper-large-v3-turbo/ggml-large-v3-turbo-q8_0.bin");
         let large = models.join("whisper-large-v3/ggml-large-v3-q5_0.bin");
@@ -2649,6 +2786,239 @@ mod tests {
                 eprintln!("{stem} {label}: {} segments in {:.1} s", chunk.segments.len(), started.elapsed().as_secs_f32());
             }
             eprintln!("{stem}: {} live lines, {} speakers", lines.len(), diarization.speaker_count);
+        }
+    }
+}
+
+
+/// The speaker separation and final pass in a worker process:
+/// `notia --worker diarize --job <file>`.
+///
+/// - The parent writes the job (`DiarizeJob`: the recording's WAV, its live
+///   lines, and the models it already verified, so the worker never hashes
+///   them again) and reads the worker's standard output, one line each:
+///   `event <json>` (the progress events, which it delivers to the window
+///   as its own), `result <json>` (the transcript) or `error <text>`.
+/// - Skipping the speaker separation ends the worker.
+/// - A worker that ends without a result is a failure of that meeting's
+///   separation: the caller keeps the live text.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+pub(crate) mod isolated {
+    use std::io::{BufRead, BufReader, Write};
+    use std::path::{Path, PathBuf};
+
+    use serde::{Deserialize, Serialize};
+
+    use super::*;
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct DiarizeJob {
+        session_id: String,
+        audio: PathBuf,
+        runtime: PathBuf,
+        model: crate::services::speech_model_repository::ResolvedDiarizationModel,
+        expected_speakers: Option<u32>,
+        asr: WhisperAsrConfig,
+        final_pass: Option<PathBuf>,
+        lines: Vec<(u64, u64, String)>,
+        data_dir: Option<PathBuf>,
+        resource_dir: Option<PathBuf>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct TranscriptWire {
+        text: String,
+        segments: Vec<crate::dto::speech::SpeechTranscriptSegmentDto>,
+        speaker_count: u32,
+    }
+
+    /// Runs the job in a worker process. `Err`: the worker could not start
+    /// (the caller runs it here); `Ok(result)`: what the worker gave.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn diarize_in_worker(
+        app: &AppHandle,
+        session_id: &str,
+        runtime_path: &Path,
+        model: &crate::services::speech_model_repository::ResolvedDiarizationModel,
+        expected_speakers: Option<u32>,
+        asr: &WhisperAsrConfig,
+        audio: &crate::services::speech_worker::RecordedAudio,
+        lines: &[ConfirmedLine],
+    ) -> Result<Result<DiarizedTranscriptDto, String>, String> {
+        // The test binary is not the app: it cannot be a worker.
+        if cfg!(test) || std::env::var_os("NOTIA_SPEECH_IN_PROCESS").is_some() {
+            return Err("NOTIA_SPEECH_IN_PROCESS".to_string());
+        }
+        let job = DiarizeJob {
+            session_id: session_id.to_string(),
+            audio: audio.path().to_path_buf(),
+            runtime: runtime_path.to_path_buf(),
+            model: crate::services::speech_model_repository::ResolvedDiarizationModel {
+                segmentation: model.segmentation.clone(),
+                embedding: model.embedding.clone(),
+                num_threads: model.num_threads,
+                clustering_threshold: model.clustering_threshold,
+            },
+            expected_speakers,
+            asr: asr.clone(),
+            final_pass: crate::services::speech_model_repository::resolve_final_pass_model(app),
+            lines: lines.iter().map(|line| (line.span.start, line.span.end, line.text.clone())).collect(),
+            data_dir: app.path().app_data_dir().ok(),
+            resource_dir: app.path().resource_dir().ok(),
+        };
+        let job_file = std::env::temp_dir().join(format!("notia-diarize-{}.json", uuid::Uuid::new_v4()));
+        std::fs::write(&job_file, serde_json::to_vec(&job).map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        let mut command = std::process::Command::new(executable);
+        command
+            .args(["--worker", "diarize", "--job"])
+            .arg(&job_file)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                let _ = std::fs::remove_file(&job_file);
+                return Err(error.to_string());
+            }
+        };
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = std::fs::remove_file(&job_file);
+            return Err("sin salida".to_string());
+        };
+        let (sender, receiver) = std::sync::mpsc::channel::<String>();
+        let reader = std::thread::Builder::new().name("notia-speech-worker-out".into()).spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        if reader.is_err() {
+            let _ = child.kill();
+            let _ = std::fs::remove_file(&job_file);
+            return Err("sin lector".to_string());
+        }
+        let mut outcome: Option<Result<DiarizedTranscriptDto, String>> = None;
+        loop {
+            match receiver.recv_timeout(std::time::Duration::from_millis(250)) {
+                Ok(line) => {
+                    if let Some(event) = line.strip_prefix("event ") {
+                        if let Ok(message) = serde_json::from_str::<serde_json::Value>(event) {
+                            if let Some(name) = message.get("event").and_then(serde_json::Value::as_str) {
+                                let _ = app.emit(name, message.get("payload").cloned().unwrap_or(serde_json::Value::Null));
+                            }
+                        }
+                    } else if let Some(result) = line.strip_prefix("result ") {
+                        outcome = Some(
+                            serde_json::from_str::<TranscriptWire>(result)
+                                .map(|wire| DiarizedTranscriptDto { text: wire.text, segments: wire.segments, speaker_count: wire.speaker_count })
+                                .map_err(|_| "La separación de hablantes devolvió algo inesperado.".to_string()),
+                        );
+                    } else if let Some(error) = line.strip_prefix("error ") {
+                        outcome = Some(Err(error.to_string()));
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if diarization_skipped(app, session_id) {
+                        let _ = child.kill();
+                        outcome = Some(Err(DIARIZATION_SKIPPED.to_string()));
+                        break;
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        let status = child.wait();
+        let _ = std::fs::remove_file(&job_file);
+        Ok(outcome.unwrap_or_else(|| {
+            log::error!("[notia:speech] the speech worker ended without a result ({status:?})");
+            Err("La separación de hablantes se cerró de forma inesperada.".to_string())
+        }))
+    }
+
+    /// Writes the application's events to standard output for the parent.
+    struct StdoutEvents;
+
+    impl crate::host::EventSink for StdoutEvents {
+        fn emit(&self, event: &str, payload: serde_json::Value) -> Result<(), String> {
+            let line = serde_json::json!({ "event": event, "payload": payload });
+            let mut out = std::io::stdout().lock();
+            writeln!(out, "event {line}").and_then(|()| out.flush()).map_err(|error| error.to_string())
+        }
+    }
+
+    fn say(prefix: &str, text: &str) {
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{prefix} {text}");
+        let _ = out.flush();
+    }
+
+    /// Whether the command line asks for a speech worker.
+    pub fn requested(args: &[String]) -> bool {
+        args.first().map(String::as_str) == Some("--worker") && args.get(1).map(String::as_str) == Some("diarize")
+    }
+
+    /// The worker process: runs one job and returns its exit code.
+    pub fn run(args: &[String]) -> i32 {
+        crate::host::threads::lower_process_priority();
+        let Some(job_file) = args.iter().position(|argument| argument == "--job").and_then(|index| args.get(index + 1)) else {
+            say("error", "Falta el trabajo.");
+            return 2;
+        };
+        let job: DiarizeJob = match std::fs::read(job_file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
+            Some(job) => job,
+            None => {
+                say("error", "El trabajo no se pudo leer.");
+                return 2;
+            }
+        };
+        if let Some(path) = job.final_pass.clone() {
+            let _ = crate::services::speech_model_repository::FINAL_PASS_OVERRIDE.set(path);
+        }
+        let ports = crate::host::HostPorts { events: Some(std::sync::Arc::new(StdoutEvents)), ..crate::host::HostPorts::default() };
+        let app = crate::host::AppContext::new(crate::host::AppPaths::new(job.data_dir.clone(), job.resource_dir.clone()), ports);
+        app.manage(SpeechRuntimeState::default());
+        let audio = match crate::services::speech_worker::RecordedAudio::open_kept(&job.audio) {
+            Ok(audio) => audio,
+            Err(message) => {
+                say("error", &message);
+                return 1;
+            }
+        };
+        let mut lines: Vec<ConfirmedLine> = job
+            .lines
+            .into_iter()
+            .map(|(start, end, text)| ConfirmedLine { span: crate::services::speech_worker::SampleSpan { start, end }, text })
+            .collect();
+        // A phone's meeting arrives without its live lines.
+        if lines.is_empty() {
+            match live_lines(&app, &job.asr, &audio) {
+                Ok(recognized) => lines = recognized,
+                Err(message) => {
+                    say("error", &message);
+                    return 1;
+                }
+            }
+        }
+        match diarize_recorded_audio(&app, &job.session_id, &job.runtime, &job.model, job.expected_speakers, &job.asr, &audio, &lines) {
+            Ok(transcript) => {
+                say("result", &serde_json::to_string(&transcript).unwrap_or_default());
+                0
+            }
+            Err(message) => {
+                say("error", &message);
+                1
+            }
         }
     }
 }

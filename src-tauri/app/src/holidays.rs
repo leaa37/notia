@@ -191,7 +191,7 @@ async fn fetch_list<T: serde::de::DeserializeOwned>(client: &reqwest::Client, ur
 
 /// One call to each endpoint for `year`.
 async fn fetch_year(year: i32) -> Result<Vec<Holiday>, ()> {
-    let client = reqwest::Client::builder().timeout(REQUEST_TIMEOUT).build().map_err(|_| ())?;
+    let client = crate::http_client::client_builder().timeout(REQUEST_TIMEOUT).build().map_err(|_| ())?;
     let national_url = format!("{API}/feriados/{year}");
     let bank_url = format!("{API}/feriados-bancarios/{year}");
     let national = match fetch_list::<NationalRow>(&client, &national_url).await? {

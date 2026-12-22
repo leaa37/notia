@@ -281,7 +281,7 @@ fn open_browser(app: &AppHandle, url: &str) -> Result<(), BackendError> {
 // ---------- Google's endpoints ----------
 
 fn http_client() -> Result<reqwest::Client, BackendError> {
-    reqwest::Client::builder().timeout(REQUEST_TIMEOUT).build().map_err(|_| unreachable_provider())
+    crate::http_client::client_builder().timeout(REQUEST_TIMEOUT).build().map_err(|_| unreachable_provider())
 }
 
 /// POSTs a form to Google's token endpoint and reads its JSON answer, also

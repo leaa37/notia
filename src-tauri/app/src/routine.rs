@@ -113,7 +113,7 @@ impl RoutineContext {
     }
 }
 
-fn open_connection(context: &RoutineContext, app: &crate::host::AppHandle) -> RoutineResult<Connection> {
+fn open_connection(context: &RoutineContext, app: &crate::host::AppHandle) -> RoutineResult<crate::database::LibraryConnection> {
     if !matches!(context.source.as_str(), "app" | "telegram") {
         return Err(RoutineCommandError::validation(
             "El origen de la operación de Rutina no es válido.",
@@ -142,7 +142,7 @@ fn open_connection(context: &RoutineContext, app: &crate::host::AppHandle) -> Ro
 fn open_library_connection(
     context: &RoutineContext,
     app: &crate::host::AppHandle,
-) -> Result<Connection, String> {
+) -> Result<crate::database::LibraryConnection, String> {
     let directory_uri = context
         .android_directory_uri
         .as_deref()
@@ -155,7 +155,7 @@ fn open_library_connection(
 fn open_library_connection(
     _context: &RoutineContext,
     _app: &crate::host::AppHandle,
-) -> Result<Connection, String> {
+) -> Result<crate::database::LibraryConnection, String> {
     Err("Rutina todavía no está disponible en iOS.".to_string())
 }
 
@@ -163,35 +163,11 @@ fn open_library_connection(
 fn open_library_connection(
     context: &RoutineContext,
     _app: &crate::host::AppHandle,
-) -> Result<Connection, String> {
+) -> Result<crate::database::LibraryConnection, String> {
     if context.library_path.trim().is_empty() {
         return Err("La librería es obligatoria.".to_string());
     }
     crate::database::open_library_connection(&context.library_path)
-}
-
-/// Android works on a cached copy of the database; writes must be copied
-/// back through SAF before they are reported as saved.
-fn sync_library_connection(context: &RoutineContext, app: &crate::host::AppHandle) -> RoutineResult<()> {
-    #[cfg(target_os = "android")]
-    {
-        let directory_uri = context
-            .android_directory_uri
-            .as_deref()
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| {
-                RoutineCommandError::storage(
-                    "La biblioteca perdió su URI SAF. Volvé a seleccionarla.",
-                )
-            })?;
-        crate::database::sync_mobile_library_connection(app, directory_uri)
-            .map_err(RoutineCommandError::storage)
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        let _ = (context, app);
-        Ok(())
-    }
 }
 
 pub fn local_today() -> NaiveDate {
@@ -594,7 +570,38 @@ pub fn resolve_task(
         ))?
         .query_map(params![owner, reference, routine_id], task_from_row)?
         .collect::<Result<Vec<_>, _>>()?;
-    single_match(matches, "tarea", reference, |task| task.id.clone())
+    if !matches.is_empty() {
+        return single_match(matches, "tarea", reference, |task| task.id.clone());
+    }
+    // Without accents or with part of the name («desayuno» → «Desayuno
+    // proteico»), when only one task fits; otherwise the names there are.
+    let candidates = connection
+        .prepare(&format!(
+            "SELECT {TASK_COLUMNS} FROM routine_tasks t
+             WHERE t.owner_user_id=?1 AND t.deleted_at {deleted_clause} AND (?2 IS NULL OR t.routine_id=?2)"
+        ))?
+        .query_map(params![owner, routine_id], task_from_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    let wanted = notia_backend_core::text_search::fold(reference);
+    let folded = |task: &TaskRecord| notia_backend_core::text_search::fold(&task.name);
+    let same = candidates.iter().filter(|task| folded(task) == wanted).cloned().collect::<Vec<_>>();
+    let close = if same.is_empty() {
+        candidates.iter().filter(|task| folded(task).contains(&wanted) || wanted.contains(&folded(task))).cloned().collect::<Vec<_>>()
+    } else {
+        same
+    };
+    if close.len() == 1 {
+        return Ok(close.into_iter().next().expect("one"));
+    }
+    let names = if close.is_empty() { &candidates } else { &close };
+    let listed = names.iter().take(15).map(|task| format!("«{}» ({})", task.name, task.id)).collect::<Vec<_>>().join(", ");
+    Err(RoutineCommandError::not_found(if listed.is_empty() {
+        format!("No existe la tarea «{reference}».")
+    } else if close.is_empty() {
+        format!("No existe la tarea «{reference}». Las tareas son: {listed}.")
+    } else {
+        format!("«{reference}» coincide con varias tareas; indicá cuál: {listed}.")
+    }))
 }
 
 fn single_match<T>(
@@ -1002,8 +1009,6 @@ pub fn with_transaction<T>(
     let value = work(&transaction, context.owner(), local_today())?;
     if commit {
         transaction.commit()?;
-        drop(connection);
-        sync_library_connection(context, app)?;
     }
     Ok(value)
 }
@@ -1014,16 +1019,12 @@ pub fn load_dashboard(
 ) -> RoutineResult<RoutineDashboard> {
     let connection = open_connection(context, app)?;
     let today = local_today();
-    let created = ensure_default_routine(&connection, context.owner())?;
+    ensure_default_routine(&connection, context.owner())?;
     let data = load_data(
         &connection,
         context.owner(),
         today - Duration::days(HISTORY_DAYS),
     )?;
-    drop(connection);
-    if created {
-        sync_library_connection(context, app)?;
-    }
     Ok(build_dashboard(&data, today))
 }
 

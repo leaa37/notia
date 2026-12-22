@@ -19,6 +19,7 @@ const MAX_REFRESH_INTERVAL_MS: u64 = 24 * 60 * 60 * 1000;
 const DEFAULT_CONTEXT_COLOR: &str = "#64748B";
 const MAX_LLAMACLOUD_API_KEY_CHARS: usize = 256;
 const MAX_TELEGRAM_TOKEN_CHARS: usize = 256;
+const AUTOMATIC_TASKS_KEY: &str = "automaticTasks";
 const MAX_CONTEXTS: usize = 200;
 
 /// Tag assigned to new notes and to documents without a context.
@@ -270,28 +271,13 @@ fn truncate_chars(value: &str, max: usize) -> String {
     value.chars().take(max).collect()
 }
 
-/// Provider preferences of the library: normalized provider settings (older
-/// files used `baseUrl` and `model`) and how Telegram shows progress.
+/// Provider preferences of the library: who answers (`provider`), the
+/// credential and the models of Ollama and of OpenCode Go (changing the
+/// provider keeps the other's), thinking and how Telegram shows progress.
 fn normalize_ai(value: &Value) -> Value {
-    let text = |keys: &[&str]| {
-        keys.iter()
-            .find_map(|key| value.get(*key).and_then(Value::as_str))
-            .unwrap_or_default()
-            .to_string()
-    };
-    let settings = crate::ai_settings::AiSettingsInput {
-        ollama_url: text(&["ollamaUrl", "baseUrl"]),
-        api_key: text(&["apiKey"]),
-        selected_model: text(&["selectedModel", "model"]),
-        image_model: text(&["imageModel"]),
-        thinking_enabled: value.get("thinkingEnabled").and_then(Value::as_bool) != Some(false),
-        thinking_level: match value.get("thinkingLevel").and_then(Value::as_str) {
-            Some("low") => crate::ai_settings::ThinkingLevel::Low,
-            Some("high") => crate::ai_settings::ThinkingLevel::High,
-            _ => crate::ai_settings::ThinkingLevel::Medium,
-        },
-    }
-    .normalize();
+    let settings = crate::ai_settings::AiSettingsInput::from_library(value);
+    let ollama = settings.normalize_for(crate::ai_settings::AiProvider::Ollama);
+    let opencode = settings.normalize_for(crate::ai_settings::AiProvider::OpenCode);
     let progress_mode = match value.get("progressMode").and_then(Value::as_str) {
         Some(mode @ ("minimal" | "standard" | "detailed" | "off")) => mode,
         _ => "minimal",
@@ -303,10 +289,15 @@ fn normalize_ai(value: &Value) -> Value {
         .map(|ids| ids.iter().filter_map(Value::as_str).collect::<Vec<_>>())
         .unwrap_or_default();
     json!({
-        "ollamaUrl": settings.ollama_url,
-        "apiKey": settings.api_key,
-        "selectedModel": settings.selected_model,
-        "imageModel": settings.image_model,
+        "provider": settings.provider().as_str(),
+        "ollamaUrl": ollama.ollama_url,
+        "apiKey": ollama.api_key,
+        "selectedModel": ollama.selected_model,
+        "imageModel": ollama.image_model,
+        "opencodeApiKey": opencode.api_key,
+        "opencodeModel": opencode.selected_model,
+        "opencodeImageModel": opencode.image_model,
+        "opencodeRoutingModel": opencode.routing_model,
         "thinkingEnabled": settings.thinking_enabled,
         "thinkingLevel": settings.thinking_level.as_str(),
         "progressMode": progress_mode,
@@ -314,6 +305,10 @@ fn normalize_ai(value: &Value) -> Value {
         "showReasoningSummary": enabled("showReasoningSummary"),
         "editProgressMessage": enabled("editProgressMessage"),
         "autoConfirmAreas": crate::auto_confirm::normalize_area_ids(&auto_confirm_ids),
+        "automaticTasks": value.get(AUTOMATIC_TASKS_KEY).and_then(Value::as_bool).unwrap_or(false),
+        "skipConfirmation": crate::tool_confirmations::normalize_skip_confirmation(
+            value.get(crate::tool_confirmations::SKIP_CONFIRMATION_KEY),
+        ),
     })
 }
 
@@ -336,6 +331,43 @@ fn normalize_telegram(value: &Value) -> Value {
 /// Whether the library's agent may write to the Owner by itself.
 pub fn autonomous_agent_enabled(config: &Value) -> bool {
     config.pointer("/telegram/autonomousAgent").and_then(Value::as_bool) != Some(false)
+}
+
+/// Whether a large request written in a chat may become an AI task by
+/// itself. Off unless the person turns it on in Configuración → IA.
+pub fn automatic_tasks_enabled(config: &Value) -> bool {
+    config.get("ia").and_then(|ia| ia.get(AUTOMATIC_TASKS_KEY)).and_then(Value::as_bool) == Some(true)
+}
+
+/// The AI credentials (Ollama's and OpenCode Go's), each with the marker the
+/// settings send to erase it on purpose.
+const AI_KEY_FIELDS: [(&str, &str); 2] = [("apiKey", "clearApiKey"), ("opencodeApiKey", "clearOpencodeApiKey")];
+
+/// An empty AI credential in a configuration about to be stored does not
+/// erase the stored one: a window that has not read the key yet (a copy
+/// that just synced, a library still opening) would otherwise wipe it, and
+/// a client's copy would wipe the host's. Only its marker (`clearApiKey` or
+/// `clearOpencodeApiKey: true`: the person emptied the field in the
+/// settings) erases it. The markers are always removed.
+pub fn keep_stored_ai_key(incoming: &mut Value, stored: Option<&Value>) {
+    let Some(ai) = incoming.get_mut("ia").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for (field, marker) in AI_KEY_FIELDS {
+        let clear = ai.remove(marker).and_then(|value| value.as_bool()) == Some(true);
+        let empty = ai.get(field).and_then(Value::as_str).is_none_or(|key| key.trim().is_empty());
+        if clear || !empty {
+            continue;
+        }
+        let stored_key = stored
+            .and_then(|stored| stored.get("ia"))
+            .and_then(|ia| ia.get(field))
+            .and_then(Value::as_str)
+            .filter(|key| !key.trim().is_empty());
+        if let Some(key) = stored_key {
+            ai.insert(field.into(), Value::String(key.to_string()));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -430,12 +462,12 @@ mod tests {
             "contextDefaultsVersion": 1,
             "taskManagerPublication": { "accessUsers": [{ "passwordHash": "x" }] },
             "llamacloud": { "apiKey": "   " },
-            "ia": { "apiKey": "clave", "selectedModel": "qwen3" },
+            "ia": { "opencodeApiKey": "clave", "opencodeModel": "glm-5.3" },
         }));
         let config = normalized.config.as_object().expect("object");
         assert!(!config.contains_key("taskManagerPublication"));
         assert!(!config.contains_key("llamacloud"));
-        assert_eq!(config["ia"]["apiKey"], "clave");
+        assert_eq!(config["ia"]["opencodeApiKey"], "clave");
     }
 
     #[test]
@@ -470,14 +502,40 @@ mod tests {
     }
 
     #[test]
-    fn ai_preferences_are_normalized_and_legacy_keys_are_read() {
+    fn ai_preferences_keep_both_providers_and_older_keys_are_read() {
         let normalized = normalize_library_config(&json!({
             "contextDefaultsVersion": 1,
-            "ia": { "baseUrl": " http://Host:11434/api ", "model": " qwen3 ", "thinkingLevel": "x", "showPlan": false },
+            "ia": {
+                "baseUrl": " http://Host:11434/api ",
+                "apiKey": " ollama ",
+                "model": " qwen3 ",
+                "opencodeApiKey": " oc ",
+                "opencodeModel": " glm-5.3 ",
+                "opencodeImageModel": " kimi-k3 ",
+                "thinkingLevel": "x",
+                "showPlan": false,
+                "skipConfirmation": ["create_task_ticket", "log_water", "read_library_document"]
+            },
         }));
         let ai = &normalized.config["ia"];
+        assert_eq!(ai["provider"], "ollama");
         assert_eq!(ai["ollamaUrl"], "http://host:11434");
+        assert_eq!(ai["apiKey"], "ollama");
         assert_eq!(ai["selectedModel"], "qwen3");
+        for old in ["baseUrl", "model"] {
+            assert!(ai.get(old).is_none(), "{old}");
+        }
+        assert_eq!(ai["opencodeApiKey"], "oc");
+        assert_eq!(ai["opencodeModel"], "glm-5.3");
+        assert_eq!(ai["opencodeImageModel"], "kimi-k3");
+        assert_eq!(ai["opencodeRoutingModel"], "");
+        // The everyday records have their own switch (`autoConfirmAreas`).
+        assert_eq!(ai["skipConfirmation"], json!(["create_task_ticket"]));
+        let other = normalize_library_config(&json!({
+            "contextDefaultsVersion": 1,
+            "ia": { "provider": "opencode", "apiKey": "ollama", "opencodeApiKey": "oc" },
+        }));
+        assert_eq!((&other.config["ia"]["provider"], &other.config["ia"]["apiKey"]), (&json!("opencode"), &json!("ollama")));
         assert_eq!(ai["thinkingLevel"], "medium");
         assert_eq!(ai["progressMode"], "minimal");
         assert_eq!(ai["showPlan"], false);
@@ -489,6 +547,8 @@ mod tests {
         }));
         assert_eq!(with_reader.config["ia"]["imageModel"], "gemma3");
         assert_eq!(ai["autoConfirmAreas"], json!([]));
+        assert_eq!(ai["automaticTasks"], false, "a chat stays a chat unless the person turns it on");
+        assert!(!automatic_tasks_enabled(&json!({})) && automatic_tasks_enabled(&json!({ "ia": { "automaticTasks": true } })));
         let records = normalize_library_config(&json!({
             "contextDefaultsVersion": 1,
             "ia": { "autoConfirmAreas": ["rutina", "finanzas", "salud", 3, "salud"] },
@@ -512,5 +572,44 @@ mod tests {
     fn rejects_oversized_or_invalid_text() {
         assert!(parse_library_config("{").is_err());
         assert!(parse_library_config(&" ".repeat(MAX_LIBRARY_CONFIG_BYTES + 1)).is_err());
+    }
+
+    #[test]
+    fn an_empty_ai_key_never_erases_the_stored_one_unless_asked() {
+        let stored = json!({ "ia": { "opencodeApiKey": "guardada", "opencodeModel": "glm-5.3" } });
+        let mut empty = json!({ "ia": { "opencodeApiKey": "", "opencodeModel": "otro" } });
+        keep_stored_ai_key(&mut empty, Some(&stored));
+        assert_eq!(empty["ia"]["opencodeApiKey"], "guardada");
+        assert_eq!(empty["ia"]["opencodeModel"], "otro");
+
+        let mut missing = json!({ "ia": { "opencodeModel": "otro" } });
+        keep_stored_ai_key(&mut missing, Some(&stored));
+        assert_eq!(missing["ia"]["opencodeApiKey"], "guardada");
+
+        let mut replaced = json!({ "ia": { "opencodeApiKey": "nueva" } });
+        keep_stored_ai_key(&mut replaced, Some(&stored));
+        assert_eq!(replaced["ia"]["opencodeApiKey"], "nueva");
+
+        let mut cleared = json!({ "ia": { "opencodeApiKey": "", "clearOpencodeApiKey": true } });
+        keep_stored_ai_key(&mut cleared, Some(&stored));
+        assert_eq!(cleared["ia"]["opencodeApiKey"], "");
+        assert!(cleared["ia"].get("clearOpencodeApiKey").is_none());
+
+        // The same for Ollama's key, without mixing them.
+        let both = json!({ "ia": { "apiKey": "de ollama", "opencodeApiKey": "de go" } });
+        let mut one = json!({ "ia": { "apiKey": "", "opencodeApiKey": "", "clearApiKey": true } });
+        keep_stored_ai_key(&mut one, Some(&both));
+        assert_eq!(one, json!({ "ia": { "apiKey": "", "opencodeApiKey": "de go" } }));
+        let mut unread = json!({ "ia": { "selectedModel": "qwen3" } });
+        keep_stored_ai_key(&mut unread, Some(&both));
+        assert_eq!(unread["ia"]["apiKey"], "de ollama");
+
+        let mut without_ai = json!({ "inkMath": {} });
+        keep_stored_ai_key(&mut without_ai, Some(&stored));
+        assert!(without_ai.get("ia").is_none());
+
+        let mut first = json!({ "ia": { "opencodeApiKey": "" } });
+        keep_stored_ai_key(&mut first, None);
+        assert_eq!(first["ia"]["opencodeApiKey"], "");
     }
 }

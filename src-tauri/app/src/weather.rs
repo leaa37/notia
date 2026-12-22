@@ -38,7 +38,7 @@ fn unreachable() -> BackendError {
 }
 
 async fn get_json(url: &str) -> Result<Value, BackendError> {
-    let client = reqwest::Client::builder().timeout(REQUEST_TIMEOUT).build().map_err(|_| unreachable())?;
+    let client = crate::http_client::client_builder().timeout(REQUEST_TIMEOUT).build().map_err(|_| unreachable())?;
     let response = client.get(url).header(reqwest::header::ACCEPT, "application/json").send().await.map_err(|_| unreachable())?;
     if !response.status().is_success() {
         return Err(unreachable());

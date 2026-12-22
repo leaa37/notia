@@ -68,6 +68,24 @@ pub(crate) async fn markdown_blocks_resolve(
         .map_err(|_| BackendError::new(BackendErrorCode::Internal, "No se pudieron leer los bloques de la nota.", true))?
 }
 
+/// The blocks of the note at `logical_path`, as the Owner edits it from a
+/// public space's site: targets stay logical paths, which the site serves.
+/// `payload` carries the editor's `source` and request.
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+pub(crate) fn resolve_logical(app: &AppHandle, library_id: &str, logical_path: &str, payload: &serde_json::Value) -> Result<BlockResolveResponse, BackendError> {
+    let source = payload.get("source").and_then(serde_json::Value::as_str).unwrap_or_default();
+    if source.len() > MAX_EXPORT_INPUT_BYTES {
+        return Err(BackendError::invalid_input("La nota es demasiado grande."));
+    }
+    let request: BlockResolveRequest =
+        serde_json::from_value(payload.clone()).map_err(|_| BackendError::invalid_input("La solicitud de bloques no es válida."))?;
+    let registry = app.state::<LibraryBindingRegistry>();
+    let picker = app.state::<AndroidDirectoryPickerState>();
+    let adapter = TauriFilesystemDocumentAdapter::for_library(registry.inner(), library_id, picker.inner())?;
+    let mut files = LibraryFiles::new(library_id, adapter, None);
+    Ok(resolve_blocks(&request, source, logical_path, &mut files))
+}
+
 fn resolve(app: &AppHandle, payload: MarkdownBlocksPayload) -> Result<BlockResolveResponse, BackendError> {
     if payload.source.len() > MAX_EXPORT_INPUT_BYTES {
         return Err(BackendError::invalid_input("La nota es demasiado grande."));

@@ -1,7 +1,9 @@
 //! What a host gives the copy of a «Con copia» client (`host_mirror`):
 //! the list of the library's files with their size and modification time,
-//! a consistent snapshot of the database, and writes and deletions of
-//! single files. Files are downloaded through `/api/file`.
+//! writes and deletions of single files, and the database row by row
+//! (`sync_outbox`): its rows for a first copy, its feed of changes and the
+//! changes a copy pushes. The database file itself never travels. Files are
+//! downloaded through `/api/file`.
 //!
 //! Only the files `mirror_sync::is_synced_path` accepts travel, and every
 //! path is checked to stay inside the library.
@@ -37,10 +39,27 @@ pub(crate) struct SyncManifest {
     pub(crate) files: Vec<SyncFile>,
     /// The database, when the library has one.
     pub(crate) database: Option<FileStamp>,
-    /// Id of the host's database (`row_sync`): the identity of the library
-    /// whatever id the catalog gives it.
+    /// Id of the host's database (`sync_outbox`): the identity of the
+    /// library whatever id the catalog gives it.
     #[serde(default)]
     pub(crate) database_id: Option<String>,
+    /// Where the host's journal of changed files is now: the copy sends it
+    /// back as `since` to get only what changed after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) revision: Option<FilesRevision>,
+    /// With `since` answered from the journal: the paths (files or
+    /// folders) that changed; `files` holds what is under them now, and
+    /// anything else under them is gone. `None`: `files` is everything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) scopes: Option<Vec<String>>,
+}
+
+/// A position of the host's journal of changed files (`sync_signal`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FilesRevision {
+    pub(crate) epoch: String,
+    pub(crate) revision: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -51,6 +70,9 @@ pub(crate) struct SyncLibraryPayload {
     /// services (`device_role`). Android sends none.
     #[serde(default)]
     device: Option<crate::backend::connection::DevicePower>,
+    /// The copy's last complete manifest: only what changed after it.
+    #[serde(default)]
+    since: Option<FilesRevision>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -69,38 +91,60 @@ pub(crate) struct SyncDeletePayload {
     path: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct DatabaseSnapshot {
-    pub(crate) content_base64: String,
-    pub(crate) modified_ms: i64,
-    /// The id of the host's database and the last change the snapshot
-    /// holds: the copy asks for the changes after it.
-    #[serde(default)]
-    pub(crate) database_id: Option<String>,
-    #[serde(default)]
-    pub(crate) seq: i64,
+pub(crate) struct SyncMovePayload {
+    library_id: String,
+    from: String,
+    to: String,
 }
 
 /// Most row changes in one request, either way.
 pub(crate) const MAX_ROW_CHANGES: usize = 500;
+/// Longest `clientId` a copy sends (its database makes 32 hex characters).
+const MAX_CLIENT_ID: usize = 64;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DatabaseSnapshotPayload {
+    library_id: String,
+    /// Where the previous page stopped; `None` for the first one.
+    #[serde(default)]
+    after: Option<crate::sync_outbox::SnapshotCursor>,
+}
+
+/// One page of the host's rows for a first copy.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DatabaseSnapshot {
+    #[serde(flatten)]
+    pub(crate) page: crate::sync_outbox::SnapshotPage,
+    /// The last change of the host's feed when this page was read: after the
+    /// first copy, the copy pulls the feed from the first page's cursor, so
+    /// a row changed while the pages travel comes again.
+    pub(crate) feed_cursor: i64,
+    pub(crate) database_id: Option<String>,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DatabaseChangesPayload {
     library_id: String,
     since: i64,
-    /// The host database the copy follows; another one needs a snapshot.
+    /// The host database the copy follows; another one needs a first copy.
     database_id: Option<String>,
+    /// The copy's database: its own changes are not sent back.
+    #[serde(default)]
+    client_id: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DatabaseChanges {
     #[serde(flatten)]
-    pub(crate) batch: crate::row_sync::ChangeBatch,
+    pub(crate) batch: crate::sync_outbox::FeedBatch,
     /// The copy follows another database, or a newer one than this host's:
-    /// it needs a snapshot.
+    /// it needs a first copy again.
     #[serde(default)]
     pub(crate) reset: bool,
 }
@@ -109,7 +153,19 @@ pub(crate) struct DatabaseChanges {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DatabasePushPayload {
     library_id: String,
-    changes: Vec<crate::row_sync::RowChange>,
+    client_id: String,
+    changes: Vec<crate::sync_outbox::OutboxEntry>,
+}
+
+/// What the host did with a pushed batch. `acknowledged` is the last outbox
+/// id of the batch: the copy purges its outbox up to it. Rows that could not
+/// be applied are confirmed too; sending them again would fail the same way.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DatabasePushReply {
+    #[serde(flatten)]
+    pub(crate) report: crate::sync_outbox::ApplyReport,
+    pub(crate) acknowledged: i64,
 }
 
 fn storage(message: &str) -> BackendError {
@@ -125,6 +181,13 @@ fn library_root(app: &AppHandle, library_id: &str) -> Result<PathBuf, BackendErr
             false,
         )),
     }
+}
+
+/// The folder of the library this host serves now (canonical).
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+pub(crate) fn served_root(app: &AppHandle) -> Option<PathBuf> {
+    let library = crate::library_catalog::selected_library(app)?;
+    library_root(app, &library.id).ok()
 }
 
 /// Size and modification time of a file.
@@ -234,13 +297,7 @@ pub(crate) fn delete_synced(root: &Path, target: &Path) -> Result<(), BackendErr
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err(storage("No se pudo borrar el archivo.")),
     }
-    let mut folder = target.parent().map(Path::to_path_buf);
-    while let Some(current) = folder {
-        if current == root || !current.starts_with(root) || std::fs::remove_dir(&current).is_err() {
-            break;
-        }
-        folder = current.parent().map(Path::to_path_buf);
-    }
+    prune_empty_folders(root, target.parent());
     Ok(())
 }
 
@@ -254,7 +311,59 @@ pub(crate) fn host_sync_manifest(app: &AppHandle, payload: SyncLibraryPayload) -
     let database_file = root.join(".notia").join("notia.db");
     let database = std::fs::metadata(&database_file).ok().map(|metadata| stamp_of(&metadata));
     let database_id = database.is_some().then(|| stored_database_id(&database_file)).flatten();
-    Ok(SyncManifest { root: plain_root(&root), files: synced_files(&root)?, database, database_id })
+    // Taken before listing: what changes while listing comes next time.
+    let (revision, changed) = journal(&root, payload.since.as_ref());
+    let (files, scopes) = match changed {
+        Some(scopes) => {
+            let mut files = Vec::new();
+            for scope in &scopes {
+                files_under(&root, scope, &mut files)?;
+            }
+            files.sort_by(|left, right| left.path.cmp(&right.path));
+            (files, Some(scopes))
+        }
+        None => (synced_files(&root)?, None),
+    };
+    Ok(SyncManifest { root: plain_root(&root), files, database, database_id, revision, scopes })
+}
+
+/// The journal of changed files of `root` (watched from the first call),
+/// and what changed after `since` when the journal can tell.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn journal(root: &Path, since: Option<&FilesRevision>) -> (Option<FilesRevision>, Option<Vec<String>>) {
+    crate::sync_signal::watch_folder(root, || false);
+    let revision = crate::sync_signal::journal_position(root).map(|(epoch, revision)| FilesRevision { epoch, revision });
+    let changed = since
+        .and_then(|since| crate::sync_signal::changed_since(root, &since.epoch, since.revision))
+        .map(|paths| paths.into_iter().collect());
+    (revision, changed)
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn journal(_root: &Path, _since: Option<&FilesRevision>) -> (Option<FilesRevision>, Option<Vec<String>>) {
+    (None, None)
+}
+
+/// The synced files at `scope` (a file, or every file under a folder).
+pub(crate) fn files_under(root: &Path, scope: &str, files: &mut Vec<SyncFile>) -> Result<(), BackendError> {
+    if LogicalPathDto::new(scope).is_err() {
+        return Ok(());
+    }
+    let target = root.join(scope);
+    let Ok(metadata) = std::fs::symlink_metadata(&target) else {
+        return Ok(());
+    };
+    if metadata.file_type().is_symlink() {
+        return Ok(());
+    }
+    if metadata.is_dir() {
+        let depth = scope.split('/').count();
+        return walk(&target, scope, depth, files);
+    }
+    if is_synced_path(scope) {
+        files.push(SyncFile { path: scope.to_string(), stamp: stamp_of(&metadata) });
+    }
+    Ok(())
 }
 
 /// The id the database already carries, read as it is (no migration): a
@@ -262,7 +371,7 @@ pub(crate) fn host_sync_manifest(app: &AppHandle, payload: SyncLibraryPayload) -
 fn stored_database_id(database_file: &Path) -> Option<String> {
     let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let connection = rusqlite::Connection::open_with_flags(database_file, flags).ok()?;
-    crate::row_sync::database_id(&connection).ok().flatten()
+    crate::sync_outbox::database_id(&connection).ok().flatten()
 }
 
 /// The root as clients join paths to it: a Windows canonical path loses
@@ -275,87 +384,82 @@ fn plain_root(root: &Path) -> String {
     }
 }
 
-/// The host's database, migrated (with its log of row changes).
+/// The host's database, migrated (with its outbox).
 #[cfg(any(target_os = "android", target_os = "ios"))]
 fn host_database(_root: &Path) -> Result<rusqlite::Connection, BackendError> {
     Err(BackendError::new(BackendErrorCode::Unsupported, "Solo un host de Windows o Linux comparte su biblioteca.", false))
 }
 
-/// The host's database, migrated (with its log of row changes).
+/// The host's database, migrated (with its outbox).
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn host_database(root: &Path) -> Result<rusqlite::Connection, BackendError> {
-    let connection = crate::database::open_library_connection(&root.to_string_lossy()).map_err(|message| storage(&message))?;
-    connection
-        .busy_timeout(std::time::Duration::from_secs(10))
-        .map_err(|_| storage("No se pudo abrir la base de datos."))?;
-    Ok(connection)
+fn host_database(root: &Path) -> Result<crate::database::LibraryConnection, BackendError> {
+    crate::database::open_library_connection(&root.to_string_lossy()).map_err(|message| storage(&message))
 }
 
 fn database_error(_: rusqlite::Error) -> BackendError {
     storage("No se pudo leer o escribir la base de datos de la biblioteca.")
 }
 
-/// A consistent copy of the database (`VACUUM INTO`), even while the host
-/// writes it. Its log has nothing pending: none of it changed on the copy.
-pub(crate) fn host_sync_database(app: &AppHandle, payload: SyncLibraryPayload) -> Result<Option<DatabaseSnapshot>, BackendError> {
+/// One page of the host's rows, for a copy that builds its database
+/// (`sync_outbox::snapshot_page`).
+pub(crate) fn host_sync_database_snapshot(app: &AppHandle, payload: DatabaseSnapshotPayload) -> Result<Option<DatabaseSnapshot>, BackendError> {
     let root = library_root(app, &payload.library_id)?;
-    let database = root.join(".notia").join("notia.db");
-    let Ok(metadata) = std::fs::metadata(&database) else {
+    if !root.join(".notia").join("notia.db").is_file() {
         return Ok(None);
-    };
-    let directory = app
-        .path()
-        .app_data_dir()
-        .map_err(|_| storage("No se encontró la carpeta de datos."))?
-        .join("host-server");
-    std::fs::create_dir_all(&directory).map_err(|_| storage("No se pudo preparar la copia de la base de datos."))?;
-    let snapshot = directory.join(format!("snapshot-{}.db", uuid::Uuid::new_v4()));
-    let copied = host_database(&root).and_then(|connection| {
-        connection.execute("VACUUM INTO ?1", [snapshot.to_string_lossy().as_ref()]).map_err(database_error)?;
-        drop(connection);
-        let copy = rusqlite::Connection::open(&snapshot).map_err(database_error)?;
-        crate::row_sync::clear_pending(&copy).map_err(database_error)?;
-        let database_id = crate::row_sync::database_id(&copy).map_err(database_error)?;
-        let seq = crate::row_sync::last_seq(&copy).map_err(database_error)?;
-        drop(copy);
-        let bytes = std::fs::read(&snapshot).map_err(|_| storage("No se pudo copiar la base de datos."))?;
-        Ok((bytes, database_id, seq))
-    });
-    let _ = std::fs::remove_file(&snapshot);
-    let (bytes, database_id, seq) = copied.map_err(|error| {
-        log::error!("[notia:host] the database snapshot failed: {}", error.message);
-        storage("No se pudo copiar la base de datos.")
-    })?;
-    Ok(Some(DatabaseSnapshot {
-        content_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
-        modified_ms: stamp_of(&metadata).modified_ms,
-        database_id,
-        seq,
-    }))
+    }
+    let connection = host_database(&root)?;
+    let feed_cursor = crate::sync_outbox::last_id(&connection).map_err(database_error)?;
+    let page = crate::sync_outbox::snapshot_page(&connection, payload.after.as_ref(), MAX_ROW_CHANGES).map_err(database_error)?;
+    let database_id = crate::sync_outbox::database_id(&connection).map_err(database_error)?;
+    Ok(Some(DatabaseSnapshot { page, feed_cursor, database_id }))
 }
 
-/// The rows that changed on the host after `since` (`row_sync`).
+/// The changes of the host's feed after `since`, without the copy's own.
 pub(crate) fn host_sync_database_changes(app: &AppHandle, payload: DatabaseChangesPayload) -> Result<DatabaseChanges, BackendError> {
+    let client_id = payload.client_id.as_deref().map(checked_client_id).transpose()?;
     let root = library_root(app, &payload.library_id)?;
     let connection = host_database(&root)?;
-    let database_id = crate::row_sync::database_id(&connection).map_err(database_error)?;
-    let last = crate::row_sync::last_seq(&connection).map_err(database_error)?;
+    let database_id = crate::sync_outbox::database_id(&connection).map_err(database_error)?;
+    let last = crate::sync_outbox::last_id(&connection).map_err(database_error)?;
     if payload.database_id.is_none() || payload.database_id != database_id || payload.since > last {
         return Ok(DatabaseChanges { reset: true, ..DatabaseChanges::default() });
     }
-    let batch = crate::row_sync::changes_since(&connection, payload.since, MAX_ROW_CHANGES).map_err(database_error)?;
+    let batch = crate::sync_outbox::feed_since(&connection, payload.since, MAX_ROW_CHANGES, client_id).map_err(database_error)?;
     Ok(DatabaseChanges { batch, reset: false })
 }
 
-/// The rows a copy changed while it had no connection: the newest change
-/// of each row wins (`row_sync`).
-pub(crate) fn host_sync_database_push(app: &AppHandle, payload: DatabasePushPayload) -> Result<crate::row_sync::ApplyReport, BackendError> {
+/// The changes a copy made: the newest change of each row wins, and what is
+/// applied enters the host's feed for the other copies.
+pub(crate) fn host_sync_database_push(app: &AppHandle, payload: DatabasePushPayload) -> Result<DatabasePushReply, BackendError> {
     if payload.changes.len() > MAX_ROW_CHANGES {
         return Err(BackendError::invalid_input("Demasiados cambios de la base en un solo pedido."));
     }
+    let client_id = checked_client_id(&payload.client_id)?;
+    // Each change is recorded as the copy's: an entry claiming another
+    // origin is refused.
+    if payload.changes.iter().any(|change| change.client_id != client_id) {
+        return Err(BackendError::invalid_input("Los cambios no corresponden a la copia que los envía."));
+    }
     let root = library_root(app, &payload.library_id)?;
     let connection = host_database(&root)?;
-    crate::row_sync::apply_changes(&connection, &payload.changes).map_err(database_error)
+    let report = crate::sync_outbox::apply_remote(&connection, &payload.changes, true).map_err(database_error)?;
+    let acknowledged = payload.changes.iter().map(|change| change.id).max().unwrap_or_default();
+    // The host's own window shows what a copy changed.
+    if report.applied > 0 {
+        crate::host_mirror::announce_tables(app, &report.tables);
+        crate::sync_signal::note_change();
+    }
+    Ok(DatabasePushReply { report, acknowledged })
+}
+
+/// The id of a copy's database, as it may travel.
+fn checked_client_id(client_id: &str) -> Result<&str, BackendError> {
+    let valid = !client_id.is_empty() && client_id.len() <= MAX_CLIENT_ID && client_id.chars().all(|character| character.is_ascii_alphanumeric());
+    if valid {
+        Ok(client_id)
+    } else {
+        Err(BackendError::invalid_input("La copia no se identificó correctamente."))
+    }
 }
 
 pub(crate) fn host_sync_write(app: &AppHandle, payload: SyncWritePayload) -> Result<SyncFile, BackendError> {
@@ -375,13 +479,130 @@ pub(crate) fn host_sync_write(app: &AppHandle, payload: SyncWritePayload) -> Res
         return Ok(SyncFile { path: payload.path, stamp: stamp_of(&metadata) });
     }
     let stamp = write_synced(&target, &bytes, payload.modified_ms)?;
+    announce_file(app, &root, &payload.path);
     Ok(SyncFile { path: payload.path, stamp })
+}
+
+/// Largest file a copy uploads as it is (`PUT /api/sync/upload`).
+pub(crate) const MAX_SYNC_STREAM_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Largest configuration read whole to merge it.
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
+
+/// A file a copy uploads as it is, without base64 and without loading it
+/// whole: the body (`length` bytes, starting with `first`) goes to a
+/// temporary file next to the target, which then takes its place. The
+/// configuration goes through `merge_client_config`, as in `host_sync_write`.
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+pub(crate) fn host_sync_upload(
+    app: &AppHandle,
+    library_id: &str,
+    path: &str,
+    modified_ms: i64,
+    length: u64,
+    first: &[u8],
+    rest: &mut dyn std::io::Read,
+) -> Result<SyncFile, BackendError> {
+    use std::io::{Read, Write};
+    if length > MAX_SYNC_STREAM_BYTES {
+        return Err(BackendError::invalid_input("El archivo supera el tamaño que se sincroniza."));
+    }
+    let root = library_root(app, library_id)?;
+    let target = synced_target(&root, path)?;
+    let mut body = first.chain(rest).take(length);
+    if path == crate::backend::library_config::LIBRARY_CONFIG_LOGICAL_PATH {
+        if length > MAX_CONFIG_BYTES {
+            return Err(BackendError::invalid_input("La configuración es demasiado grande."));
+        }
+        let mut text = String::new();
+        body.read_to_string(&mut text).map_err(|_| BackendError::invalid_input("La configuración no es texto válido."))?;
+        crate::library_config::merge_client_config(app, library_id, &text)?;
+        let metadata = std::fs::metadata(&target).map_err(|_| storage("No se pudo leer la configuración."))?;
+        return Ok(SyncFile { path: path.to_string(), stamp: stamp_of(&metadata) });
+    }
+    let parent = target.parent().ok_or_else(|| storage("No se pudo resolver la carpeta."))?;
+    std::fs::create_dir_all(parent).map_err(|_| storage("No se pudo crear la carpeta."))?;
+    let temporary = parent.join(format!(".notia-sync-{}.tmp", uuid::Uuid::new_v4()));
+    let written = (|| -> Result<(), BackendError> {
+        let mut file = std::fs::File::create(&temporary).map_err(|_| storage("No se pudo guardar el archivo."))?;
+        let copied = std::io::copy(&mut body, &mut file).map_err(|_| storage("Se cortó la subida del archivo."))?;
+        if copied != length {
+            return Err(storage("Se cortó la subida del archivo."));
+        }
+        file.flush().map_err(|_| storage("No se pudo guardar el archivo."))?;
+        if let Ok(time) = u64::try_from(modified_ms).map(|ms| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms)) {
+            let _ = file.set_modified(time);
+        }
+        Ok(())
+    })();
+    if let Err(error) = written.and_then(|()| std::fs::rename(&temporary, &target).map_err(|_| storage("No se pudo guardar el archivo."))) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error);
+    }
+    announce_file(app, &root, path);
+    let metadata = std::fs::metadata(&target).map_err(|_| storage("No se pudo leer el archivo."))?;
+    Ok(SyncFile { path: path.to_string(), stamp: stamp_of(&metadata) })
 }
 
 pub(crate) fn host_sync_delete(app: &AppHandle, payload: SyncDeletePayload) -> Result<(), BackendError> {
     let root = library_root(app, &payload.library_id)?;
     let target = synced_target(&root, &payload.path)?;
-    delete_synced(&root, &target)
+    delete_synced(&root, &target)?;
+    announce_file(app, &root, &payload.path);
+    Ok(())
+}
+
+/// A copy renamed or moved a file: the host renames its own, keeping what
+/// the host changed in it meanwhile (the next sync brings that change to
+/// the new path), instead of a deletion and a new file that would leave
+/// the old one back when the host had edited it.
+pub(crate) fn host_sync_move(app: &AppHandle, payload: SyncMovePayload) -> Result<SyncFile, BackendError> {
+    let root = library_root(app, &payload.library_id)?;
+    let config = crate::backend::library_config::LIBRARY_CONFIG_LOGICAL_PATH;
+    if payload.from == config || payload.to == config {
+        return Err(BackendError::invalid_input("La configuración de la biblioteca no se mueve."));
+    }
+    let from = synced_target(&root, &payload.from)?;
+    let to = synced_target(&root, &payload.to)?;
+    if !from.is_file() {
+        return Err(BackendError::new(BackendErrorCode::NotFound, "El archivo ya no está en el host.", false));
+    }
+    if to.exists() {
+        return Err(BackendError::new(BackendErrorCode::Conflict, "Ya hay un archivo con ese nombre en el host.", false));
+    }
+    let parent = to.parent().ok_or_else(|| storage("No se pudo resolver la carpeta."))?;
+    std::fs::create_dir_all(parent).map_err(|_| storage("No se pudo crear la carpeta."))?;
+    std::fs::rename(&from, &to).map_err(|_| storage("No se pudo mover el archivo."))?;
+    prune_empty_folders(&root, from.parent());
+    announce_file(app, &root, &payload.from);
+    announce_file(app, &root, &payload.to);
+    let metadata = std::fs::metadata(&to).map_err(|_| storage("No se pudo leer el archivo."))?;
+    Ok(SyncFile { path: payload.to, stamp: stamp_of(&metadata) })
+}
+
+/// Removes the folders left empty from `folder` up to `root`.
+fn prune_empty_folders(root: &Path, folder: Option<&Path>) {
+    let mut folder = folder.map(Path::to_path_buf);
+    while let Some(current) = folder {
+        if current == root || !current.starts_with(root) || std::fs::remove_dir(&current).is_err() {
+            break;
+        }
+        folder = current.parent().map(Path::to_path_buf);
+    }
+}
+
+/// The host's window and the other copies learn that a copy changed a file.
+fn announce_file(app: &AppHandle, root: &Path, path: &str) {
+    use crate::host::Emitter;
+    let _ = app.emit(crate::filesystem::watch::LIBRARY_TREE_CHANGED_EVENT, serde_json::Value::Null);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    crate::sync_signal::note_file_change(root, path);
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (root, path);
+        crate::sync_signal::note_change();
+    }
 }
 
 #[cfg(test)]

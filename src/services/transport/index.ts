@@ -19,9 +19,48 @@ export function installBackendTransport(next: BackendTransport): void {
   transport = next
 }
 
+/** How long a read waits for the backend before the view shows an error. */
+export const READ_TIMEOUT_MS = 30_000
+
+/**
+ * Commands that only read (views, dashboards, lists, states). Their timeout
+ * is safe: retrying a read changes nothing. Writes, transfers, the
+ * assistant, voice and pickers wait as long as the backend works.
+ */
+const READ_COMMAND =
+  /(?:^|_)(?:view|dashboard|status|list|lists|get|read|catalog|overview|movements|products|history|snapshot|search|grid|detail|settings|preferences|targets|suggestions|runs|thinking|report|capabilities|chats)(?:_|$)/
+
+export function isReadCommand(command: string): boolean {
+  return READ_COMMAND.test(command)
+}
+
+/** Rejection of a read that did not answer in time (a backend error). */
+export function timeoutError(command: string) {
+  return {
+    code: 'timeout',
+    message: 'Notia tardó demasiado en responder. Probá de nuevo.',
+    retryable: true,
+    command,
+  }
+}
+
 /** Runs a backend command and resolves with its result or rejects with its error. */
 export function callBackend<T = unknown>(command: string, args?: Record<string, unknown>): Promise<T> {
-  return transport.call<T>(command, args)
+  const call = transport.call<T>(command, args)
+  if (!isReadCommand(command)) return call
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(timeoutError(command)), READ_TIMEOUT_MS)
+    call.then(
+      (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      (error: unknown) => {
+        clearTimeout(timer)
+        reject(error)
+      },
+    )
+  })
 }
 
 /** Listens to a backend event; resolves with the function that stops listening. */

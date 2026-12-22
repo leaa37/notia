@@ -105,6 +105,18 @@ pub fn workspace_logical_path(path: &str, library_root: Option<&str>) -> Option<
     LogicalPathDto::new(relative.trim_start_matches("./").trim_start_matches('/')).ok()
 }
 
+/// The only document among `hits` whose file is named `file_name`
+/// (ignoring case), for an active tab whose path is not one of the
+/// library; `None` when no document or more than one has that name.
+pub fn only_named(hits: &[DocumentSearchHit], file_name: &str) -> Option<LogicalPathDto> {
+    let wanted = file_name.trim().to_lowercase();
+    let mut named = hits
+        .iter()
+        .filter(|hit| hit.logical_path.as_str().rsplit('/').next().is_some_and(|name| name.to_lowercase() == wanted));
+    let first = named.next()?;
+    named.next().is_none().then(|| first.logical_path.clone())
+}
+
 /// The content a whole-document replacement writes, and what happened to
 /// the document's frontmatter: `kept` when the new content brings none
 /// (its context, tags and links stay, only the body changes), `replaced`
@@ -1560,7 +1572,7 @@ impl RecoverableAtomicWritePort for InMemoryLibrary {
 }
 
 /// Largest revision: revisions travel as JSON numbers through the model's
-/// provider (Ollama reads tool arguments as `float64`) and JavaScript, which
+/// provider (models read tool arguments as `float64`) and JavaScript, which
 /// round larger integers, and a rounded revision never matches again.
 pub const MAX_DOCUMENT_REVISION: u64 = (1 << 53) - 1;
 
@@ -1995,6 +2007,22 @@ mod tests {
         assert_eq!(workspace_logical_path(r"Notas\Plan.md", Some(r"\\?\C:\Users\gabmi\Documents\notia\gaia")).map(|path| path.as_str().to_string()).as_deref(), Some("Notas/Plan.md"));
         assert_eq!(logical(r"D:\Otra\Plan.md"), None, "outside the library");
         assert_eq!(logical("content://com.android.externalstorage.documents/tree/x"), None);
+    }
+
+    #[test]
+    fn an_active_tab_outside_the_library_paths_is_found_by_its_only_file_name() {
+        let hit = |path: &str| DocumentSearchHit {
+            document_id: path.into(),
+            title: path.into(),
+            logical_path: LogicalPathDto::new(path).expect("path"),
+            kind: DocumentKind::Markdown,
+            score: 1,
+            revision: 1,
+        };
+        let hits = [hit("Notas/anotaciones.md"), hit("Notas/anotaciones viejas.md")];
+        assert_eq!(only_named(&hits, "Anotaciones.md").map(|path| path.as_str().to_string()).as_deref(), Some("Notas/anotaciones.md"));
+        assert_eq!(only_named(&[hit("A/plan.md"), hit("B/plan.md")], "plan.md"), None, "two with the name");
+        assert_eq!(only_named(&hits, "otra.md"), None);
     }
 
     #[test]

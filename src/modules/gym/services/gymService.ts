@@ -1,3 +1,4 @@
+import { subscribeToSyncedTables } from '../../../services/sync/syncedDataEvents'
 import { callBackend, subscribeBackend, type Unsubscribe } from '../../../services/transport'
 import type { NotiaLibrary } from '../../../types/notia'
 import type {
@@ -67,12 +68,17 @@ export function getBody(library: NotiaLibrary): Promise<BodyView> {
 }
 
 /** Avisa los cambios de esta biblioteca, con la marca de la vista que los pidió. */
-export function subscribeToGym(library: NotiaLibrary, listener: (origin: string | null) => void): Promise<Unsubscribe> {
-  return subscribeBackend(GYM_CHANGED_EVENT, (payload: unknown) => {
-    if (!payload || typeof payload !== 'object') return
-    const event = payload as Partial<GymChangedEvent>
-    if (event.libraryId === library.id) listener(typeof event.origin === 'string' ? event.origin : null)
-  })
+export async function subscribeToGym(library: NotiaLibrary, listener: (origin: string | null) => void): Promise<Unsubscribe> {
+  const stops = await Promise.all([
+    subscribeBackend(GYM_CHANGED_EVENT, (payload: unknown) => {
+      if (!payload || typeof payload !== 'object') return
+      const event = payload as Partial<GymChangedEvent>
+      if (event.libraryId === library.id) listener(typeof event.origin === 'string' ? event.origin : null)
+    }),
+    // A session or routine that arrived from the host (or another device).
+    subscribeToSyncedTables(['gym_'], () => listener(null)),
+  ])
+  return () => stops.forEach((stop) => stop())
 }
 
 export function asGymError(reason: unknown): GymError {

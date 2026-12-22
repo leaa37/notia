@@ -1,7 +1,8 @@
 //! The autonomous agent's clock. Every minute, for the selected library,
-//! `thoughts.md`, `biography.md`, `talk.md`, `people.md` and `improve.md`
+//! `thoughts.md`, `biography.md`, `talk.md`, `people.md`, `words.md` and `improve.md`
 //! are created again when they are missing (a new `people.md` is filled with the people
-//! the memory and the biography name), and once a day the agent files are reviewed (format
+//! the memory and the biography name, a new `words.md` with the corrections the
+//! memory or the rules hold), and once a day the agent files are reviewed (format
 //! repaired, duplicates merged, sizes kept; see
 //! `agent_knowledge::review_agent_files`). When the library's Telegram bot
 //! runs on this device with the autonomous agent on, the Gmail accounts
@@ -42,13 +43,10 @@ pub(crate) fn init() -> crate::host::plugin::TauriPlugin<crate::host::Wry> {
     crate::host::plugin::Builder::new("agent-autonomy")
         .setup(|app, _api| {
             let app = app.clone();
-            let _ = std::thread::Builder::new().name("notia-agent-autonomy".into()).spawn(move || {
-                std::thread::sleep(FIRST_TICK_DELAY);
-                let mut clock = Clock::default();
-                loop {
-                    tick(&app, &mut clock);
-                    std::thread::sleep(TICK);
-                }
+            let clock = std::sync::Mutex::new(Clock::default());
+            crate::host::async_runtime::every("agent-autonomy", FIRST_TICK_DELAY, TICK, move || {
+                let mut clock = clock.lock().unwrap_or_else(|error| error.into_inner());
+                tick(&app, &mut clock);
             });
             Ok(())
         })
@@ -103,8 +101,11 @@ fn tick(app: &AppHandle, clock: &mut Clock) {
         Ok(written) => {
             clock.files_failing = false;
             // A new `people.md` starts with the people the memory and the
-            // biography already name.
-            if written.contains(&crate::backend::agent_workspace::PEOPLE_PATH) {
+            // biography already name, a new `words.md` with the corrections
+            // already kept elsewhere.
+            if written.iter().any(|path| {
+                [crate::backend::agent_workspace::PEOPLE_PATH, crate::backend::agent_workspace::WORDS_PATH].contains(path)
+            }) {
                 crate::agent_knowledge::schedule_organization(app, &library.id);
             }
         }

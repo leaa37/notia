@@ -19,13 +19,14 @@ use super::change::GymMutation;
 
 pub const GYM_READ_TOOLS: [&str; 6] =
     ["get_gym_summary", "get_gym_routine", "search_gym_exercises", "get_gym_exercise", "list_gym_equipment", "list_gym_workouts"];
-pub const GYM_WRITE_TOOLS: [&str; 10] = [
+pub const GYM_WRITE_TOOLS: [&str; 11] = [
     "save_gym_routine",
     "delete_gym_routine",
     "set_gym_equipment",
     "control_gym_session",
     "log_gym_workout",
     "delete_gym_workout",
+    "update_gym_workout",
     "save_gym_exercise",
     "delete_gym_exercise",
     "save_gym_equipment",
@@ -153,10 +154,17 @@ fn day_index(value: &str) -> Option<u8> {
 /// Una rutina por id o por nombre.
 pub fn resolve_routine<'a>(data: &'a GymData, reference: &str) -> GymResult<&'a Routine> {
     let folded = fold(reference.trim());
+    // A short name («Torso B») is the routine whose name holds it, when only
+    // one does.
+    let partial = || {
+        let mut holding = data.routines.iter().filter(|routine| !folded.is_empty() && fold(&routine.name).contains(&folded));
+        holding.next().filter(|_| holding.next().is_none())
+    };
     data.routines
         .iter()
         .find(|routine| routine.id == reference.trim())
         .or_else(|| data.routines.iter().find(|routine| fold(&routine.name) == folded))
+        .or_else(partial)
         .ok_or_else(|| {
             let names = data.routines.iter().map(|routine| format!("«{}»", routine.name)).collect::<Vec<_>>();
             GymError::not_found(if names.is_empty() {
@@ -171,15 +179,26 @@ pub fn resolve_routine<'a>(data: &'a GymData, reference: &str) -> GymResult<&'a 
 pub fn resolve_exercise<'a>(catalog: &'a Catalog, reference: &str) -> GymResult<&'a Exercise> {
     let reference = reference.trim();
     let folded = fold(reference);
+    // A shortened id («ab_wheel» for «ab_wheel_rollout») is the exercise it
+    // starts, when only one starts with it.
+    let id_prefix = || {
+        let mut starting = catalog.exercises.iter().filter(|exercise| !reference.is_empty() && exercise.id.starts_with(reference));
+        starting.next().filter(|_| starting.next().is_none())
+    };
     catalog
         .exercise(reference)
         .or_else(|| catalog.exercises.iter().find(|exercise| fold(&exercise.name) == folded))
         .or_else(|| catalog.exercises.iter().find(|exercise| exercise.aliases.iter().any(|alias| fold(alias) == folded)))
+        .or_else(id_prefix)
         .ok_or_else(|| {
             let close = catalog
                 .exercises
                 .iter()
-                .filter(|exercise| fold(&exercise.name).contains(&folded) || exercise.aliases.iter().any(|alias| fold(alias).contains(&folded)))
+                .filter(|exercise| {
+                    fold(&exercise.name).contains(&folded)
+                        || exercise.id.contains(reference)
+                        || exercise.aliases.iter().any(|alias| fold(alias).contains(&folded))
+                })
                 .take(6)
                 .map(|exercise| format!("«{}» ({})", exercise.name, exercise.id))
                 .collect::<Vec<_>>();
@@ -356,19 +375,84 @@ fn session_action(arguments: &Value, data: &GymData, catalog: &Catalog) -> GymRe
     })
 }
 
+/// For the exercises a routine change adds, where they already are and
+/// what was lifted last time, so the starting weight has a basis; `None`
+/// when it adds none.
+fn weight_references(data: &GymData, catalog: &Catalog, routine_id: Option<&str>, items: &[super::change::ItemInput]) -> Option<String> {
+    let before = routine_id.and_then(|id| data.routine(id));
+    let added = items
+        .iter()
+        .filter(|item| !before.is_some_and(|routine| routine.items.iter().any(|existing| existing.exercise == item.exercise_id)))
+        .collect::<Vec<_>>();
+    if added.is_empty() {
+        return None;
+    }
+    let lines = added
+        .iter()
+        .filter_map(|item| {
+            let timed = catalog.exercise(&item.exercise_id).is_some_and(|exercise| exercise.tracking.timed());
+            let mut found = data
+                .routines
+                .iter()
+                .filter(|routine| Some(routine.id.as_str()) != routine_id)
+                .filter_map(|routine| routine.items.iter().find(|existing| existing.exercise == item.exercise_id).map(|existing| (routine, existing)))
+                .map(|(routine, existing)| format!("en «{}» {}", routine.name, sets_text(&existing.sets, timed)))
+                .collect::<Vec<_>>();
+            let last = data
+                .workouts
+                .iter()
+                .filter_map(|workout| workout.exercises.iter().find(|done| done.exercise == item.exercise_id).map(|done| (workout, done)))
+                .max_by(|left, right| left.0.date.cmp(&right.0.date).then(left.0.ended_ms.cmp(&right.0.ended_ms)));
+            if let Some((workout, done)) = last {
+                found.push(format!("la última vez ({}) {}", workout.date, sets_text(&done.sets, timed)));
+            }
+            let weighted = catalog.exercise(&item.exercise_id).is_some_and(|exercise| exercise.tracking.weighted() && !timed);
+            // Only the weight needs a basis: a bodyweight exercise says nothing.
+            match (found.is_empty(), weighted) {
+                (false, true) => Some(format!("«{}»: {}", exercise_name_of(catalog, &item.exercise_id), found.join("; "))),
+                (true, true) => Some(format!("«{}»: nunca lo hizo, sin peso anterior", exercise_name_of(catalog, &item.exercise_id))),
+                (_, false) => None,
+            }
+        })
+        .collect::<Vec<_>>();
+    (!lines.is_empty()).then(|| format!("Referencias de peso de los ejercicios nuevos: {}.", lines.join(". ")))
+}
+
+fn exercise_name_of(catalog: &Catalog, id: &str) -> String {
+    catalog.exercise(id).map(|exercise| exercise.name.clone()).unwrap_or_else(|| id.to_string())
+}
+
+/// The exercises of a workout as the model wrote them, with their sets.
+fn workout_exercises(list: &[Value], catalog: &Catalog) -> GymResult<Vec<WorkoutExercise>> {
+    list.iter()
+        .map(|entry| {
+            let reference = text(entry, "exercise").ok_or_else(|| invalid("Cada ejercicio necesita exercise (id o nombre)."))?;
+            let exercise = resolve_exercise(catalog, &reference)?;
+            let sets = sets_argument(entry)?.ok_or_else(|| invalid(format!("Faltan las series de {}.", exercise.name)))?;
+            Ok(WorkoutExercise { exercise: exercise.id.clone(), sets })
+        })
+        .collect()
+}
+
+/// The workout of the history `workout` names: its id, or its date when
+/// that day has only one.
+fn find_workout<'a>(data: &'a GymData, arguments: &Value) -> GymResult<&'a super::Workout> {
+    let reference = text(arguments, "workout").ok_or_else(|| invalid("Falta workout (su id de list_gym_workouts)."))?;
+    data.workouts
+        .iter()
+        .find(|workout| workout.id == reference)
+        .or_else(|| {
+            let on_date = data.workouts.iter().filter(|workout| workout.date == reference).collect::<Vec<_>>();
+            (on_date.len() == 1).then(|| on_date[0])
+        })
+        .ok_or_else(|| GymError::not_found("No encontré ese entrenamiento: pasá su id de list_gym_workouts."))
+}
+
 fn workout_action(arguments: &Value, data: &GymData, catalog: &Catalog, today: Date) -> GymResult<GymMutation> {
     let routine = text(arguments, "routine").map(|reference| resolve_routine(data, &reference)).transpose()?;
     let minutes = optional_number(arguments, "minutes")?.ok_or_else(|| invalid("Falta minutes (cuánto duró)."))?;
     let exercises = match arguments.get("exercises") {
-        Some(Value::Array(list)) if !list.is_empty() => list
-            .iter()
-            .map(|entry| {
-                let reference = text(entry, "exercise").ok_or_else(|| invalid("Cada ejercicio necesita exercise (id o nombre)."))?;
-                let exercise = resolve_exercise(catalog, &reference)?;
-                let sets = sets_argument(entry)?.ok_or_else(|| invalid(format!("Faltan las series de {}.", exercise.name)))?;
-                Ok(WorkoutExercise { exercise: exercise.id.clone(), sets })
-            })
-            .collect::<GymResult<Vec<_>>>()?,
+        Some(Value::Array(list)) if !list.is_empty() => workout_exercises(list, catalog)?,
         // Sin ejercicios: los de la rutina, como estaban planificados.
         _ => match routine {
             Some(routine) => routine.items.iter().map(|item| WorkoutExercise { exercise: item.exercise.clone(), sets: item.sets.clone() }).collect(),
@@ -468,7 +552,12 @@ pub fn tool_action(name: &str, arguments: &Value, data: &GymData, catalog: &Cata
         "save_gym_routine" => GymToolAction::Change(routine_action(arguments, data, catalog)?),
         "delete_gym_routine" => {
             let reference = text(arguments, "routine").ok_or_else(|| invalid("Falta routine (id o nombre)."))?;
-            GymToolAction::Change(GymMutation::DeleteRoutine { routine_id: resolve_routine(data, &reference)?.id.clone() })
+            // A deletion names its routine whole, never by a part of it.
+            let routine = resolve_routine(data, &reference)?;
+            if routine.id != reference.trim() && fold(&routine.name) != fold(reference.trim()) {
+                return Err(invalid(format!("Para borrar, nombrá la rutina completa: «{}».", routine.name)));
+            }
+            GymToolAction::Change(GymMutation::DeleteRoutine { routine_id: routine.id.clone() })
         }
         "set_gym_equipment" => {
             if let Some(preset) = text(arguments, "preset") {
@@ -488,18 +577,27 @@ pub fn tool_action(name: &str, arguments: &Value, data: &GymData, catalog: &Cata
         }
         "control_gym_session" => GymToolAction::Change(session_action(arguments, data, catalog)?),
         "log_gym_workout" => GymToolAction::Change(workout_action(arguments, data, catalog, today)?),
-        "delete_gym_workout" => {
-            let reference = text(arguments, "workout").ok_or_else(|| invalid("Falta workout (su id de list_gym_workouts)."))?;
-            let workout = data
-                .workouts
-                .iter()
-                .find(|workout| workout.id == reference)
-                .or_else(|| {
-                    let on_date = data.workouts.iter().filter(|workout| workout.date == reference).collect::<Vec<_>>();
-                    (on_date.len() == 1).then(|| on_date[0])
-                })
-                .ok_or_else(|| GymError::not_found("No encontré ese entrenamiento: pasá su id de list_gym_workouts."))?;
-            GymToolAction::Change(GymMutation::DeleteWorkout { workout_id: workout.id.clone() })
+        "delete_gym_workout" => GymToolAction::Change(GymMutation::DeleteWorkout { workout_id: find_workout(data, arguments)?.id.clone() }),
+        "update_gym_workout" => {
+            let workout = find_workout(data, arguments)?;
+            let routine_id = match text(arguments, "routine") {
+                Some(reference) => Some(resolve_routine(data, &reference)?.id.clone()),
+                None => Some(workout.routine_id.clone()).filter(|id| data.routines.iter().any(|routine| &routine.id == id)),
+            };
+            let exercises = match arguments.get("exercises") {
+                Some(Value::Array(list)) if !list.is_empty() => workout_exercises(list, catalog)?,
+                _ => workout.exercises.clone(),
+            };
+            if exercises.is_empty() {
+                return Err(invalid("Ese entrenamiento no tiene ejercicios guardados: pasá exercises con sus series."));
+            }
+            GymToolAction::Change(GymMutation::UpdateWorkout {
+                workout_id: workout.id.clone(),
+                routine_id,
+                date: text(arguments, "newDate").unwrap_or_else(|| workout.date.clone()),
+                minutes: optional_number(arguments, "minutes")?.unwrap_or(workout.minutes),
+                exercises,
+            })
         }
         "save_gym_exercise" => {
             let exercise_id = text(arguments, "exercise").map(|reference| resolve_exercise(catalog, &reference).map(|exercise| exercise.id.clone())).transpose()?;
@@ -508,7 +606,14 @@ pub fn tool_action(name: &str, arguments: &Value, data: &GymData, catalog: &Cata
                 return Err(invalid("Para un ejercicio nuevo pasá name; para cambiar uno, exercise con su id o nombre."));
             }
             if let (None, Some(name)) = (&exercise_id, &patch.name) {
-                if let Ok(existing) = resolve_exercise(catalog, name) {
+                // Only the same name or alias is a repeat; a new name that
+                // starts an id is a new exercise.
+                let folded = fold(name.trim());
+                if let Some(existing) = catalog
+                    .exercises
+                    .iter()
+                    .find(|exercise| exercise.id == name.trim() || fold(&exercise.name) == folded || exercise.aliases.iter().any(|alias| fold(alias) == folded))
+                {
                     return Err(invalid(format!("Ya existe «{}» ({}): cambialo pasando exercise.", existing.name, existing.id)));
                 }
             }
@@ -516,7 +621,11 @@ pub fn tool_action(name: &str, arguments: &Value, data: &GymData, catalog: &Cata
         }
         "delete_gym_exercise" => {
             let reference = text(arguments, "exercise").ok_or_else(|| invalid("Falta exercise (id o nombre)."))?;
-            GymToolAction::DeleteExercise { exercise_id: resolve_exercise(catalog, &reference)?.id.clone() }
+            let exercise = resolve_exercise(catalog, &reference)?;
+            if exercise.id != reference.trim() && fold(&exercise.name) != fold(reference.trim()) && !exercise.aliases.iter().any(|alias| fold(alias) == fold(reference.trim())) {
+                return Err(invalid(format!("Para borrar, nombrá el ejercicio completo: «{}» ({}).", exercise.name, exercise.id)));
+            }
+            GymToolAction::DeleteExercise { exercise_id: exercise.id.clone() }
         }
         "save_gym_equipment" => {
             let existing = text(arguments, "equipment").map(|reference| resolve_equipment_id(catalog, &reference)).transpose()?;
@@ -654,9 +763,13 @@ pub fn action_summary(action: &GymToolAction, data: &GymData, catalog: &Catalog)
                         .collect::<Vec<_>>();
                     parts.push(format!("{} ejercicios: {}", list.len(), list.join("; ")));
                 }
-                match routine_id {
+                let summary = match routine_id {
                     Some(id) => format!("Cambiar la rutina «{}»: {}.", routine_name(id), parts.join("; ")),
                     None => format!("Crear la rutina «{}»: {}.", name.as_deref().unwrap_or("Nueva rutina"), parts.join("; ")),
+                };
+                match items.as_deref().and_then(|items| weight_references(data, catalog, routine_id.as_deref(), items)) {
+                    Some(references) => format!("{summary} {references}"),
+                    None => summary,
                 }
             }
             GymMutation::DeleteRoutine { routine_id } => format!("Eliminar la rutina «{}». El historial de entrenamientos se conserva.", routine_name(routine_id)),
@@ -700,6 +813,23 @@ pub fn action_summary(action: &GymToolAction, data: &GymData, catalog: &Catalog)
                     .collect::<Vec<_>>()
                     .join("; ")
             ),
+            GymMutation::UpdateWorkout { workout_id, routine_id, date, minutes, exercises } => {
+                let before = data.workouts.iter().find(|workout| &workout.id == workout_id);
+                format!(
+                    "Cambiar el entrenamiento {}: queda{} del {date}, {} min: {}.",
+                    before.map(|workout| format!("del {} ({}, {} min)", workout.date, workout.routine_name, fmt(workout.minutes, 0))).unwrap_or_default(),
+                    routine_id.as_deref().map(|id| format!(" de «{}»", routine_name(id))).unwrap_or_default(),
+                    fmt(*minutes, 0),
+                    exercises
+                        .iter()
+                        .map(|item| {
+                            let timed = catalog.exercise(&item.exercise).is_some_and(|exercise| exercise.tracking.timed());
+                            format!("{} ({})", exercise_name(&item.exercise), sets_text(&item.sets, timed))
+                        })
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                )
+            }
             GymMutation::DeleteWorkout { workout_id } => {
                 let workout = data.workouts.iter().find(|workout| &workout.id == workout_id);
                 format!(
@@ -803,14 +933,53 @@ fn exercise_row(exercise: &Exercise, catalog: &Catalog, data: &GymData) -> Value
     })
 }
 
+/// A set as a person reads it: «10 reps · 20 kg».
+fn set_text(set: &super::SetPlan) -> String {
+    let number = |value: f64| if value.fract() == 0.0 { format!("{value:.0}") } else { format!("{value}") };
+    match (set.reps, set.weight) {
+        (Some(reps), Some(weight)) if weight > 0.0 => format!("{} reps · {} kg", number(reps), number(weight)),
+        (Some(reps), _) => format!("{} reps", number(reps)),
+        (None, Some(weight)) if weight > 0.0 => format!("{} kg", number(weight)),
+        _ => "sin carga".to_string(),
+    }
+}
+
+/// The routine as Markdown, to read or share: one line per exercise with
+/// its sets.
+fn routine_text(routine: &Routine, catalog: &Catalog) -> String {
+    let mut lines = vec![format!("**{}**{}", routine.name, if routine.focus.trim().is_empty() { String::new() } else { format!(" · {}", routine.focus.trim()) })];
+    for (index, item) in routine.items.iter().enumerate() {
+        let name = catalog.exercise(&item.exercise).map(|exercise| exercise.name.as_str()).unwrap_or("Ejercicio eliminado");
+        let sets = item.sets.iter().map(set_text).collect::<Vec<_>>();
+        let same = sets.windows(2).all(|pair| pair[0] == pair[1]);
+        let detail = match sets.as_slice() {
+            [] => "sin series".to_string(),
+            [first, ..] if same => format!("{} × {first}", sets.len()),
+            _ => sets.join(", "),
+        };
+        lines.push(format!("{}. {name} — {detail}", index + 1));
+    }
+    lines.join("\n")
+}
+
 fn routine_json(routine: &Routine, catalog: &Catalog, data: &GymData) -> Value {
     let session = data.session.as_ref().filter(|session| session.routine_id == routine.id);
+    let sets_total: usize = routine.items.iter().map(|item| item.sets.len()).sum();
+    let sets_done = session.map(|session| routine.items.iter().map(|item| (0..item.sets.len()).filter(|index| session.is_done(&item.id, *index)).count()).sum::<usize>());
     json!({
         "id": routine.id,
         "name": routine.name,
         "focus": routine.focus,
         "days": days_text(&routine.days),
         "color": routine.color,
+        "summary": {
+            "exercises": routine.items.len(),
+            "sets": sets_total,
+            "inProgress": session.is_some_and(|session| session.active()),
+            "setsDone": sets_done,
+            "setsPending": sets_done.map(|done| sets_total.saturating_sub(done)),
+        },
+        "text": routine_text(routine, catalog),
         "exercises": routine.items.iter().map(|item| {
             let exercise = catalog.exercise(&item.exercise);
             json!({
@@ -833,6 +1002,44 @@ fn routine_json(routine: &Routine, catalog: &Catalog, data: &GymData) -> Value {
     })
 }
 
+/// Whether today had a workout: «hecho» (one is saved today), «toca» (a
+/// routine is planned for today and none is saved yet) or «no toca».
+fn today_status(data: &GymData, today: Date) -> Value {
+    let weekday = today.weekday().to_monday_zero_offset() as u8;
+    let planned_routines = data.routines.iter().filter(|routine| routine.days.contains(&weekday)).collect::<Vec<_>>();
+    let planned = planned_routines.iter().map(|routine| routine.name.clone()).collect::<Vec<_>>();
+    let done = data.workouts.iter().filter(|workout| workout.date == today.to_string()).map(|workout| workout.routine_name.clone()).collect::<Vec<_>>();
+    let status = if !done.is_empty() { "hecho" } else if planned.is_empty() { "no toca" } else { "toca y no está cargado" };
+    // What the planned routine asks, so the night review can say what to
+    // load without another call.
+    let planned_detail = planned_routines
+        .iter()
+        .map(|routine| json!({ "routine": routine.name, "exercises": routine.items.len(), "sets": routine.items.iter().map(|item| item.sets.len()).sum::<usize>() }))
+        .collect::<Vec<_>>();
+    json!({ "status": status, "planned": planned, "plannedDetail": planned_detail, "done": done })
+}
+
+/// Each day of this week (Monday to Sunday): the routines planned, the
+/// workouts loaded and its state, so a missed day is named.
+fn week_plan(data: &GymData, today: Date) -> Vec<Value> {
+    let monday = today.checked_sub(jiff::Span::new().days(i64::from(today.weekday().to_monday_zero_offset()))).unwrap_or(today);
+    (0..7u8)
+        .filter_map(|offset| monday.checked_add(jiff::Span::new().days(i64::from(offset))).ok().map(|date| (offset, date)))
+        .map(|(offset, date)| {
+            let key = date.to_string();
+            let planned = data.routines.iter().filter(|routine| routine.days.contains(&offset)).map(|routine| routine.name.clone()).collect::<Vec<_>>();
+            let done = data.workouts.iter().filter(|workout| workout.date == key).map(|workout| workout.routine_name.clone()).collect::<Vec<_>>();
+            let state = match (done.is_empty(), planned.is_empty(), date.cmp(&today)) {
+                (false, _, _) => "hecho",
+                (true, true, _) => "libre",
+                (true, false, std::cmp::Ordering::Less) => "faltó",
+                (true, false, _) => "pendiente",
+            };
+            json!({ "date": key, "day": DAY_NAMES.get(offset as usize).copied().unwrap_or_default(), "planned": planned, "done": done, "state": state })
+        })
+        .collect()
+}
+
 /// Lo que lee el modelo con una herramienta de lectura.
 pub fn read_tool(name: &str, arguments: &Value, data: &GymData, catalog: &Catalog, today: Date, now_ms: i64) -> GymResult<Value> {
     Ok(match name {
@@ -853,6 +1060,8 @@ pub fn read_tool(name: &str, arguments: &Value, data: &GymData, catalog: &Catalo
                 })).collect::<Vec<_>>(),
                 "week": panel.week_label,
                 "next": panel.next_label,
+                "todayStatus": today_status(data, today),
+                "weekPlan": week_plan(data, today),
                 "stats": panel.stats.iter().map(|stat| json!({ "key": stat.key, "value": stat.value, "detail": stat.sub })).collect::<Vec<_>>(),
                 "muscles": panel.muscles.iter().filter(|muscle| muscle.state != "none").map(|muscle| json!({ "muscle": muscle.name, "state": muscle.detail })).collect::<Vec<_>>(),
                 "advice": panel.advice,

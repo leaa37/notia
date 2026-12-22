@@ -1,8 +1,15 @@
+//! Shapes shared by the AI calls (the messages of a chat, the tool calls,
+//! the streamed deltas, the endpoint and the credential) and the HTTP client
+//! of Ollama. OpenCode Go's is `opencode_service`.
+
 use serde::{Deserialize, Serialize};
 
+/// Where the calls go: the endpoint of Ollama (OpenCode Go has one fixed)
+/// and the provider's credential.
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct AiHttpSettings {
+    #[serde(default)]
     pub ollama_url: String,
     #[serde(default)]
     pub api_key: String,
@@ -111,41 +118,31 @@ pub struct AiWebSearchResponse {
     pub results: Vec<AiWebSearchResult>,
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use futures::StreamExt;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use reqwest::{Client, Url};
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::time::Duration;
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const HEALTH_TIMEOUT_SECS: u64 = 15;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const CHAT_TIMEOUT_SECS: u64 = 180;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const WEB_SEARCH_TIMEOUT_SECS: u64 = 30;
 const MAX_WEB_SEARCH_QUERY_CHARS: usize = 240;
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[derive(Debug, Deserialize)]
 struct OllamaTagsResponse {
     #[serde(default)]
     models: Vec<OllamaModelDescriptor>,
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[derive(Debug, Deserialize)]
 struct OllamaModelDescriptor {
     name: Option<String>,
     model: Option<String>,
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[derive(Debug, Deserialize)]
 struct OllamaShowResponse {
     #[serde(default)]
@@ -168,7 +165,6 @@ struct OllamaWebSearchItem {
     content: Option<String>,
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct OllamaChatRequest<'a> {
@@ -180,27 +176,23 @@ struct OllamaChatRequest<'a> {
     messages: &'a [AiChatMessage],
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[derive(Debug, Deserialize)]
 struct OllamaChatResponse {
     message: Option<OllamaChatResponseMessage>,
     error: Option<String>,
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[derive(Debug, Deserialize)]
 struct OllamaChatResponseMessage {
     content: Option<String>,
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[derive(Debug, Deserialize)]
 struct OllamaChatStreamChunk {
     message: Option<OllamaChatStreamMessage>,
     error: Option<String>,
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[derive(Debug, Deserialize)]
 struct OllamaChatStreamMessage {
     content: Option<String>,
@@ -212,15 +204,13 @@ pub enum AiChatStreamDelta {
     Content(String),
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn build_client(timeout_secs: u64) -> Result<Client, String> {
-    Client::builder()
+    crate::http_client::client_builder()
         .timeout(Duration::from_secs(timeout_secs))
         .build()
         .map_err(|error| format!("No se pudo inicializar el cliente HTTP de IA: {error}"))
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn build_endpoint(base_url: &str, path: &str) -> Result<Url, String> {
     let trimmed = base_url.trim();
     if trimmed.is_empty() {
@@ -241,7 +231,6 @@ fn build_endpoint(base_url: &str, path: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn build_web_search_endpoint(base_url: &str) -> Result<Url, String> {
     let endpoint = build_endpoint(base_url, "/api/web_search")?;
     let is_ollama_cloud = matches!(endpoint.host_str(), Some("ollama.com" | "www.ollama.com"))
@@ -250,6 +239,12 @@ fn build_web_search_endpoint(base_url: &str) -> Result<Url, String> {
         return Err("La busqueda web de Ollama requiere Ollama Cloud.".to_string());
     }
     Ok(endpoint)
+}
+
+/// Whether Ollama searches the web with these settings: its cloud, with an
+/// API key.
+pub(crate) fn can_search_web(settings: &AiHttpSettings) -> bool {
+    !settings.api_key.trim().is_empty() && build_web_search_endpoint(&settings.ollama_url).is_ok()
 }
 
 pub(crate) fn contains_sensitive_web_query_data(query: &str) -> bool {
@@ -333,7 +328,6 @@ pub(crate) fn contains_sensitive_web_query_data(query: &str) -> bool {
     digit_count >= 9 && normalized.chars().any(char::is_whitespace)
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub async fn search_ollama_web(
     settings: &AiHttpSettings,
     query: &str,
@@ -384,9 +378,8 @@ pub async fn search_ollama_web(
     normalize_web_search_payload(payload, bounded_results)
 }
 
-/// Sanitizes a raw Ollama `/api/web_search` payload. Shared by the desktop
-/// HTTP client and the Android bridge so both platforms expose the same
-/// bounded, credential-free results to the agent.
+/// Sanitizes a raw Ollama `/api/web_search` payload: the agent only gets
+/// gets bounded, credential-free results.
 pub(crate) fn normalize_web_search_payload(
     payload: serde_json::Value,
     max_results: u32,
@@ -451,7 +444,6 @@ fn sanitize_web_text(value: &str, limit: usize) -> String {
         .collect()
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn with_auth(
     request: reqwest::RequestBuilder,
     settings: &AiHttpSettings,
@@ -464,7 +456,6 @@ fn with_auth(
     request.bearer_auth(api_key)
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn describe_request_error(error: reqwest::Error, fallback: &str) -> String {
     if error.is_timeout() {
         return "La IA excedio el tiempo de espera.".to_string();
@@ -482,7 +473,6 @@ fn describe_request_error(error: reqwest::Error, fallback: &str) -> String {
     }
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn pick_default_model(payload: &OllamaTagsResponse) -> Option<String> {
     payload.models.iter().find_map(|model| {
         model
@@ -495,7 +485,6 @@ fn pick_default_model(payload: &OllamaTagsResponse) -> Option<String> {
     })
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn extract_model_name(model: &OllamaModelDescriptor) -> Option<String> {
     model
         .name
@@ -506,7 +495,6 @@ fn extract_model_name(model: &OllamaModelDescriptor) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 async fn read_error_detail(response: reqwest::Response) -> String {
     let status = response.status();
     let detail = response
@@ -519,7 +507,6 @@ async fn read_error_detail(response: reqwest::Response) -> String {
     detail.unwrap_or_else(|| format!("La IA respondio con HTTP {status}."))
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub async fn check_ollama_health(settings: &AiHttpSettings) -> Result<AiHealthResult, String> {
     let client = build_client(HEALTH_TIMEOUT_SECS)?;
     let endpoint = build_endpoint(&settings.ollama_url, "/api/tags")?;
@@ -560,7 +547,6 @@ pub async fn check_ollama_health(settings: &AiHttpSettings) -> Result<AiHealthRe
     })
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub async fn list_ollama_models(settings: &AiHttpSettings) -> Result<AiModelListResult, String> {
     let client = build_client(HEALTH_TIMEOUT_SECS)?;
     let tags_endpoint = build_endpoint(&settings.ollama_url, "/api/tags")?;
@@ -598,7 +584,6 @@ pub async fn list_ollama_models(settings: &AiHttpSettings) -> Result<AiModelList
     })
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub async fn inspect_ollama_model(
     settings: &AiHttpSettings,
     model: &str,
@@ -641,7 +626,6 @@ pub async fn inspect_ollama_model(
     })
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub async fn run_ollama_chat(
     settings: &AiHttpSettings,
     model: &str,
@@ -710,7 +694,6 @@ pub async fn run_ollama_chat(
 
 /// A `/api/chat` body with Ollama's model `options` (`num_ctx`), when there
 /// are any.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn with_options(mut body: serde_json::Value, options: &serde_json::Value) -> serde_json::Value {
     if !options.is_null() {
         body["options"] = options.clone();
@@ -718,7 +701,6 @@ fn with_options(mut body: serde_json::Value, options: &serde_json::Value) -> ser
     body
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub async fn run_ollama_tool_chat(
     settings: &AiHttpSettings,
     model: &str,
@@ -776,7 +758,6 @@ pub async fn run_ollama_tool_chat(
     })
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub async fn stream_ollama_chat<F>(
     settings: &AiHttpSettings,
     model: &str,
@@ -799,7 +780,6 @@ where
     .await
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub async fn stream_ollama_chat_with_cancellation<F>(
     settings: &AiHttpSettings,
     model: &str,
@@ -884,7 +864,6 @@ where
 /// deltas, and the result has the shape of a round without streaming
 /// (`{"message": {"content", "thinking", "tool_calls"}}`), so the same
 /// reading and recovery of calls apply. An empty answer comes back as is.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[allow(clippy::too_many_arguments)]
 pub async fn stream_ollama_tool_chat_with_cancellation<F>(
     settings: &AiHttpSettings,
@@ -968,7 +947,6 @@ where
 }
 
 /// What a streamed tool round has said so far.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[derive(Default)]
 struct StreamedToolRound {
     content: String,
@@ -976,7 +954,6 @@ struct StreamedToolRound {
     tool_calls: Vec<serde_json::Value>,
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl StreamedToolRound {
     fn into_payload(self) -> serde_json::Value {
         serde_json::json!({
@@ -992,7 +969,6 @@ impl StreamedToolRound {
 
 /// One NDJSON line of a streamed tool round: text goes out as deltas, calls
 /// are kept for the end (Ollama sends each call whole, in its own chunk).
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn process_tool_stream_line<F>(line: &[u8], round: &mut StreamedToolRound, on_delta: &mut F) -> Result<(), String>
 where
     F: FnMut(AiChatStreamDelta) -> Result<(), String>,
@@ -1025,14 +1001,12 @@ where
     Ok(())
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 async fn wait_for_cancellation(cancellation: Arc<AtomicBool>) {
     while !cancellation.load(Ordering::Acquire) {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn process_stream_line<F>(line: &[u8], answer: &mut String, on_delta: &mut F) -> Result<(), String>
 where
     F: FnMut(AiChatStreamDelta) -> Result<(), String>,
@@ -1060,7 +1034,7 @@ where
     Ok(())
 }
 
-#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+#[cfg(test)]
 mod stream_tests {
     use super::{process_stream_line, process_tool_stream_line, AiChatStreamDelta, StreamedToolRound};
 
@@ -1138,7 +1112,7 @@ mod stream_tests {
     }
 }
 
-#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+#[cfg(test)]
 mod web_search_tests {
     use super::{build_web_search_endpoint, contains_sensitive_web_query_data};
 

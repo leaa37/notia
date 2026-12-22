@@ -127,7 +127,7 @@ pub fn plan_change(data: &HealthData, mutation: &HealthMutation, today: Date, id
         HealthMutation::SaveMeasurement { input } => {
             let height = data.profile.as_ref().map(|profile| profile.height_cm);
             let measurement = validate_measurement(input, height, today).map_err(HealthError::fields)?;
-            let replaces = data.measurements.iter().any(|item| item.date == measurement.date);
+            let previous = data.measurements.iter().find(|item| item.date == measurement.date);
             let details = measurement
                 .values
                 .iter()
@@ -135,9 +135,13 @@ pub fn plan_change(data: &HealthData, mutation: &HealthMutation, today: Date, id
                 .take(6)
                 .map(|(metric, value)| format!("{} {}{}", metric.label.to_lowercase(), fmt(*value, metric.decimals), if metric.unit.is_empty() { String::new() } else { format!(" {}", metric.unit) }))
                 .collect::<Vec<_>>();
+            // A day keeps one scale measurement: say so when it replaces one.
+            let action = match previous {
+                Some(previous) => format!("Reemplazar la medición que ya había ({}; queda una por día) por", kg(previous.weight)),
+                None => "Registrar".to_string(),
+            };
             let summary = format!(
-                "{} la medición de la balanza del {}: {}{}.",
-                if replaces { "Reemplazar" } else { "Registrar" },
+                "{action} la medición de la balanza del {}: {}{}.",
                 date_label(&measurement.date),
                 kg(measurement.weight),
                 if details.is_empty() { String::new() } else { format!(", {}", details.join(", ")) }

@@ -2,6 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { adaptBlockColour, adaptBlockColours, buildMermaidThemeVariables } from './mermaidTheme'
 
 describe('buildMermaidThemeVariables', () => {
+  it('draws Cyberpunk diagrams dark, with the neon red accent', () => {
+    const cyberpunk = buildMermaidThemeVariables('cyberpunk')
+    expect(cyberpunk.darkMode).toBe(true)
+    expect(cyberpunk.background).toBe('#0b0608')
+    expect(cyberpunk.nodeBorder).toBe('#ff003c')
+    expect(cyberpunk.pie1).toBe('#ff003c')
+  })
+
   it('gives sequence notes the palette instead of the yellow Mermaid hard-codes', () => {
     const dark = buildMermaidThemeVariables('dark')
     expect(dark.darkMode).toBe(true)

@@ -62,6 +62,8 @@ export const TaskCard = memo(function TaskCard({
   const classes = [
     'tm-card',
     pop ? 'is-raised' : '',
+    // Something of the card is open: it is always drawn (see taskCard.css).
+    locked ? 'is-open' : '',
     flashing ? 'is-flash' : '',
     leaving ? 'is-leaving' : '',
     dragging ? 'is-dragging' : '',

@@ -58,6 +58,23 @@ fn changed(base: Option<FileStamp>, now: Option<&FileStamp>) -> bool {
 
 /// What to do with one file.
 pub fn plan(base: Option<&SyncBase>, local: Option<&FileStamp>, remote: Option<&FileStamp>) -> SyncAction {
+    plan_with_clock(base, local, remote, 0)
+}
+
+/// Whether both sides changed the file since the last sync and now differ:
+/// a real conflict, which the copy reconciles (merge or conflict copy)
+/// instead of only keeping the newest.
+pub fn both_changed(base: Option<&SyncBase>, local: Option<&FileStamp>, remote: Option<&FileStamp>) -> bool {
+    let (Some(base), Some(local), Some(remote)) = (base, local, remote) else {
+        return false;
+    };
+    base.local != *local && base.remote != *remote && local != remote
+}
+
+/// [`plan`] with the copy's clock `local_to_remote_ms` behind the host's
+/// (what to add to a time of the copy to read it on the host's clock): a
+/// phone with its clock late does not lose every conflict.
+pub fn plan_with_clock(base: Option<&SyncBase>, local: Option<&FileStamp>, remote: Option<&FileStamp>, local_to_remote_ms: i64) -> SyncAction {
     let local_changed = changed(base.map(|base| base.local), local);
     let remote_changed = changed(base.map(|base| base.remote), remote);
     match (local_changed, remote_changed) {
@@ -73,7 +90,7 @@ pub fn plan(base: Option<&SyncBase>, local: Option<&FileStamp>, remote: Option<&
             (Some(local), Some(remote)) if local == remote => SyncAction::Adopt,
             // Never synced: the host's is the reference (see the module).
             (Some(_), Some(_)) if base.is_none() => SyncAction::Download,
-            (Some(local), Some(remote)) if local.modified_ms > remote.modified_ms => SyncAction::Upload,
+            (Some(local), Some(remote)) if local.modified_ms.saturating_add(local_to_remote_ms) > remote.modified_ms => SyncAction::Upload,
             (Some(_), Some(_)) => SyncAction::Download,
         },
     }
@@ -85,8 +102,11 @@ pub const COPY_MARK_PATH: &str = ".notia/notia-copy.json";
 /// Library files the copy keeps: the whole library, with the agent's
 /// folder and `.notia` (configuration, link cache, the handwriting of the
 /// notes). Hidden files and folders inside it do not travel. The database
-/// travels apart, as a snapshot, and its backups and journals stay on the
-/// host; the copy's mark stays on the copy.
+/// never travels as a file: its rows travel apart (`sync_outbox`), and the
+/// file, its WAL (`-wal`, `-shm`) and its backups stay on each device,
+/// because a database file copied while it is open (with WAL, the file and
+/// its journal apart) would arrive corrupt. The copy's mark stays on the
+/// copy.
 pub fn is_synced_path(path: &str) -> bool {
     let mut segments = path.split('/');
     let Some(first) = segments.next() else {
@@ -111,6 +131,17 @@ mod tests {
 
     fn stamp(size: u64, modified_ms: i64) -> FileStamp {
         FileStamp { size, modified_ms }
+    }
+
+    #[test]
+    fn a_late_clock_does_not_lose_a_newer_edit() {
+        let base = SyncBase { remote: stamp(1, 100), local: stamp(1, 100) };
+        // The copy edited at 900 on its clock, 2000 ms late; the host at 1500.
+        let (local, remote) = (stamp(2, 900), stamp(3, 1500));
+        assert_eq!(plan(Some(&base), Some(&local), Some(&remote)), SyncAction::Download);
+        assert_eq!(plan_with_clock(Some(&base), Some(&local), Some(&remote), 2000), SyncAction::Upload);
+        assert!(both_changed(Some(&base), Some(&local), Some(&remote)));
+        assert!(!both_changed(Some(&base), Some(&stamp(1, 100)), Some(&remote)));
     }
 
     #[test]
@@ -166,6 +197,8 @@ mod tests {
         for skipped in [
             ".notia/notia.db",
             ".notia/notia.db-wal",
+            ".notia/notia.db-shm",
+            ".notia/notia.db.building",
             ".notia/notia.db.backup-before-august-recovery-20260902",
             ".notia/notia.db.pre-v26.sqlite",
             ".notia/notia-copy.json",

@@ -1,5 +1,6 @@
 //! Preferences of this device (not of a library): the Task Manager
-//! publication server and the local voice models. The adapter stores them in
+//! publication server, the local voice models and the SearXNG server of the
+//! web search. The adapter stores them in
 //! the app data directory; these rules make every stored value valid.
 
 use serde_json::{json, Map, Value};
@@ -13,6 +14,14 @@ const MAX_BOARDS: usize = 200;
 /// notes use the pen colors too.
 pub const PEN_COLORS: [&str; 6] = ["ink", "teal", "blue", "red", "orange", "yellow"];
 const PEN_SIDE_BUTTON: [&str; 3] = ["eraser", "select", "none"];
+/// Who searches the web: Ollama with the library's API key (SearXNG when it
+/// has none) or always SearXNG.
+const WEB_SEARCH_ENGINES: [&str; 2] = ["ollama", "searxng"];
+/// SearXNG server of the web search: the one of `docker-projects/searxng`
+/// listens on this computer's port 8888.
+pub const DEFAULT_SEARXNG_HOST: &str = "localhost";
+pub const DEFAULT_SEARXNG_PORT: u64 = 8_888;
+const MAX_HOST_CHARS: usize = 253;
 
 fn text(value: &Value, key: &str) -> String {
     value.get(key).and_then(Value::as_str).unwrap_or_default().trim().to_string()
@@ -111,7 +120,97 @@ pub fn normalize_device_preferences(value: &Value) -> Value {
         "audioDevices": crate::audio_devices::normalize_audio_devices(&section("audioDevices")),
         "meetingAiContext": crate::meeting_ai::normalize_context_choices(&section("meetingAiContext")),
         "publicSpaces": crate::public_spaces::normalize_public_spaces(&section("publicSpaces")),
+        "background": normalize_background(&section("background")),
+        "meetingSecondPass": normalize_meeting_second_pass(&section("meetingSecondPass")),
+        "webSearch": normalize_web_search(&section("webSearch")),
+        "locationSharing": normalize_location_sharing(&section("locationSharing")),
     })
+}
+
+/// Web search: `engine` (`ollama`, with the library's API key, while it has
+/// one; or `searxng` always) and the SearXNG server: host (a name or an IP, without
+/// scheme, port or path), port and whether it is served over https. What
+/// the person pasted whole (`http://192.168.1.20:8888/`) is split into its
+/// parts; anything else invalid takes the default.
+pub fn normalize_web_search(value: &Value) -> Value {
+    let raw = text(value, "host");
+    let (https_typed, rest) = match raw.split_once("://") {
+        Some((scheme, rest)) => (scheme.eq_ignore_ascii_case("https"), rest),
+        None => (false, raw.as_str()),
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let (host, typed_port) = split_port(authority);
+    let host = host.to_ascii_lowercase();
+    let host = if valid_host(&host) { host } else { DEFAULT_SEARXNG_HOST.to_string() };
+    let port = value
+        .get("port")
+        .and_then(Value::as_u64)
+        .or(typed_port)
+        .filter(|port| (1..=65_535).contains(port))
+        .unwrap_or(DEFAULT_SEARXNG_PORT);
+    let https = value.get("https").and_then(Value::as_bool).unwrap_or(https_typed);
+    let engine = one_of(value, "engine", &WEB_SEARCH_ENGINES);
+    json!({ "engine": engine, "host": host, "port": port, "https": https })
+}
+
+/// `host` and the port typed after it (`localhost:8888`, `[::1]:8888`).
+fn split_port(authority: &str) -> (&str, Option<u64>) {
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') || host.ends_with(']') => (host, Some(port)),
+        _ => (authority, None),
+    };
+    (host, port.and_then(|port| port.parse().ok()))
+}
+
+/// A host name, an IPv4 address or an IPv6 address in brackets.
+fn valid_host(host: &str) -> bool {
+    if let Some(inner) = host.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
+        return inner.parse::<std::net::Ipv6Addr>().is_ok();
+    }
+    !host.is_empty()
+        && host.len() <= MAX_HOST_CHARS
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+}
+
+/// Whether this device searches the web with its SearXNG server even when
+/// the library has an Ollama API key.
+pub fn prefers_searxng(section: &Value) -> bool {
+    section.get("engine").and_then(Value::as_str) == Some("searxng")
+}
+
+/// `scheme://host:port` of the SearXNG server a `webSearch` section names.
+pub fn searxng_base_url(section: &Value) -> String {
+    let settings = normalize_web_search(section);
+    let scheme = if settings["https"] == true { "https" } else { "http" };
+    format!("{scheme}://{}:{}", settings["host"].as_str().unwrap_or(DEFAULT_SEARXNG_HOST), settings["port"])
+}
+
+/// «Mejorar las reuniones en la computadora» (Android copies): a meeting's
+/// audio waits in the library for the computer's final pass. On unless the
+/// person turns it off.
+fn normalize_meeting_second_pass(value: &Value) -> Value {
+    json!({ "onComputer": value.get("onComputer").and_then(Value::as_bool).unwrap_or(true) })
+}
+
+/// «Mantener Notia activo en segundo plano» (Android): a foreground service
+/// keeps the process, its open databases and the sync alive while the
+/// window is closed. Off unless the person turns it on.
+/// «Backend en un proceso aparte» (Android, `separateProcess`): the backend
+/// runs in its own process and the window is its client. Off by default.
+fn normalize_background(value: &Value) -> Value {
+    let flag = |key: &str| value.get(key).and_then(Value::as_bool).unwrap_or(false);
+    json!({ "keepRunning": flag("keepRunning"), "separateProcess": flag("separateProcess") })
+}
+
+/// «Compartir la ubicación de este dispositivo» (Android copies): the phone
+/// sends its position to its host. Off unless the person turns it on.
+fn normalize_location_sharing(value: &Value) -> Value {
+    json!({ "enabled": value.get("enabled").and_then(Value::as_bool) == Some(true) })
 }
 
 #[cfg(test)]
@@ -147,6 +246,26 @@ mod tests {
             json!({ "color": "ink", "thickness": 16, "smoothing": 0, "pressure": false, "palmRejection": true, "penOnly": true, "sideButton": "none" })
         );
         assert_eq!(normalize_device_preferences(&Value::Null)["pen"]["thickness"], 4);
+    }
+
+    #[test]
+    fn the_searxng_server_takes_a_valid_host_and_port() {
+        assert_eq!(normalize_device_preferences(&Value::Null)["webSearch"], json!({ "engine": "ollama", "host": "localhost", "port": 8888, "https": false }));
+        let typed = |value: Value| normalize_web_search(&value);
+        assert_eq!(typed(json!({ "host": " 192.168.1.20 ", "port": 8080 })), json!({ "engine": "ollama", "host": "192.168.1.20", "port": 8080, "https": false }));
+        // A whole address is split into its parts; the port field wins.
+        assert_eq!(typed(json!({ "host": "https://Buscador.Casa:9443/search?q=x" })), json!({ "engine": "ollama", "host": "buscador.casa", "port": 9443, "https": true }));
+        assert_eq!(typed(json!({ "host": "localhost:9000", "port": 8888 }))["port"], 8888);
+        assert_eq!(typed(json!({ "host": "[::1]:8888" }))["host"], "[::1]");
+        for invalid in ["", "user@host", "host name", "-host", "a..b", "[zz]"] {
+            assert_eq!(typed(json!({ "host": invalid }))["host"], "localhost", "{invalid}");
+        }
+        assert_eq!(typed(json!({ "port": 0 }))["port"], 8888);
+        // Ollama searches unless this device chose its own server.
+        assert!(!prefers_searxng(&typed(json!({ "engine": "otro" }))) && prefers_searxng(&typed(json!({ "engine": "searxng" }))));
+        assert_eq!(typed(json!({ "port": 70000 }))["port"], 8888);
+        assert_eq!(searxng_base_url(&json!({ "host": "searx.lan", "port": 80, "https": true })), "https://searx.lan:80");
+        assert_eq!(searxng_base_url(&Value::Null), "http://localhost:8888");
     }
 
     #[test]

@@ -8,6 +8,10 @@
 //! 3. the **review** checks the work and approves it, or asks for more
 //!    steps, which the executor runs before another review.
 //!
+//! A step the plan (or a review) tags `[agente: contador.md]` is worked by
+//! that prompt file of `.agent/promps` instead of the executor's, when the
+//! goal or the person's rules ask for it (`step_agents`, `resolve_agents`).
+//!
 //! A step that depends on something that has not happened yet (a reply by
 //! mail, a date) leaves the task waiting until it happens (`waits`).
 //!
@@ -17,8 +21,10 @@
 //! (`app/src/ai_task_runner.rs`) stores the tasks in the library's SQLite
 //! database for a week and runs them.
 
+pub mod chat;
 pub mod prompts;
 pub mod tools;
+pub mod turn;
 pub mod views;
 pub mod waits;
 pub mod workflow;
@@ -27,6 +33,9 @@ pub mod workflow;
 mod tests;
 
 use serde::{Deserialize, Serialize};
+
+use crate::error::{BackendError, BackendErrorCode};
+use crate::tool_routing::RouterAgent;
 
 pub use waits::AiTaskWait;
 
@@ -41,12 +50,26 @@ pub const RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 pub const MAX_STEPS: usize = 30;
 /// Reviews that ask to rework before the task stops for the person.
 pub const MAX_REWORK_REVIEWS: usize = 5;
+/// Times a task plans again by itself what is missing after a step fails,
+/// before it fails for the person.
+pub const MAX_RECOVERIES: u32 = 2;
+/// Characters of each step's report in the result of a review that wrote
+/// none.
+const MAX_DIGEST_REPORT_CHARS: usize = 800;
+/// Characters of the failed step's report the planner reads.
+const MAX_RECOVERY_REPORT_CHARS: usize = 1_500;
 pub const MAX_TITLE_CHARS: usize = 120;
 pub const MAX_GOAL_CHARS: usize = 12_000;
 pub const MAX_STEP_TITLE_CHARS: usize = 200;
 pub const MAX_STEP_DETAIL_CHARS: usize = 2_000;
 /// Characters kept of a step's report and of the result.
-pub const MAX_REPORT_CHARS: usize = 20_000;
+pub const MAX_REPORT_CHARS: usize = 60_000;
+/// Characters of one indication of the person, and how many a step or the
+/// task keeps (the oldest go first).
+pub const MAX_GUIDANCE_CHARS: usize = 2_000;
+pub const MAX_GUIDANCE: usize = 20;
+/// Note a step keeps when the person paused it while it worked.
+pub const PAUSED_STEP_NOTE: &str = "La persona pausó la tarea a mitad de este paso. Antes de repetir algo, verificá qué quedó hecho (datos cambiados, mensajes enviados) y seguí desde ahí.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -62,6 +85,9 @@ pub enum AiTaskStatus {
     Cancelled,
     /// Notia closed while the task worked; it can be resumed.
     Interrupted,
+    /// The person paused it, now or before a step; no runner holds it and
+    /// it goes on from the same step when resumed.
+    Paused,
 }
 
 impl AiTaskStatus {
@@ -76,6 +102,7 @@ impl AiTaskStatus {
             Self::Failed => "failed",
             Self::Cancelled => "cancelled",
             Self::Interrupted => "interrupted",
+            Self::Paused => "paused",
         }
     }
 
@@ -90,6 +117,7 @@ impl AiTaskStatus {
             Self::Failed,
             Self::Cancelled,
             Self::Interrupted,
+            Self::Paused,
         ]
         .into_iter()
         .find(|status| status.id() == id)
@@ -106,6 +134,7 @@ impl AiTaskStatus {
             Self::Failed => "Falló",
             Self::Cancelled => "Cancelada",
             Self::Interrupted => "Interrumpida",
+            Self::Paused => "Pausada",
         }
     }
 
@@ -117,7 +146,12 @@ impl AiTaskStatus {
     /// It stopped before ending well and can go on from where it was, or it
     /// waits and can go on without waiting more.
     pub fn is_resumable(self) -> bool {
-        matches!(self, Self::Failed | Self::Cancelled | Self::Interrupted | Self::Waiting)
+        matches!(self, Self::Failed | Self::Cancelled | Self::Interrupted | Self::Waiting | Self::Paused)
+    }
+
+    /// A runner works on it now: it can be paused.
+    pub fn is_pausable(self) -> bool {
+        matches!(self, Self::Planning | Self::Running | Self::Reviewing | Self::AwaitingApproval)
     }
 }
 
@@ -155,6 +189,15 @@ impl AiTaskPhase {
             Self::Planner => "Planificador",
             Self::Executor => "Ejecutor",
             Self::Review => "Review",
+        }
+    }
+
+    /// The prompt file that works a run of the phase: a step's own agent,
+    /// or the phase's file.
+    pub fn run_prompt_file(self, step: Option<&AiTaskStep>) -> String {
+        match (self, step.and_then(|step| step.agent.as_deref())) {
+            (Self::Executor, Some(agent)) => agent.to_string(),
+            _ => self.prompt_file().to_string(),
         }
     }
 
@@ -216,12 +259,30 @@ pub struct AiTaskStep {
     pub title: String,
     pub detail: String,
     pub status: StepStatus,
+    /// The prompt file of `.agent/promps` that works the step instead of
+    /// the executor's, when the plan named one (`[agente: contador.md]`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// The workflow the step runs (`[workflow: x]` in the plan).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<StepWorkflow>,
+    /// The output of the workflow the step ran, for the inputs of the
+    /// workflows of the next steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_output: Option<serde_json::Map<String, serde_json::Value>>,
     #[serde(default)]
     pub report: Option<String>,
     /// What the executor did before each wait of the step, and how each
     /// wait ended.
     #[serde(default)]
     pub notes: Vec<String>,
+    /// The task pauses when it reaches this step, before working it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pause_before: bool,
+    /// What the person told the agent about this step; every run of the
+    /// step reads it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guidance: Vec<String>,
     #[serde(default)]
     pub started_at_ms: Option<i64>,
     #[serde(default)]
@@ -279,6 +340,10 @@ pub struct AiTask {
     /// The Owner's Telegram chat of a task created there.
     #[serde(default)]
     pub telegram_chat_id: Option<i64>,
+    /// The saved chat of the app the task was asked in (its logical path):
+    /// how the task ended is written there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_chat: Option<String>,
     /// The person chose «Confirmar todos» when the task was created: its
     /// changes are applied without asking (questions are still asked).
     pub approve_all: bool,
@@ -292,11 +357,22 @@ pub struct AiTask {
     /// what is still missing after the steps already done.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub replan: bool,
+    /// Times it planned again by itself after a step failed
+    /// (`MAX_RECOVERIES`); a resume by the person starts the count again.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub recoveries: u32,
+    /// Why the last step failed, for the planner that plans around it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<String>,
     #[serde(default)]
     pub reviews: Vec<AiTaskReview>,
     /// What the agent asked a new review to check (`review_ai_task`).
     #[serde(default)]
     pub review_request: Option<String>,
+    /// What the person told the agents about the whole task; every phase
+    /// reads it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guidance: Vec<String>,
     #[serde(default)]
     pub pending: Option<AiTaskApproval>,
     /// What a step waits for, while the task waits or after the executor
@@ -344,13 +420,17 @@ impl AiTask {
             goal: goal.trim().to_string(),
             origin,
             telegram_chat_id,
+            origin_chat: None,
             approve_all,
             status: AiTaskStatus::Planning,
             phase: Some(AiTaskPhase::Planner),
             steps: Vec::new(),
             replan: false,
+            recoveries: 0,
+            recovery: None,
             reviews: Vec::new(),
             review_request: None,
+            guidance: Vec::new(),
             pending: None,
             wait: None,
             wake: None,
@@ -393,6 +473,7 @@ impl AiTask {
     /// done and adds the new ones after them, in a new round (so a review
     /// of the old goal does not approve them).
     pub fn set_plan(&mut self, planned: Vec<PlannedStep>) {
+        self.recovery = None;
         if !self.replan {
             self.steps = numbered_steps(planned, 0, 0);
             return;
@@ -419,6 +500,7 @@ impl AiTask {
             self.steps.retain(|step| step.status == StepStatus::Done);
         }
         self.replan = !self.steps.is_empty();
+        self.recovery = None;
         self.status = AiTaskStatus::Planning;
         self.phase = Some(AiTaskPhase::Planner);
         self.review_request = None;
@@ -430,6 +512,135 @@ impl AiTask {
         self.finished_at_ms = None;
     }
 
+    /// A step failed with `error`: the task plans again what is missing,
+    /// keeping the steps done, with why it failed so the planner takes
+    /// another way. False when it already did `MAX_RECOVERIES` times.
+    pub fn recover(&mut self, index: usize, error: &str) -> bool {
+        if self.recoveries >= MAX_RECOVERIES {
+            return false;
+        }
+        let step = &self.steps[index];
+        let error = error.trim();
+        let mut note = format!("El paso {} «{}» falló: {error}", index + 1, step.title);
+        if let Some(report) = step.report.as_deref().map(str::trim).filter(|report| !report.is_empty() && *report != error) {
+            note.push_str(&format!("\nLo que informó: {}", clipped(report, MAX_RECOVERY_REPORT_CHARS)));
+        }
+        let recoveries = self.recoveries + 1;
+        self.replan(None, false);
+        self.recoveries = recoveries;
+        self.recovery = Some(note);
+        true
+    }
+
+    /// What the steps done did, for a review that wrote no result: the
+    /// report of the only one, or each one under its title, clipped.
+    fn steps_digest(&self) -> Option<String> {
+        let reports = self
+            .steps
+            .iter()
+            .enumerate()
+            .filter(|(_, step)| step.status == StepStatus::Done)
+            .filter_map(|(index, step)| Some((index, step, step.report.as_deref().map(str::trim).filter(|report| !report.is_empty())?)))
+            .collect::<Vec<_>>();
+        match reports.as_slice() {
+            [] => None,
+            [(_, _, report)] => Some(report.to_string()),
+            many => Some(
+                many.iter()
+                    .map(|(index, step, report)| format!("**{}. {}**\n{}", index + 1, step.title, clipped(report, MAX_DIGEST_REPORT_CHARS)))
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+            ),
+        }
+    }
+
+    /// Index of a step by its id.
+    pub fn step_index(&self, step_id: &str) -> Result<usize, BackendError> {
+        self.steps
+            .iter()
+            .position(|step| step.id == step_id)
+            .ok_or_else(|| BackendError::new(BackendErrorCode::NotFound, "La tarea no tiene ese paso.", false))
+    }
+
+    /// Pauses the task where it is: the step at work goes back to pending,
+    /// with a note so its next run checks what it already did, and whatever
+    /// the run asked the person is dropped.
+    pub fn pause(&mut self) {
+        if let Some(step) = self.steps.iter_mut().find(|step| step.status == StepStatus::Running) {
+            step.status = StepStatus::Pending;
+            if step.notes.last().map(String::as_str) != Some(PAUSED_STEP_NOTE) {
+                step.notes.push(PAUSED_STEP_NOTE.to_string());
+            }
+        }
+        self.status = AiTaskStatus::Paused;
+        self.phase = None;
+        self.pending = None;
+        self.error = None;
+    }
+
+    /// Marks (or unmarks) a step to pause the task when it gets there. A
+    /// step already done is not reached again.
+    pub fn set_pause_before(&mut self, step_id: &str, pause: bool) -> Result<(), BackendError> {
+        let index = self.step_index(step_id)?;
+        let step = &mut self.steps[index];
+        if pause && step.status == StepStatus::Done {
+            return Err(BackendError::invalid_input("Ese paso ya está hecho: elegí uno que falte."));
+        }
+        step.pause_before = pause;
+        Ok(())
+    }
+
+    /// The step whose pause stops the task now, taking the mark off so it
+    /// goes on when resumed.
+    pub fn take_pause_before(&mut self, index: usize) -> bool {
+        std::mem::take(&mut self.steps[index].pause_before)
+    }
+
+    /// Changes what a step asks for. A step done goes back to pending, so
+    /// it is worked again with the new request; its report stays for the
+    /// next run.
+    pub fn edit_step(&mut self, step_id: &str, title: Option<&str>, detail: Option<&str>) -> Result<(), BackendError> {
+        if title.is_none() && detail.is_none() {
+            return Err(BackendError::invalid_input("Decí qué cambia del paso: title o detail."));
+        }
+        let index = self.step_index(step_id)?;
+        let step = &mut self.steps[index];
+        if let Some(title) = title.map(str::trim).filter(|title| !title.is_empty()) {
+            step.title = clipped(title, MAX_STEP_TITLE_CHARS);
+        }
+        if let Some(detail) = detail {
+            step.detail = clipped(detail, MAX_STEP_DETAIL_CHARS);
+        }
+        if step.status == StepStatus::Done {
+            step.status = StepStatus::Pending;
+            step.finished_at_ms = None;
+        }
+        Ok(())
+    }
+
+    /// Keeps an indication of the person for a step, or for the whole task.
+    pub fn add_guidance(&mut self, step_id: Option<&str>, text: &str) -> Result<(), BackendError> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(BackendError::invalid_input("La indicación está vacía."));
+        }
+        if text.chars().count() > MAX_GUIDANCE_CHARS {
+            return Err(BackendError::invalid_input(format!("La indicación tiene más de {MAX_GUIDANCE_CHARS} caracteres.")));
+        }
+        let list = match step_id {
+            Some(step_id) => {
+                let index = self.step_index(step_id)?;
+                &mut self.steps[index].guidance
+            }
+            None => &mut self.guidance,
+        };
+        list.push(text.to_string());
+        if list.len() > MAX_GUIDANCE {
+            list.remove(0);
+        }
+        Ok(())
+    }
+
     /// Ends the review of the current round. An approval completes the task
     /// with its result; a rework adds the steps it asks for (or one that
     /// asks to fix what it said), until `MAX_REWORK_REVIEWS`.
@@ -438,7 +649,15 @@ impl AiTask {
         self.review_request = None;
         self.reviews.push(AiTaskReview { round, approved: outcome.approved, feedback: outcome.feedback.clone(), at_ms: now_ms });
         if outcome.approved {
-            let result = Some(outcome.result).filter(|result| !result.trim().is_empty()).unwrap_or(outcome.feedback);
+            // A review without a result leaves the work itself: the report of
+            // the only step, or what each step did. Its comments may be a
+            // question to the person («si querés que siga así, confirmá»)
+            // instead of the list asked, and the last step alone tells only
+            // its part (2026-12-05).
+            let result = Some(outcome.result)
+                .filter(|result| !result.trim().is_empty())
+                .or_else(|| self.steps_digest())
+                .unwrap_or(outcome.feedback);
             self.result = Some(clipped_report(&result));
             return ReviewEffect::Approved;
         }
@@ -450,6 +669,8 @@ impl AiTask {
             vec![PlannedStep {
                 title: "Corregir lo que pidió la revisión".to_string(),
                 detail: clipped(&outcome.feedback, MAX_STEP_DETAIL_CHARS),
+                agent: None,
+                workflow: None,
             }]
         } else {
             outcome.steps
@@ -458,6 +679,10 @@ impl AiTask {
         self.steps.extend(numbered_steps(steps, round + 1, start));
         ReviewEffect::Rework
     }
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// What a review did to the task.
@@ -470,10 +695,80 @@ pub enum ReviewEffect {
 }
 
 /// A step as the planner or the review wrote it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlannedStep {
     pub title: String,
     pub detail: String,
+    /// The agent the plan named for the step, as written; `resolve_agents`
+    /// keeps it only when it is one of the offered agents.
+    pub agent: Option<String>,
+    /// The workflow the plan named for the step (`[workflow: x {…}]`);
+    /// `resolve_workflows` keeps it only when the workflow exists.
+    pub workflow: Option<StepWorkflow>,
+}
+
+/// The workflow a step runs, with the inputs the plan wrote for it. Rust
+/// runs it without the model when every required input is known (written
+/// here, or an output of an earlier step's workflow); otherwise the
+/// executor runs it with `run_workflow`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepWorkflow {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub inputs: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Keeps the workflow of each step only when it is one of `known`.
+pub fn resolve_workflows(steps: &mut [PlannedStep], known: &[String]) {
+    for step in steps {
+        step.workflow = step.workflow.take().filter(|workflow| known.iter().any(|name| *name == workflow.name));
+    }
+}
+
+/// The inputs of the workflow a step runs, when every required one is
+/// known: the ones the plan wrote, then the outputs of the latest earlier
+/// step whose workflow gave one of that name. `None` when one is missing:
+/// the executor runs the step.
+pub fn step_workflow_inputs(task: &AiTask, index: usize, inputs: &[crate::workflows::PortSpec]) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let step = task.steps.get(index)?;
+    let mut values = step.workflow.as_ref()?.inputs.clone();
+    for input in inputs {
+        if values.get(&input.name).is_some_and(|value| !value.is_null()) {
+            continue;
+        }
+        let earlier = task.steps[..index]
+            .iter()
+            .rev()
+            .filter(|step| step.status == StepStatus::Done)
+            .find_map(|step| step.workflow_output.as_ref()?.get(&input.name).filter(|value| !value.is_null()).cloned());
+        match earlier {
+            Some(value) => {
+                values.insert(input.name.clone(), value);
+            }
+            None if input.required => return None,
+            None => {}
+        }
+    }
+    Some(values)
+}
+
+/// The agents a plan may name for its steps: the prompt files of
+/// `.agent/promps` except the three phases' own (the executor's is what a
+/// step without an agent uses).
+pub fn step_agents(agents: Vec<RouterAgent>) -> Vec<RouterAgent> {
+    agents
+        .into_iter()
+        .filter(|agent| !AiTaskPhase::ALL.iter().any(|phase| agent.file_name.eq_ignore_ascii_case(phase.prompt_file())))
+        .collect()
+}
+
+/// Keeps the agent of each step only when it is one of `agents`, written as
+/// its file name; any other is dropped and the executor works the step.
+pub fn resolve_agents(steps: &mut [PlannedStep], agents: &[RouterAgent]) {
+    for step in steps {
+        step.agent = crate::tool_routing::chosen_agent(step.agent.as_deref(), agents);
+    }
 }
 
 /// What a review answered.
@@ -507,8 +802,13 @@ fn numbered_steps(planned: Vec<PlannedStep>, round: u32, start: usize) -> Vec<Ai
             title: clipped(&step.title, MAX_STEP_TITLE_CHARS),
             detail: clipped(&step.detail, MAX_STEP_DETAIL_CHARS),
             status: StepStatus::Pending,
+            agent: step.agent,
+            workflow: step.workflow,
+            workflow_output: None,
             report: None,
             notes: Vec::new(),
+            pause_before: false,
+            guidance: Vec::new(),
             started_at_ms: None,
             finished_at_ms: None,
         })
@@ -524,7 +824,13 @@ pub fn clipped(value: &str, max: usize) -> String {
     format!("{}…", value.chars().take(max.saturating_sub(1)).collect::<String>().trim_end())
 }
 
-/// A step's report or the result, within `MAX_REPORT_CHARS`.
+/// A step's report or the result, within `MAX_REPORT_CHARS`; a cut one
+/// says so at its end, so the next steps know something is missing.
 pub fn clipped_report(value: &str) -> String {
-    clipped(value, MAX_REPORT_CHARS)
+    let total = value.trim().chars().count();
+    if total <= MAX_REPORT_CHARS {
+        return value.trim().to_string();
+    }
+    let note = format!("\n\n[Informe recortado: se guardaron {MAX_REPORT_CHARS} de {total} caracteres.]");
+    format!("{}{note}", clipped(value, MAX_REPORT_CHARS - note.chars().count()))
 }

@@ -9,11 +9,11 @@
   --hl-ink: var(--color-heading-text);
   --hl-muted: var(--color-muted-text);
   --hl-teal: var(--color-accent-text);
-  --hl-on-teal: #0f1420;
-  --hl-urgent: #ff6b6b;
-  --hl-high: #ffb86b;
-  --hl-mid: #6c8eff;
-  --hl-low: #6fcf97;
+  --hl-on-teal: var(--color-on-accent, #0f1420);
+  --hl-urgent: var(--color-coral, #ff6b6b);
+  --hl-high: var(--color-amber, #ffb86b);
+  --hl-mid: var(--color-periwinkle, #6c8eff);
+  --hl-low: var(--color-sage, #6fcf97);
   --hl-soft: 14%;
   --hl-teal-soft: color-mix(in srgb, var(--hl-teal) 13%, transparent);
   --hl-teal-line: color-mix(in srgb, var(--hl-teal) 28%, transparent);

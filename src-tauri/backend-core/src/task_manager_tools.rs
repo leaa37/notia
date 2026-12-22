@@ -3612,14 +3612,44 @@ fn entity_revision(entity_type: &str, entity_id: &str, revision: u64) -> TaskEnt
 /// title, body or tags, without accents, connectors or plurals; a word also
 /// matches written together or apart («ApiSearch» finds «API Search»).
 /// When none has every word, the ones with the most come first.
+/// Tickets that match `query`, best first. A short word (up to 4 letters)
+/// matches only at the start of a word («api» is not in «capital»); a
+/// longer one anywhere, also across spaces («idoperatoria»). Tickets with
+/// every word come first, more of them in the title before; without any,
+/// those with at least half of the words, so a long query does not bring
+/// tickets that share one common word.
 fn matching_tickets<'a>(tickets: Vec<&'a TaskTicketDto>, query: &str) -> Vec<&'a TaskTicketDto> {
     let terms = crate::text_search::query_terms(query);
-    crate::text_search::rank(tickets, &terms, |ticket| {
-        let folded = crate::text_search::fold(&format!("{} {} {}", ticket.summary.title, ticket.content, ticket.tags.join(" ")));
-        let joined = folded.chars().filter(|character| character.is_alphanumeric()).collect::<String>();
-        format!("{folded} {joined}")
-    })
-    .items
+    if terms.is_empty() {
+        return tickets;
+    }
+    let scored = tickets
+        .into_iter()
+        .map(|ticket| {
+            let body = crate::text_search::fold(&format!("{} {} {}", ticket.summary.title, ticket.content, ticket.tags.join(" ")));
+            let title = crate::text_search::fold(&ticket.summary.title);
+            (term_hits(&terms, &body), term_hits(&terms, &title), ticket)
+        })
+        .collect::<Vec<_>>();
+    let wanted = if scored.iter().any(|(hits, _, _)| *hits == terms.len()) { terms.len() } else { terms.len().div_ceil(2).max(1) };
+    let mut found = scored.into_iter().filter(|(hits, _, _)| *hits >= wanted).collect::<Vec<_>>();
+    found.sort_by(|left, right| right.0.cmp(&left.0).then(right.1.cmp(&left.1)));
+    found.into_iter().map(|(_, _, ticket)| ticket).collect()
+}
+
+/// How many of `terms` a folded text has (see `matching_tickets`).
+fn term_hits(terms: &[String], folded: &str) -> usize {
+    let joined = || folded.chars().filter(|character| character.is_alphanumeric()).collect::<String>();
+    let mut joined_text: Option<String> = None;
+    terms
+        .iter()
+        .filter(|term| {
+            if term.chars().count() > 4 {
+                return folded.contains(term.as_str()) || joined_text.get_or_insert_with(joined).contains(term.as_str());
+            }
+            folded.match_indices(term.as_str()).any(|(at, _)| !folded[..at].chars().next_back().is_some_and(char::is_alphanumeric))
+        })
+        .count()
 }
 
 fn task_page<T>(items: Vec<T>, offset: usize, requested_limit: usize) -> BoundedPage<T> {
@@ -4309,6 +4339,13 @@ segundo");
         // Leaving finished tickets out says how to get them.
         let result = read(serde_json::json!({ "ticketIds": ["ticket-b"], "includeArchived": false }));
         assert!(result["notRead"][0]["error"].as_str().unwrap_or_default().contains("includeArchived: true"), "{result}");
+        // A cut id or the title reads the one ticket it means.
+        manager.seed_ticket(ticket("9bee3f0b-1111-2222", "Bitácora incidentes", None)).unwrap();
+        let result = read(serde_json::json!({ "ticketIds": ["9bee3f0b", "bitacora incidentes"] }));
+        assert_eq!(result["tickets"].as_array().map(Vec::len), Some(2), "{result}");
+        // A cut id of several suggests them.
+        let result = read(serde_json::json!({ "ticketIds": ["ticket"] }));
+        assert_eq!(result["notRead"][0]["candidates"].as_array().map(Vec::len), Some(2), "{result}");
     }
 
     #[test]
@@ -4880,6 +4917,13 @@ segundo");
         let mut anywhere = find("seguimiento", "");
         anywhere.sort();
         assert_eq!(anywhere, ["ticket-1", "ticket-3"]);
+        // A short word matches at the start of a word only.
+        manager.seed_ticket(ticket("ticket-4", "Capital de trabajo", None)).unwrap();
+        assert_eq!(find("api", ""), ["ticket-2"]);
+        // One shared word of three is not a match.
+        assert!(find("monitoreo corresponsalías seguimiento", "").is_empty());
+        // Two of three are, best in the title first.
+        assert_eq!(find("seguimiento tarjetas worsys", ""), ["ticket-1"]);
     }
 
     #[test]

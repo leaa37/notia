@@ -51,6 +51,10 @@ pub struct MeetingSessionOptions {
     /// nothing of the library.
     #[serde(default)]
     pub ai_context: Option<notia_backend_core::meeting_ai::MeetingAiContext>,
+    /// The library open in the window: its `words.md` corrects what the
+    /// recognizer misheard in every AI pass of the meeting.
+    #[serde(default)]
+    pub library_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -73,7 +77,7 @@ pub struct AudioMonitorResultDto {
 }
 
 /// Loudness from 0 to 1 of each open source; `None` for a closed one.
-#[cfg_attr(not(any(target_os = "windows", target_os = "android")), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "android", target_os = "linux")), allow(dead_code))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeechLevelsEventDto {
@@ -151,7 +155,7 @@ pub struct SpeechErrorDto {
     pub message: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeechTranscriptSegmentDto {
     pub id: String,

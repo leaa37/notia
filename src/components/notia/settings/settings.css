@@ -229,6 +229,35 @@
 }
 
 .notia-settings-row[data-emphasis] { padding-top: 16px; padding-bottom: 16px; }
+
+/* Confirmaciones (IA): one collapsible group per area of the agent. */
+.notia-settings-confirmations-group { border-top: 1px solid var(--settings-divider); }
+.notia-settings-confirmations-group > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-height: 48px;
+  padding: 10px 20px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--settings-text);
+}
+.notia-settings-confirmations-group > summary::-webkit-details-marker { display: none; }
+.notia-settings-confirmations-group > summary:focus-visible { outline: 2px solid var(--settings-accent); outline-offset: -2px; }
+.notia-settings-confirmations-chevron { flex: none; color: var(--settings-muted); transition: transform 0.15s ease; }
+.notia-settings-confirmations-group[open] .notia-settings-confirmations-chevron { transform: rotate(90deg); }
+.notia-settings-confirmations-title { font-weight: 600; }
+.notia-settings-confirmations-count { margin-left: auto; color: var(--settings-muted); font-size: 0.85em; }
+.notia-settings-confirmations-group .notia-settings-row { padding-left: 46px; }
+@media (max-width: 600px) {
+  .notia-settings-confirmations-group > summary { padding: 10px 16px; }
+  .notia-settings-confirmations-count { margin-left: 26px; flex-basis: 100%; }
+  .notia-settings-confirmations-group .notia-settings-row { padding-left: 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .notia-settings-confirmations-chevron { transition: none; }
+}
 .notia-settings-row-text { flex: 1 1 240px; min-width: 0; }
 
 .notia-settings-row-label {
@@ -587,6 +616,13 @@
 .notia-settings-list-row { display: flex; align-items: center; gap: 12px; padding: 10px 20px; }
 .notia-settings-list-name { flex: 1 1 auto; min-width: 0; font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
 .notia-settings-row-label > .notia-settings-list-name { flex: 0 1 auto; }
+.notia-location-history { margin-top: 6px; }
+.notia-location-history summary { cursor: pointer; min-height: 32px; display: inline-flex; align-items: center; }
+.notia-location-history ul { margin: 4px 0 0; padding-left: 18px; display: grid; gap: 4px; }
+.notia-settings-row-description a { color: var(--color-accent-text); }
+@media (pointer: coarse) {
+  .notia-location-history summary { min-height: 44px; }
+}
 .notia-settings-count { width: 96px; flex-shrink: 0; text-align: right; }
 
 .notia-settings-user { display: flex; flex-direction: column; gap: 12px; padding: 18px 20px; }
@@ -1028,3 +1064,4 @@
 .notia-settings-modal .notia-public-space-picker-head .notia-settings-field { flex: 1; width: auto; }
 .notia-public-space-picker .notia-public-space-options { max-height: 280px; overflow-y: auto; }
 .notia-public-space-picker .notia-settings-empty { padding: 12px 4px 4px; }
+.notia-settings-image-progress[data-exhausted="true"] > span { background: var(--settings-danger); }

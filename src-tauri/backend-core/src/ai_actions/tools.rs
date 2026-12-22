@@ -136,6 +136,21 @@ pub fn input_from_arguments(arguments: &Value, base: AiActionInput) -> Result<Ai
     if let Some(prompt) = arguments.get("prompt") {
         input.prompt = prompt.as_str().ok_or_else(|| invalid("prompt tiene que ser texto."))?.to_string();
     }
+    match arguments.get("workflow") {
+        None => {}
+        Some(Value::Null) => input.workflow = None,
+        Some(Value::String(name)) if name.trim().is_empty() => input.workflow = None,
+        Some(Value::String(name)) => {
+            let keep = input.workflow.as_ref().filter(|workflow| workflow.name == name.trim()).map(|workflow| workflow.inputs.clone()).unwrap_or_default();
+            input.workflow = Some(super::AiActionWorkflow { name: name.trim().to_string(), inputs: keep });
+        }
+        Some(_) => return Err(invalid("workflow tiene que ser el nombre de un workflow.")),
+    }
+    if let Some(inputs) = arguments.get("workflowInputs") {
+        let inputs = inputs.as_object().ok_or_else(|| invalid("workflowInputs tiene que ser un objeto."))?;
+        let workflow = input.workflow.as_mut().ok_or_else(|| invalid("workflowInputs necesita workflow."))?;
+        workflow.inputs = inputs.clone();
+    }
     input.date = optional_field(arguments, "date", input.date)?;
     input.time = optional_field(arguments, "time", input.time)?;
     input.from = optional_field(arguments, "from", input.from)?;
@@ -185,6 +200,14 @@ pub fn field_errors_message(errors: &[FieldError]) -> String {
     format!("La acción no es válida. {fields}")
 }
 
+fn workflow_inputs_text(workflow: &super::AiActionWorkflow) -> String {
+    if workflow.inputs.is_empty() {
+        String::new()
+    } else {
+        format!(" con {}", clipped(&Value::Object(workflow.inputs.clone()).to_string(), 300))
+    }
+}
+
 fn kind_noun(kind: AiActionKind) -> &'static str {
     match kind {
         AiActionKind::Reminder => "el recordatorio",
@@ -210,7 +233,9 @@ pub fn create_summary(valid: &ValidAction, zone_name: &str, enabled: bool, now_m
     let zone = time_zone(zone_name);
     let when = schedule_label(&valid.schedule, &zone, today(&zone, now_ms));
     let paused = if enabled { "" } else { " (pausada)" };
-    format!("Crear {} «{}» · {when}{paused}.\nPrompt: {}", kind_noun(valid.kind), valid.name, valid.prompt)
+    let workflow = valid.workflow.as_ref().map(|workflow| format!("\nWorkflow: {}{}", workflow.name, workflow_inputs_text(workflow))).unwrap_or_default();
+    let prompt = if valid.prompt.is_empty() { "\nSin prompt: avisa solo si el workflow falla.".to_string() } else { format!("\nPrompt: {}", valid.prompt) };
+    format!("Crear {} «{}» · {when}{paused}.{workflow}{prompt}", kind_noun(valid.kind), valid.name)
 }
 
 /// Confirmation of an update: only what changes.
@@ -230,6 +255,12 @@ pub fn update_summary(before: &AiAction, valid: &ValidAction, enabled: Option<bo
     }
     if valid.prompt != before.prompt {
         changes.push(format!("prompt «{}»", clipped(&valid.prompt, 400)));
+    }
+    if valid.workflow != before.workflow {
+        changes.push(match &valid.workflow {
+            Some(workflow) => format!("workflow {}{}", workflow.name, workflow_inputs_text(workflow)),
+            None => "sin workflow".to_string(),
+        });
     }
     match enabled {
         Some(true) if !before.enabled => changes.push("activarla".into()),
@@ -401,7 +432,7 @@ mod tests {
     #[test]
     fn the_confirmations_say_what_changes() {
         let before = action("a1", "Revisión");
-        let mut after = ValidAction { name: "Revisión".into(), prompt: before.prompt.clone(), kind: before.kind, schedule: before.schedule.clone() };
+        let mut after = ValidAction { name: "Revisión".into(), prompt: before.prompt.clone(), kind: before.kind, schedule: before.schedule.clone(), workflow: None };
         assert_eq!(update_summary(&before, &after, None, 0), "Guardar «Revisión» sin cambios.");
         if let AiSchedule::Recurring { rule } = &mut after.schedule {
             rule.every = 2;

@@ -19,6 +19,7 @@ import { useTextDocumentAutosave } from './hooks/useTextDocumentAutosave'
 import { useColdPassSession } from './hooks/useColdPassSession'
 import { useLibraryTreeSync } from './hooks/useLibraryTreeSync'
 import { useTabManager } from './hooks/useTabManager'
+import { useWindowTabs } from './hooks/useWindowTabs'
 import { useDocumentOpener } from './hooks/useDocumentOpener'
 import { useToolbarActions } from './hooks/useToolbarActions'
 import { useFileTreeActions } from './hooks/useFileTreeActions'
@@ -44,13 +45,16 @@ import { selectSelectedLibraryId, selectActiveLibrary } from '../../features/lib
 import { activateSpecialTab, setActiveTabPath, COLDPASS_WORKSPACE_TAB_PATH, HOME_WORKSPACE_TAB_PATH } from '../../features/documents/documentsSlice'
 import { selectTreeNodes, selectActiveDocument, selectActiveWorkspaceView, selectFlatFileList } from '../../features/documents/documentsSelectors'
 import { notiaTimer } from '../../services/runtime/notiaLogger'
-import { saveAiPreferences } from '../../services/preferences/aiSettingsStorage'
+import { saveAiPreferences, withoutAiKeys } from '../../services/preferences/aiSettingsStorage'
+import { themeShellClass } from '../../services/preferences/themeStorage'
 import { useBackupSettingsMigration } from './hooks/useBackupSettingsMigration'
 import { useDevicePreferencesPersistence } from './hooks/useDevicePreferencesPersistence'
 import type { MarkdownDocumentUpdate, MarkdownSelectionContext } from '../../types/views/markdownSelection'
 import { DEFAULT_LIBRARY_CONTEXTS, type LibraryContext } from '../../services/contexts/libraryContexts'
 import { TASK_MANAGER_LOCAL_LIBRARY_USER_ID } from '../../modules/task-manager/types/taskManagerTypes'
 import { PerformanceProfiler } from './PerformanceProfiler'
+import { WorkflowApprovalBanner } from '../../modules/workflows/components/WorkflowApprovalBanner'
+import { subscribeOpenWorkflow } from '../../modules/workflows/services/workflowNavigation'
 
 /**
  * What the shell reads of the active document: its text changes on every
@@ -63,6 +67,8 @@ function selectActiveDocumentIdentity(state: RootState) {
 
 function NotiaMenuComponent() {
   const dispatch = useAppDispatch()
+  // «Abrir workflow» in a chat reply opens the Workflows tab, which takes it.
+  useEffect(() => subscribeOpenWorkflow(() => { dispatch(activateSpecialTab('workflows')) }), [dispatch])
   const isRightChatPanelOpen = useAppSelector(selectIsRightChatPanelOpen)
   const theme = useAppSelector(selectTheme)
   const explorerRefreshIntervalMs = useAppSelector(selectExplorerRefreshIntervalMs)
@@ -328,7 +334,7 @@ function NotiaMenuComponent() {
   const handleAiPreferencesChange = useCallback<(value: Parameters<typeof setAiSettings>[0]) => void>(
     (next) => {
       saveAiPreferences(next)
-      dispatch(setAiSettings({ ...next, apiKey: '' }))
+      dispatch(setAiSettings(withoutAiKeys(next)))
     },
     [dispatch],
   )
@@ -389,6 +395,20 @@ function NotiaMenuComponent() {
       }
     })()
   }, [persistDirtyTextDocuments])
+  const handleCloseWindow = useCallback(() => { handleWindowAction('close') }, [handleWindowAction])
+  const {
+    tabDragStart: handleTabDragStart,
+    tabDragEnd: handleTabDragEnd,
+    tabDrop: handleTabDrop,
+    detachActiveTab: handleDetachActiveTab,
+    mergeWithMainWindow: handleMergeWithMainWindow,
+  } = useWindowTabs({
+    enabled: !isAndroidRuntime && hasHostWindow(),
+    activeLibraryId,
+    openFile: handleOpenFile,
+    releaseTabsForMove: tabManager.releaseTabsForMove,
+    closeWindow: handleCloseWindow,
+  })
   const handleOpenLibraryManager = useCallback(() => { dispatch(setLibraryManagerOpen(true)) }, [dispatch])
   const handleOpenSettings = useCallback(() => { dispatch(setSettingsOpen(true)) }, [dispatch])
   const handleChatWorkspaceTreeChanged = useCallback((pathHint?: string) => {
@@ -551,6 +571,11 @@ function NotiaMenuComponent() {
     textDocumentChange: handleTextDocumentChange,
     chatWorkspaceTreeChanged: handleChatWorkspaceTreeChanged,
     windowAction: handleWindowAction,
+    tabDragStart: handleTabDragStart,
+    tabDragEnd: handleTabDragEnd,
+    tabDrop: handleTabDrop,
+    detachActiveTab: handleDetachActiveTab,
+    mergeWithMainWindow: handleMergeWithMainWindow,
     coldPassOpenCredentialModal: handleOpenColdPassCredentialModal,
     coldPassImportVault: handleImportColdPassVault,
     coldPassEditCredential: handleEditColdPassCredential,
@@ -584,6 +609,11 @@ function NotiaMenuComponent() {
     handleTextDocumentChange,
     handleChatWorkspaceTreeChanged,
     handleWindowAction,
+    handleTabDragStart,
+    handleTabDragEnd,
+    handleTabDrop,
+    handleDetachActiveTab,
+    handleMergeWithMainWindow,
     handleOpenColdPassCredentialModal,
     handleImportColdPassVault,
     handleEditColdPassCredential,
@@ -593,7 +623,7 @@ function NotiaMenuComponent() {
   return (
     <NotiaActionsProvider actions={actionsValue}>
       <div
-        className={`notia-app-shell ${theme === 'dark' ? 'notia-theme-dark' : 'notia-theme-light'} ${
+        className={`notia-app-shell ${themeShellClass(theme)} ${
           isAndroidRuntime ? 'notia-app-shell--android' : ''
         }`.trim()}
       >
@@ -633,6 +663,8 @@ function NotiaMenuComponent() {
           <PerformanceProfiler id="right-panel">
             <NotiaRightPanel
               isMeetingContext={activeWorkspaceView === 'meeting'}
+              isAiTasksContext={activeWorkspaceView === 'ai-tasks'}
+              isWorkflowsContext={activeWorkspaceView === 'workflows'}
               agentCorpusPaths={rightPanelAgentCorpusPaths}
               agentScope={rightPanelAgentScope}
               previousChats={previousChatFiles}
@@ -676,6 +708,7 @@ function NotiaMenuComponent() {
           handleSubmitColdPassCredential={handleSubmitColdPassCredential}
           handleCloseColdPassCredentialModal={handleCloseColdPassCredentialModal}
         />
+        <WorkflowApprovalBanner library={activeLibrary} />
       </div>
     </NotiaActionsProvider>
   )

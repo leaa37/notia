@@ -198,10 +198,7 @@ pub(crate) fn init() -> crate::host::plugin::TauriPlugin<crate::host::Wry> {
     crate::host::plugin::Builder::new("whatsapp-link")
         .setup(|app, _api| {
             let app = app.clone();
-            let _ = std::thread::Builder::new().name("notia-whatsapp-supervisor".into()).spawn(move || loop {
-                std::thread::sleep(SUPERVISOR_INTERVAL);
-                reconcile(&app);
-            });
+            crate::host::async_runtime::every("whatsapp-supervisor", SUPERVISOR_INTERVAL, SUPERVISOR_INTERVAL, move || reconcile(&app));
             Ok(())
         })
         .build()

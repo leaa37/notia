@@ -88,6 +88,12 @@ impl EventHub {
         (receiver, replay)
     }
 
+    /// Whether a client listens now. Closed subscriptions count until the
+    /// next event drops them, so ask right after emitting.
+    pub(crate) fn has_subscribers(&self) -> bool {
+        self.state.lock().is_ok_and(|state| !state.subscribers.is_empty())
+    }
+
     #[cfg(test)]
     fn subscriber_count(&self) -> usize {
         self.state.lock().map(|state| state.subscribers.len()).unwrap_or_default()

@@ -47,6 +47,8 @@ import { configureWikiLinkSerializer, createWikiLinkPlugin, type WikiLinkMenuCon
 import { sheetFitScale, useMarkdownZoom } from './markdown/useMarkdownZoom'
 import { leaveStylusToSystem, marqueeTakesPress } from './markdown/stylusWriting'
 import { createXGraphPlaceholder, isXGraphLanguage } from '../../../engines/markdown/xgraphEngine'
+import { SVG_ANIMATED_LANGUAGE, SVG_LANGUAGE, SVG_STARTERS, svgErrorHtml, svgKindOf, wireSvgBlocks, type SvgKind } from '../../../engines/markdown/svgBlocks'
+import { prepareSvgBlock } from '../../../services/markdown/svgBlocksRuntime'
 import { observeXGraphPreviews } from '../../../services/markdown/xgraphPreviewRuntime'
 import './markdown/xgraph.css'
 import { quickHash } from '../../../modules/mermaid/engines/mermaidEngine'
@@ -353,6 +355,18 @@ function looksLikeMermaid(content: string): boolean {
   if (!trimmed) return false
   const firstLine = trimmed.split('\n')[0]?.trim().toLowerCase() || ''
   return MERMAID_KEYWORDS.some((kw) => firstLine.startsWith(kw.toLowerCase()))
+}
+
+/** The image of an SVG block, as Rust prepares it, or what to fix. */
+function renderSvgPreview(kind: SvgKind, content: string, applyPreview: (value: string) => void): void {
+  void prepareSvgBlock(content, kind)
+    .then((svg) => applyPreview(svg.html))
+    .catch((error: unknown) => applyPreview(svgErrorHtml(error instanceof Error ? error.message : String(error))))
+}
+
+const SVG_MENU_ICONS: Record<SvgKind, string> = {
+  static: '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="M21 15l-5-5L5 21"/></svg>',
+  animated: '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M10 8.5v7l6-3.5z"/></svg>',
 }
 
 function renderMermaidPreview(
@@ -823,6 +837,19 @@ function MarkdownViewInner({
               },
             })
             addGitbookMenu(builder)
+            ;([['svg', 'SVG', 'static', SVG_LANGUAGE], ['svg-animated', 'SVG animado', 'animated', SVG_ANIMATED_LANGUAGE]] as const).forEach(([key, label, kind, language]) => {
+              advancedGroup.addItem(key, {
+                label,
+                icon: SVG_MENU_ICONS[kind],
+                onRun: (ctx) => {
+                  const commands = ctx.get(commandsCtx)
+                  commands.call(clearTextInCurrentBlockCommand.key)
+                  commands.call(setBlockTypeCommand.key, { nodeType: codeBlockSchema.type(ctx), attrs: { language } })
+                  const view = ctx.get(editorViewCtx)
+                  view.dispatch(view.state.tr.insertText(SVG_STARTERS[kind]))
+                },
+              })
+            })
             advancedGroup.addItem('mermaid', {
               label: 'Mermaid',
               icon: '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>',
@@ -843,6 +870,7 @@ function MarkdownViewInner({
 
     let isMounted = true
     const cleanupXGraphPreviews = observeXGraphPreviews(rootRef.current)
+    wireSvgBlocks(rootRef.current)
     const gitbookResolver = new GitbookResolver((request) => {
       const currentLibraryId = libraryIdRef.current
       if (!currentLibraryId) return Promise.resolve(null)
@@ -1041,6 +1069,11 @@ function MarkdownViewInner({
         renderPreview: (language, content, applyPreview) => {
           const lowerLang = language.toLowerCase().trim()
           if (isXGraphLanguage(lowerLang)) return createXGraphPlaceholder(content)
+          const svgKind = svgKindOf(lowerLang)
+          if (svgKind) {
+            renderSvgPreview(svgKind, content, applyPreview)
+            return undefined
+          }
           // Activar preview Mermaid en tres casos:
           // 1. Lenguaje explícitamente "mermaid"
           // 2. Lenguaje vacío pero contenido parece diagrama Mermaid

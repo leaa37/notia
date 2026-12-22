@@ -88,6 +88,8 @@ export interface StartMeetingFileInput {
   expectedSpeakers: number | null
   /** The AI that reviews the transcript once it is finished; `null` without one. */
   settings: unknown
+  /** The library open in the window: Rust reads its `words.md` for the review. */
+  libraryId?: string | null
 }
 
 /** Transcribes an uploaded file as a meeting; returns its session id, which is also the meeting's. */
@@ -100,6 +102,7 @@ export async function startMeetingFileSession(input: StartMeetingFileInput): Pro
       diarizationEnabled: true,
       expectedSpeakers: input.expectedSpeakers,
       settings: input.settings,
+      libraryId: input.libraryId ?? null,
     },
     'No se pudo empezar a transcribir el archivo.',
   )

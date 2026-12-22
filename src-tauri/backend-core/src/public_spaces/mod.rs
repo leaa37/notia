@@ -3,7 +3,11 @@
 //! This module holds the rules: the stored settings, which notes a space
 //! shows, its automatic index, the page HTML and the search.
 
+pub mod devices;
+pub mod editing;
+pub mod assistant;
 pub mod index;
+pub mod metrics;
 pub mod render;
 pub mod search;
 pub mod site;

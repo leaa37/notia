@@ -119,7 +119,7 @@ pub async fn start_speech_session(
     if !speech_service::runtime_integrated() {
         return Err(speech_service::not_integrated_error());
     }
-    #[cfg(any(target_os = "windows", target_os = "android"))]
+    #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
     {
         #[cfg(target_os = "android")]
         crate::mobile_speech_permission::ensure_microphone_permission(&permission_state)?;
@@ -203,7 +203,7 @@ pub async fn start_speech_session(
         }
         Ok(StartSpeechSessionResultDto { session_id })
     }
-    #[cfg(not(any(target_os = "windows", target_os = "android")))]
+    #[cfg(not(any(target_os = "windows", target_os = "android", target_os = "linux")))]
     {
         let _ = (app, state, sources, payload.diarization_enabled, payload.meeting);
         Err(speech_service::not_integrated_error())
@@ -312,7 +312,7 @@ pub fn pause_speech_session(
         }
         return Err(error);
     }
-    #[cfg(any(target_os = "windows", target_os = "android"))]
+    #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
     speech_service::emit_session_state(
         &app,
         &payload.session_id,
@@ -347,7 +347,7 @@ pub fn resume_speech_session(
         }
         return Err(error);
     }
-    #[cfg(any(target_os = "windows", target_os = "android"))]
+    #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
     speech_service::emit_session_state(
         &app,
         &payload.session_id,
@@ -384,7 +384,7 @@ pub async fn stop_speech_session(
         }
         *phase = SpeechPhase::Finalizing;
     }
-    #[cfg(any(target_os = "windows", target_os = "android"))]
+    #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
     speech_service::emit_session_state(
         &app,
         &payload.session_id,
@@ -425,7 +425,7 @@ pub fn consume_speech_turn(
     if let Ok(mut phase) = state.phase.lock() {
         *phase = SpeechPhase::Paused;
     }
-    #[cfg(any(target_os = "windows", target_os = "android"))]
+    #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
     speech_service::emit_session_state(
         &app,
         &payload.session_id,

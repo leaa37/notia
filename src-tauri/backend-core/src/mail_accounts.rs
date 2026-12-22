@@ -6,7 +6,7 @@
 //! Notia is a desktop app: whoever installs it uses their own Google Cloud
 //! project. Its OAuth client (Client ID and Client secret of a «Desktop
 //! app» client) is entered in the settings and kept in the library
-//! configuration, like the Ollama API key.
+//! configuration, like the OpenCode Go API key.
 //!
 //! This module holds the rules: the provider and its permissions, the
 //! Google Cloud client, the authorization address, the browser's answer,

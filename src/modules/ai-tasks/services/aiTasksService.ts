@@ -1,3 +1,4 @@
+import { subscribeToSyncedTables } from '../../../services/sync/syncedDataEvents'
 import { callBackend, subscribeBackend, type Unsubscribe } from '../../../services/transport'
 import type { NotiaLibrary } from '../../../types/notia'
 import type { AiTaskAnswer, AiTaskCard, AiTaskDetail, AiTasksContext, AiTaskThinking } from '../types/aiTasksTypes'
@@ -39,15 +40,30 @@ export function resumeAiTask(library: NotiaLibrary, taskId: string): Promise<voi
   return callBackend('ai_task_resume', { context: tasksContext(library), taskId })
 }
 
+/** La detiene donde está; sigue desde el mismo paso al reanudarla. */
+export function pauseAiTask(library: NotiaLibrary, taskId: string): Promise<void> {
+  return callBackend('ai_task_pause', { context: tasksContext(library), taskId })
+}
+
+/** Marca o desmarca un paso para que la tarea se pause al llegar a él. */
+export function setAiTaskStepPause(library: NotiaLibrary, taskId: string, stepId: string, pause: boolean): Promise<void> {
+  return callBackend('ai_task_step_pause', { context: tasksContext(library), taskId, stepId, pause })
+}
+
 export function deleteAiTask(library: NotiaLibrary, taskId: string): Promise<void> {
   return callBackend('ai_task_delete', { context: tasksContext(library), taskId })
 }
 
 /** Avisa cuando cambia alguna tarea de esta biblioteca. */
-export function subscribeToAiTasks(library: NotiaLibrary, listener: () => void): Promise<Unsubscribe> {
-  return subscribeBackend(AI_TASK_CHANGED_EVENT, (libraryId: unknown) => {
-    if (libraryId === library.id) listener()
-  })
+export async function subscribeToAiTasks(library: NotiaLibrary, listener: () => void): Promise<Unsubscribe> {
+  const stops = await Promise.all([
+    subscribeBackend(AI_TASK_CHANGED_EVENT, (libraryId: unknown) => {
+      if (libraryId === library.id) listener()
+    }),
+    // Tasks created or run on another device of the library.
+    subscribeToSyncedTables(['ai_task'], listener),
+  ])
+  return () => stops.forEach((stop) => stop())
 }
 
 export interface AiTaskThinkingFragment {

@@ -89,7 +89,10 @@ pub struct FinanceContext {
     pub source: String,
 }
 
-pub(crate) fn validate_context(context: &FinanceContext, app: &crate::host::AppHandle) -> Result<Connection, String> {
+pub(crate) fn validate_context(
+    context: &FinanceContext,
+    app: &crate::host::AppHandle,
+) -> Result<crate::database::LibraryConnection, String> {
     #[cfg(target_os = "android")]
     {
         let directory_uri = context
@@ -151,21 +154,9 @@ fn validate_finance_actor(connection: &Connection, context: &FinanceContext) -> 
 /// Event the Finanzas screen listens to, to read its figures again.
 pub const FINANCE_DATA_CHANGED_EVENT: &str = "notia:finance-data-changed";
 
-/// Every finance write ends here: it saves the Android copy back to the
-/// library and tells the open screen that the records changed. Budgets are
-/// told with the write itself (`finance_ops::Applied::budgets`).
-// Only Android saves a copy back: elsewhere the context has nothing to do.
-#[cfg_attr(not(target_os = "android"), allow(unused_variables))]
-pub(crate) fn sync_context(context: &FinanceContext, app: &crate::host::AppHandle) -> Result<(), String> {
-    #[cfg(target_os = "android")]
-    {
-        let directory_uri = context
-            .android_directory_uri
-            .as_deref()
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| "La biblioteca perdió su URI SAF. Volvé a seleccionarla.".to_string())?;
-        crate::database::sync_mobile_library_connection(app, directory_uri)?;
-    }
+/// Every finance write ends here: it tells the open screen that the records
+/// changed. Budgets are told with the write itself (`finance_ops::Applied::budgets`).
+pub(crate) fn sync_context(_context: &FinanceContext, app: &crate::host::AppHandle) -> Result<(), String> {
     use crate::host::Emitter;
     if let Err(error) = app.emit(FINANCE_DATA_CHANGED_EVENT, ()) {
         log::warn!("[notia:finance] evento de cambio no emitido: {error}");
@@ -174,7 +165,7 @@ pub(crate) fn sync_context(context: &FinanceContext, app: &crate::host::AppHandl
 }
 
 /// Runs `write` in one transaction of the library and, once committed,
-/// syncs it. An error rolls everything back.
+/// announces it. An error rolls everything back.
 pub(crate) fn write<T>(
     app: &crate::host::AppHandle,
     context: &FinanceContext,

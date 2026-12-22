@@ -21,7 +21,7 @@ const answers: Record<string, unknown> = {
   },
   backend_list_chats: [{ id: CHAT, filePath: CHAT, title: 'Plan de la semana', group: 'today', pinned: false, agent: null, preview: '¿Qué queda para el viernes?' }],
 }
-const preferences: AiPreferences = { ollamaUrl: 'http://127.0.0.1:11434/api', apiKey: '', selectedModel: '', thinkingEnabled: true, thinkingLevel: 'medium' }
+const preferences: AiPreferences = { ollamaUrl: 'https://ollama.com', selectedModel: '', thinkingEnabled: true, thinkingLevel: 'medium' }
 const library = { id: 'lib', name: 'gaia', path: 'C:/gaia' } as never
 
 /** Width the chat view reports; the phone layout applies below 600 px. */

@@ -10,15 +10,22 @@ const WINDOWS_RUNTIME_RELATIVE_PATH: &[&str] = &[
     "windows-x86_64",
     "sherpa-onnx-c-api.dll",
 ];
+const LINUX_RUNTIME_RELATIVE_PATH: &[&str] = &[
+    "resources",
+    "speech",
+    "runtime",
+    "linux-x86_64",
+    "libsherpa-onnx-c-api.so",
+];
 const ANDROID_RUNTIME_LIBRARY_NAME: &str = "libsherpa-onnx-c-api.so";
 
 pub fn probe(app: &AppHandle) -> SherpaRuntimeStatusDto {
-    #[cfg(any(target_os = "windows", target_os = "android"))]
+    #[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
     {
         return probe_platform(app);
     }
 
-    #[cfg(not(any(target_os = "windows", target_os = "android")))]
+    #[cfg(not(any(target_os = "windows", target_os = "android", target_os = "linux")))]
     {
         let _ = app;
         SherpaRuntimeStatusDto {
@@ -35,7 +42,7 @@ pub fn probe(app: &AppHandle) -> SherpaRuntimeStatusDto {
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn probe_platform(app: &AppHandle) -> SherpaRuntimeStatusDto {
     let runtime_path = match resolve_platform_runtime_path(app) {
         Ok(path) => path,
@@ -72,7 +79,7 @@ fn probe_platform(app: &AppHandle) -> SherpaRuntimeStatusDto {
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 pub(crate) fn resolve_platform_runtime_path(app: &AppHandle) -> Result<PathBuf, String> {
     if cfg!(target_os = "android") {
         return Ok(PathBuf::from(ANDROID_RUNTIME_LIBRARY_NAME));
@@ -81,7 +88,12 @@ pub(crate) fn resolve_platform_runtime_path(app: &AppHandle) -> Result<PathBuf, 
         .path()
         .resource_dir()
         .map_err(|error| format!("No se pudo resolver el directorio de recursos: {error}"))?;
-    for component in WINDOWS_RUNTIME_RELATIVE_PATH {
+    let relative = if cfg!(target_os = "linux") {
+        LINUX_RUNTIME_RELATIVE_PATH
+    } else {
+        WINDOWS_RUNTIME_RELATIVE_PATH
+    };
+    for component in relative {
         path.push(component);
     }
     Ok(path)
@@ -89,7 +101,7 @@ pub(crate) fn resolve_platform_runtime_path(app: &AppHandle) -> Result<PathBuf, 
 
 fn unavailable(installed: bool, message: String) -> SherpaRuntimeStatusDto {
     SherpaRuntimeStatusDto {
-        supported: cfg!(any(target_os = "windows", target_os = "android")),
+        supported: cfg!(any(target_os = "windows", target_os = "android", target_os = "linux")),
         installed,
         compatible: false,
         expected_version: EXPECTED_SHERPA_ONNX_VERSION.to_string(),
@@ -99,15 +111,15 @@ fn unavailable(installed: bool, message: String) -> SherpaRuntimeStatusDto {
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 pub(crate) struct LoadedSherpaLibrary {
     // Rust drops fields in declaration order: sherpa must unload before ORT.
     library: libloading::Library,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     _onnx_runtime: libloading::Library,
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 impl LoadedSherpaLibrary {
     /// The library path is resolved exclusively from Tauri's packaged resource directory.
     /// Keeping `Library` alive guarantees that all resolved function pointers remain valid.
@@ -143,7 +155,27 @@ impl LoadedSherpaLibrary {
                 _onnx_runtime: onnx_runtime,
             });
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "linux")]
+        {
+            let onnx_path = path
+                .parent()
+                .ok_or_else(|| "La ruta del runtime sherpa-onnx no tiene directorio.".to_string())?
+                .join("libonnxruntime.so");
+            if !onnx_path.is_file() {
+                return Err("Falta libonnxruntime.so junto al runtime sherpa-onnx.".to_string());
+            }
+            // The packaged ORT by absolute path first: sherpa's $ORIGIN rpath
+            // then finds it already loaded and never one from the system.
+            let onnx_runtime = unsafe { libloading::Library::new(&onnx_path) }
+                .map_err(|error| format!("No se pudo cargar ONNX Runtime empaquetado: {error}"))?;
+            let library = unsafe { libloading::Library::new(path) }
+                .map_err(|error| format!("No se pudo cargar sherpa-onnx: {error}"))?;
+            return Ok(Self {
+                library,
+                _onnx_runtime: onnx_runtime,
+            });
+        }
+        #[cfg(target_os = "android")]
         {
             let library = unsafe { libloading::Library::new(path) }
                 .map_err(|error| format!("No se pudo cargar sherpa-onnx: {error}"))?;
@@ -184,7 +216,7 @@ impl LoadedSherpaLibrary {
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 unsafe fn read_static_c_string(
     value: *const std::ffi::c_char,
     label: &str,

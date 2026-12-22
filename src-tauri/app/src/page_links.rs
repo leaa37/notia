@@ -35,7 +35,7 @@ pub(crate) struct PageLinkResult {
     /// Value the current note must keep (`N/A` when it is not a link).
     current_value: String,
     changed: bool,
-    error: Option<String>,
+    pub(crate) error: Option<String>,
 }
 
 struct Documents<'a> {
@@ -104,7 +104,7 @@ pub(crate) async fn backend_sync_page_link(
         .map_err(|_| BackendError::new(BackendErrorCode::Internal, "No se pudo sincronizar el enlace.", true))?
 }
 
-fn sync_page_link(app: &AppHandle, payload: PageLinkPayload) -> Result<PageLinkResult, BackendError> {
+pub(crate) fn sync_page_link(app: &AppHandle, payload: PageLinkPayload) -> Result<PageLinkResult, BackendError> {
     let (key, opposite) = match payload.key.as_str() {
         "nextPage" => ("nextPage", "previousPage"),
         "previousPage" => ("previousPage", "nextPage"),

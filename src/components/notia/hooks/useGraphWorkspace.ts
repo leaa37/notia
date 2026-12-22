@@ -6,7 +6,7 @@ import type { NotiaLibrary } from '../../../types/notia'
 
 interface UseGraphWorkspaceParams {
   activeLibrary: NotiaLibrary | null
-  activeWorkspaceView: 'graph' | 'chat' | 'task-manager' | 'coldpass' | 'meeting' | 'finance' | 'agenda' | 'documents' | 'routine' | 'ai-actions' | 'ai-tasks' | 'recipes' | 'health' | 'gym' | 'home'
+  activeWorkspaceView: 'graph' | 'chat' | 'task-manager' | 'coldpass' | 'meeting' | 'finance' | 'agenda' | 'documents' | 'routine' | 'ai-actions' | 'ai-tasks' | 'workflows' | 'recipes' | 'health' | 'gym' | 'home'
 }
 
 export function useGraphWorkspace({

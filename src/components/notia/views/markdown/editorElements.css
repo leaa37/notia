@@ -405,6 +405,12 @@
 .notia-markdown-editor-root .milkdown .milkdown-table-block :is(th, td) {
   white-space: normal;
   overflow-wrap: break-word;
+  hyphens: auto;
+}
+
+/* An address or code without spaces breaks before it widens the table (as on the wiki). */
+.notia-markdown-editor-root .milkdown .milkdown-table-block :is(th, td) :is(a, code) {
+  overflow-wrap: anywhere;
 }
 
 .notia-markdown-editor-root .milkdown .milkdown-table-block :is(th, td):not([data-colwidth]) {
@@ -693,27 +699,32 @@
 }
 
 .notia-markdown-editor-root .milkdown .milkdown-code-block[data-notia-kind='mermaid'] > .tools,
+.notia-markdown-editor-root .milkdown .milkdown-code-block[data-notia-kind='svg'] > .tools,
 .notia-markdown-editor-root .milkdown .milkdown-code-block[data-notia-kind='xgraph'] > .tools {
   justify-content: flex-start;
 }
 
 .notia-markdown-editor-root .milkdown .milkdown-code-block[data-notia-kind='mermaid'] .tools .tools-button-group,
+.notia-markdown-editor-root .milkdown .milkdown-code-block[data-notia-kind='svg'] .tools .tools-button-group,
 .notia-markdown-editor-root .milkdown .milkdown-code-block[data-notia-kind='xgraph'] .tools .tools-button-group {
   margin-left: auto;
 }
 
 .notia-markdown-editor-root .milkdown .milkdown-code-block[data-notia-kind='mermaid'] .tools .copy-button,
 .notia-markdown-editor-root .milkdown .milkdown-code-block[data-notia-kind='mermaid'] .tools .preview-toggle-button,
+.notia-markdown-editor-root .milkdown .milkdown-code-block[data-notia-kind='svg'] .tools .preview-toggle-button,
 .notia-markdown-editor-root .milkdown .milkdown-code-block[data-notia-kind='xgraph'] .tools .copy-button {
   display: none;
 }
 
 .notia-markdown-editor-root .milkdown .milkdown-code-block[data-notia-kind='mermaid'] .preview-label,
+.notia-markdown-editor-root .milkdown .milkdown-code-block[data-notia-kind='svg'] .preview-label,
 .notia-markdown-editor-root .milkdown .milkdown-code-block[data-notia-kind='xgraph'] .preview-label {
   display: none;
 }
 
-.notia-markdown-editor-root .milkdown .milkdown-code-block[data-notia-kind='mermaid'] .preview {
+.notia-markdown-editor-root .milkdown .milkdown-code-block[data-notia-kind='mermaid'] .preview,
+.notia-markdown-editor-root .milkdown .milkdown-code-block[data-notia-kind='svg'] .preview {
   padding: 18px 16px;
   background-image: radial-gradient(color-mix(in srgb, var(--color-border-soft) 70%, transparent) 1px, transparent 1px);
   background-size: 16px 16px;
@@ -721,9 +732,120 @@
 
 .notia-markdown-editor-root .milkdown .milkdown-code-block[data-notia-kind='mermaid'][data-notia-view='code'] .preview-panel,
 .notia-markdown-editor-root .milkdown .milkdown-code-block[data-notia-kind='mermaid'][data-notia-view='preview'] .codemirror-host,
-.notia-markdown-editor-root .milkdown .milkdown-code-block[data-notia-kind='mermaid'][data-notia-view='preview'] .preview-divider {
+.notia-markdown-editor-root .milkdown .milkdown-code-block[data-notia-kind='mermaid'][data-notia-view='preview'] .preview-divider,
+.notia-markdown-editor-root .milkdown .milkdown-code-block[data-notia-kind='svg'][data-notia-view='code'] .preview-panel,
+.notia-markdown-editor-root .milkdown .milkdown-code-block[data-notia-kind='svg'][data-notia-view='preview'] .codemirror-host,
+.notia-markdown-editor-root .milkdown .milkdown-code-block[data-notia-kind='svg'][data-notia-view='preview'] .preview-divider {
   display: none;
 }
+
+/* ---------- SVG blocks (svg, svg-animated) ---------- */
+
+.notia-markdown-editor-root .notia-svg {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+}
+
+.notia-markdown-editor-root .notia-svg img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.notia-markdown-editor-root .notia-svg img[data-fluid='true'] {
+  width: 100%;
+}
+
+.notia-markdown-editor-root .notia-svg-stage {
+  width: 100%;
+  overflow: hidden;
+  contain: paint;
+}
+
+.notia-markdown-editor-root .notia-svg img[hidden] {
+  display: none;
+}
+
+.notia-markdown-editor-root .notia-svg-controls {
+  display: none;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+
+.notia-markdown-editor-root .notia-svg[data-svg-live='on'] .notia-svg-controls {
+  display: flex;
+}
+
+.notia-markdown-editor-root .notia-svg-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 1px solid var(--color-border-soft);
+  border-radius: 8px;
+  background: var(--color-card-bg);
+  color: var(--color-body-text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.notia-markdown-editor-root .notia-svg-control > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.notia-markdown-editor-root .notia-svg-control svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.notia-markdown-editor-root .notia-svg[data-svg-state='playing'] [data-svg-when='paused'],
+.notia-markdown-editor-root .notia-svg[data-svg-state='paused'] [data-svg-when='playing'] {
+  display: none;
+}
+
+.notia-markdown-editor-root .notia-svg-control:hover:not(:disabled),
+.notia-markdown-editor-root .notia-svg-control[aria-pressed='true'] {
+  border-color: var(--color-accent-text);
+  color: var(--color-accent-text);
+}
+
+.notia-markdown-editor-root .notia-svg-control:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.notia-markdown-editor-root .notia-svg-control:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .notia-markdown-editor-root .notia-svg-control {
+    min-height: 44px;
+    padding: 8px 14px;
+  }
+}
+
+.notia-markdown-editor-root .notia-svg-error {
+  margin: 0;
+  color: var(--color-coral);
+  font-size: 13px;
+}
+
 
 .notia-markdown-editor-root .milkdown .milkdown-code-block .notia-code-caption {
   color: var(--color-muted-text);

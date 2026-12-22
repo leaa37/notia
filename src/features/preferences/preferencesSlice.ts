@@ -1,6 +1,6 @@
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit'
-import { loadThemePreference, saveThemePreference, type NotiaTheme } from '../../services/preferences/themeStorage'
-import { loadAiPreferences, type AiPreferences } from '../../services/preferences/aiSettingsStorage'
+import { loadThemePreference, nextTheme, saveThemePreference, type NotiaTheme } from '../../services/preferences/themeStorage'
+import { loadAiPreferences, withoutAiKeys, type AiPreferences } from '../../services/preferences/aiSettingsStorage'
 import { loadInkMathPreferences, saveInkMathPreferences, type InkMathPreferences } from '../../services/preferences/inkMathSettingsStorage'
 import { loadExplorerRefreshIntervalMs, saveExplorerRefreshIntervalMs } from '../../services/preferences/explorerPanelStorage'
 import type { PreferencesState } from './preferencesTypes'
@@ -36,14 +36,14 @@ const preferencesSlice = createSlice({
       saveThemePreference(action.payload)
     },
     toggleTheme(state) {
-      const next = state.theme === 'dark' ? 'light' : 'dark'
+      const next = nextTheme(state.theme)
       state.theme = next
       saveThemePreference(next)
     },
     setAiSettings(state, action: PayloadAction<AiPreferences>) {
       // Keep provider credentials out of Redux. The boundary callback updates
       // credential storage before dispatching this redacted action.
-      state.aiSettings = { ...action.payload, apiKey: '' }
+      state.aiSettings = withoutAiKeys(action.payload)
     },
     setInkMathPreferences(state, action: PayloadAction<InkMathPreferences>) {
       state.inkMathPreferences = action.payload

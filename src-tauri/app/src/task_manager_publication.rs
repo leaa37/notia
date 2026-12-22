@@ -7,62 +7,62 @@ use std::{
     sync::{mpsc, Arc, Mutex},
 };
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 use crate::server::http::{
     http_body, is_websocket_upgrade, json_error, json_response, json_response_with_headers,
     read_http_request, request_cookie, request_line_parts, request_origin_is_expected, response,
     serve_http_redirect, text_response, websocket_timeout, PrefixedStream,
 };
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 use crate::server::network::local_network_ip;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 use std::io::{self, Read, Write};
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 use std::sync::TryLockError;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 use crate::host::{Emitter, Manager};
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 use tungstenite::{
     accept_with_config, protocol::WebSocketConfig, Error as WebSocketError, Message, WebSocket,
 };
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 const MAX_PUBLICATION_WS_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 const PUBLICATION_PROTOCOL_VERSION: u16 = 1;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 const PUBLICATION_CHANGE_HISTORY_LIMIT: usize = 256;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 const PUBLICATION_WS_QUEUE_LIMIT: usize = 64;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 const MAX_PUBLICATION_AUTHENTICATED_SESSIONS: usize = 64;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 const MAX_PUBLICATION_CONNECTIONS: usize = 128;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 const PUBLICATION_CHANGED_PATH_LIMIT: usize = 32;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 const PUBLICATION_LATENCY_BUCKETS_MS: [u64; 6] = [50, 100, 250, 500, 1_000, 5_000];
 const TASK_MANAGER_PUBLICATION_PATH: &str = "/task-manager";
 const PUBLISHED_VAULT_ALIAS: &str = "published-vault";
 const DEFAULT_PUBLICATION_CLIENT_LIMIT: usize = 64;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 const PUBLICATION_SESSION_TTL: Duration = Duration::from_secs(12 * 60 * 60);
 /// «Recordar sesión» of the published Task Manager's sign-in.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 const PUBLICATION_REMEMBERED_SESSION_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 const PUBLICATION_HOST_MUTATION_WAIT: Duration = Duration::from_secs(30);
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 const PUBLICATION_BATCH_RECONNECT_GRACE: Duration = Duration::from_secs(20);
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn publication_client_limit(publication: &TaskManagerPublicationPayload) -> usize {
     publication
         .max_clients
@@ -117,7 +117,6 @@ fn default_publication_client_limit() -> usize {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PublishedAiPreferences {
-    ollama_url: String,
     #[serde(default)]
     api_key: String,
     selected_model: String,
@@ -125,7 +124,7 @@ struct PublishedAiPreferences {
     thinking_level: String,
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PublishedAiStreamRequest {
@@ -138,7 +137,7 @@ struct PublishedAiStreamRequest {
 }
 
 /// The guest's answer to the question its turn waits on, or a cancel.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PublishedAiControlRequest {
@@ -147,12 +146,12 @@ struct PublishedAiControlRequest {
     answer: Option<crate::ai_chat::InteractionAnswer>,
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 const MAX_PUBLISHED_CHAT_MESSAGES: usize = 100;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 const MAX_PUBLISHED_CHAT_TEXT: usize = 50_000;
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn valid_published_request_id(request_id: &str) -> bool {
     (1..=64).contains(&request_id.len())
         && request_id.chars().all(|character| character.is_ascii_alphanumeric() || character == '-' || character == '_')
@@ -160,7 +159,7 @@ fn valid_published_request_id(request_id: &str) -> bool {
 
 /// The conversation the page sent, as the agent reads it; `None` when it
 /// breaks the limits or has a role other than the person's or the assistant's.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn published_chat_messages(messages: &[PublishedAiChatMessage]) -> Option<Vec<crate::backend::chat_history::StoredChatMessage>> {
     use crate::backend::chat_history::{ChatRole, StoredChatMessage};
     if messages.len() > MAX_PUBLISHED_CHAT_MESSAGES {
@@ -184,7 +183,7 @@ fn published_chat_messages(messages: &[PublishedAiChatMessage]) -> Option<Vec<cr
         .collect()
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[derive(Debug, Deserialize, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct PublishedAiChatMessage {
@@ -192,7 +191,7 @@ struct PublishedAiChatMessage {
     content: String,
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PublicationHelloFrame {
@@ -204,7 +203,7 @@ struct PublicationHelloFrame {
     last_sequence: Option<u64>,
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PublicationCancelFrame {
@@ -215,7 +214,7 @@ struct PublicationCancelFrame {
     operation_id: String,
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PublicationMutateFrame {
@@ -228,7 +227,7 @@ struct PublicationMutateFrame {
     args: Value,
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PublicationMutationCommand {
     TaskManagerWriteTicketSource,
@@ -240,7 +239,7 @@ enum PublicationMutationCommand {
     EndBatch,
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 impl PublicationMutationCommand {
     fn parse(command: &str) -> Option<Self> {
         match command {
@@ -257,7 +256,7 @@ impl PublicationMutationCommand {
 
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[derive(Debug, Clone)]
 struct PublicationChange {
     publication_epoch: String,
@@ -271,28 +270,28 @@ struct PublicationChange {
     changed_paths: Vec<String>,
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[derive(Debug, Clone)]
 struct PublicationSocketEvent {
     payload: Value,
     close_after_send: bool,
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[derive(Debug)]
 struct PublicationSocketSubscriber {
     device_id: String,
     sender: mpsc::SyncSender<PublicationSocketEvent>,
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[derive(Debug)]
 struct PublicationAiStream {
     device_id: String,
     cancellation: Arc<AtomicBool>,
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[derive(Debug, Clone)]
 struct PublicationMutationAck {
     result: Value,
@@ -302,7 +301,7 @@ struct PublicationMutationAck {
     changed_paths: Vec<String>,
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[derive(Debug, Default)]
 struct PublicationMutationBatch {
     changed: bool,
@@ -312,7 +311,7 @@ struct PublicationMutationBatch {
     activity_generation: u64,
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 impl PublicationMutationBatch {
     fn record(
         &mut self,
@@ -353,11 +352,11 @@ pub(crate) fn published_board_ids(app: &crate::host::AppHandle, library_id: &str
     let state = app.try_state::<TaskManagerPublicationState>()?;
     let guard = state.inner.lock().ok()?;
     let payload = guard.payload.as_ref().filter(|payload| payload.library_id.as_deref() == Some(library_id))?;
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
         Some(publication_task_manager_board_ids(payload)).filter(|ids| !ids.is_empty())
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = payload;
         None
@@ -366,10 +365,10 @@ pub(crate) fn published_board_ids(app: &crate::host::AppHandle, library_id: &str
 
 /// Third field of a session «Recordar sesión» opened: it outlives this run
 /// of Notia (see `store_remembered_sessions`).
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 const REMEMBERED_SESSION_MARK: &str = "remembered";
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn encode_authenticated_session(user_id: &str, ttl: Duration, remembered: bool) -> String {
     let expires_at = SystemTime::now()
         .checked_add(ttl)
@@ -390,7 +389,7 @@ fn authenticated_session_user(value: &str) -> &str {
         .unwrap_or(value)
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn authenticated_session_expired(value: &str) -> bool {
     let Some(expires_at) = value.split('\0').nth(1) else {
         // Test fixtures and sessions created by older in-memory versions have
@@ -404,7 +403,7 @@ fn authenticated_session_expired(value: &str) -> bool {
     })
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn authenticated_session_remembered(value: &str) -> bool {
     value.split('\0').nth(2) == Some(REMEMBERED_SESSION_MARK)
 }
@@ -417,14 +416,14 @@ fn authenticated_session_remembered(value: &str) -> bool {
 /// browser's 30-day cookie keeps working. They go away when they expire,
 /// when the user's access is revoked, when the password changes and when
 /// the Owner stops the publication.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[derive(Serialize, Deserialize)]
 struct RememberedSessionsFile {
     library_id: String,
     sessions: HashMap<String, String>,
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn remembered_sessions_path(app: &crate::host::AppHandle, library_id: &str) -> Option<std::path::PathBuf> {
     let key = library_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(64).collect::<String>();
     if key.is_empty() {
@@ -433,7 +432,7 @@ fn remembered_sessions_path(app: &crate::host::AppHandle, library_id: &str) -> O
     app.path().app_data_dir().ok().map(|directory| directory.join("task-manager-publication").join(format!("sessions-{key}.bin")))
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn remembered_sessions_target(guard: &PublicationRuntime) -> Option<(crate::host::AppHandle, String)> {
     let app = guard.app_handle.clone()?;
     let library_id = guard.payload.as_ref()?.library_id.clone()?;
@@ -441,7 +440,7 @@ fn remembered_sessions_target(guard: &PublicationRuntime) -> Option<(crate::host
 }
 
 /// Writes the remembered sessions still valid; without any, the file goes.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn store_remembered_sessions(guard: &PublicationRuntime) {
     let Some((app, library_id)) = remembered_sessions_target(guard) else {
         return;
@@ -471,13 +470,23 @@ fn store_remembered_sessions(guard: &PublicationRuntime) {
     }
     let temporary = path.with_extension("bin.tmp");
     if std::fs::write(&temporary, sealed).is_ok() {
+        // Outside Windows `device_secret` does not seal: only this account
+        // may read the tokens.
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600)).is_err() {
+                let _ = std::fs::remove_file(&temporary);
+                return;
+            }
+        }
         let _ = std::fs::rename(&temporary, &path);
     }
 }
 
 /// Brings back the remembered sessions of the library being published, up
 /// to the publication's client limit.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn restore_remembered_sessions(guard: &mut PublicationRuntime) {
     let Some((app, library_id)) = remembered_sessions_target(guard) else {
         return;
@@ -505,7 +514,7 @@ fn restore_remembered_sessions(guard: &mut PublicationRuntime) {
 }
 
 /// The Owner stopped the publication: the remembered sessions end too.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn forget_remembered_sessions(guard: &PublicationRuntime) {
     if let Some((app, library_id)) = remembered_sessions_target(guard) {
         if let Some(path) = remembered_sessions_path(&app, &library_id) {
@@ -514,7 +523,7 @@ fn forget_remembered_sessions(guard: &PublicationRuntime) {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn authenticated_session_active(runtime: &PublicationRuntime, session_id: &str) -> bool {
     runtime
         .authenticated_sessions
@@ -522,7 +531,7 @@ fn authenticated_session_active(runtime: &PublicationRuntime, session_id: &str) 
         .is_some_and(|value| !authenticated_session_expired(value))
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn prune_expired_authenticated_sessions(runtime_state: &Arc<Mutex<PublicationRuntime>>) {
     if let Ok(mut runtime) = runtime_state.lock() {
         let expired_users: HashSet<String> = runtime
@@ -551,7 +560,7 @@ pub fn revoke_library_user_sessions(state: &TaskManagerPublicationState, user_id
         runtime
             .authenticated_sessions
             .retain(|_, session_user_id| authenticated_session_user(session_user_id) != user_id);
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
         {
             cancel_publication_ai_streams_for_device(&mut runtime, user_id);
             cancel_published_ai_host_requests_for_user(&mut runtime, user_id);
@@ -561,7 +570,7 @@ pub fn revoke_library_user_sessions(state: &TaskManagerPublicationState, user_id
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[derive(Debug, Default)]
 struct PublicationMetrics {
     websocket_frames_received: u64,
@@ -625,49 +634,49 @@ struct PublicationRuntime {
     payload: Option<TaskManagerPublicationPayload>,
     server_started: bool,
     authenticated_sessions: HashMap<String, String>,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     publication_epoch: String,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     revision: u64,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     sequence: u64,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     change_history: VecDeque<PublicationChange>,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     websocket_subscribers: HashMap<u64, PublicationSocketSubscriber>,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     next_websocket_subscriber_id: u64,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     active_ai_streams: HashMap<u64, PublicationAiStream>,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     published_ai_requests: HashMap<String, (String, mpsc::Sender<Value>)>,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     next_ai_stream_id: u64,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     completed_mutations: HashMap<String, PublicationMutationAck>,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     mutation_lock: Arc<Mutex<()>>,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     active_connections: usize,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     host_mutation_active: bool,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     host_mutation_batch: PublicationMutationBatch,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     recovery_required: bool,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     metrics: PublicationMetrics,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     last_operation_id: Option<String>,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     last_actor_id: Option<String>,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     mutation_batches: HashMap<String, PublicationMutationBatch>,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     rate_limit_windows: crate::server::rate::RateWindows,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     app_handle: Option<crate::host::AppHandle>,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     assets: Option<Arc<crate::host::AssetResolver<crate::host::Wry>>>,
 }
 
@@ -677,12 +686,12 @@ pub fn publish_task_manager_boards(
     registry: crate::host::State<'_, crate::library_registry::LibraryBindingRegistry>,
     mut payload: TaskManagerPublicationPayload,
 ) -> Result<String, String> {
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = (app, state, registry, payload);
         Err("La publicación de tableros solo está disponible en Windows.".to_string())
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
         if payload.boards.is_empty() {
             return Err("Seleccioná al menos un tablero para publicar.".to_string());
@@ -773,12 +782,12 @@ pub fn publish_task_manager_boards(
 pub fn open_task_manager_publication(
     state: crate::host::State<'_, TaskManagerPublicationState>,
 ) -> Result<(), String> {
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = state;
         Err("La publicación de tableros solo está disponible en Windows.".to_string())
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
         let guard = state
             .inner
@@ -791,8 +800,19 @@ pub fn open_task_manager_publication(
             return Err("Primero publicá al menos un tablero.".to_string());
         }
         let url = format!("https://127.0.0.1:{port}{TASK_MANAGER_PUBLICATION_PATH}");
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", &url])
+        #[cfg(target_os = "windows")]
+        let mut opener = {
+            let mut command = std::process::Command::new("cmd");
+            command.args(["/C", "start", "", &url]);
+            command
+        };
+        #[cfg(target_os = "linux")]
+        let mut opener = {
+            let mut command = std::process::Command::new("xdg-open");
+            command.arg(&url);
+            command
+        };
+        opener
             .spawn()
             .map_err(|_| "No se pudo abrir el navegador predeterminado.")?;
         Ok(())
@@ -802,12 +822,12 @@ pub fn open_task_manager_publication(
 pub fn get_task_manager_publication_url(
     state: crate::host::State<'_, TaskManagerPublicationState>,
 ) -> Result<String, String> {
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = state;
         Err("La publicación de tableros solo está disponible en Windows.".to_string())
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
         let guard = state
             .inner
@@ -824,7 +844,7 @@ pub fn get_task_manager_publication_url(
 pub fn get_task_manager_publication_status(
     state: crate::host::State<'_, TaskManagerPublicationState>,
 ) -> Result<TaskManagerPublicationStatus, String> {
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = state;
         Ok(TaskManagerPublicationStatus {
@@ -855,7 +875,7 @@ pub fn get_task_manager_publication_status(
             recovery_required: false,
         })
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
         let guard = state
             .inner
@@ -865,7 +885,7 @@ pub fn get_task_manager_publication_status(
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn publication_status_from_runtime(guard: &PublicationRuntime) -> TaskManagerPublicationStatus {
     TaskManagerPublicationStatus {
         active: guard.payload.is_some() && guard.server_started,
@@ -907,12 +927,12 @@ fn publication_status_from_runtime(guard: &PublicationRuntime) -> TaskManagerPub
 pub fn stop_task_manager_publication(
     state: crate::host::State<'_, TaskManagerPublicationState>,
 ) -> Result<(), String> {
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = state;
         Err("La publicación de tableros solo está disponible en Windows.".to_string())
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
         let mutation_lock = state
             .inner
@@ -943,12 +963,12 @@ pub fn stop_task_manager_publication(
 pub async fn begin_task_manager_publication_batch(
     state: crate::host::State<'_, TaskManagerPublicationState>,
 ) -> Result<bool, String> {
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = state;
         return Ok(false);
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
         let runtime = Arc::clone(&state.inner);
         crate::host::async_runtime::spawn_blocking(move || begin_host_publication_batch(&runtime))
@@ -957,7 +977,7 @@ pub async fn begin_task_manager_publication_batch(
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn begin_host_publication_batch(runtime: &Arc<Mutex<PublicationRuntime>>) -> Result<bool, String> {
     let mutation_lock = runtime
         .lock()
@@ -1004,12 +1024,12 @@ fn begin_host_publication_batch(runtime: &Arc<Mutex<PublicationRuntime>>) -> Res
 pub fn end_task_manager_publication_batch(
     state: crate::host::State<'_, TaskManagerPublicationState>,
 ) -> Result<Option<TaskManagerPublicationCursor>, String> {
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = state;
         return Ok(None);
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
         let mutation_lock = state
             .inner
@@ -1067,12 +1087,12 @@ pub fn end_task_manager_publication_batch(
 
 /// Whether the running publication serves this library.
 pub(crate) fn is_publishing_library(state: &TaskManagerPublicationState, library_id: &str) -> bool {
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = (state, library_id);
         false
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
         state.inner.lock().is_ok_and(|guard| {
             guard
@@ -1091,11 +1111,11 @@ pub(crate) fn announce_host_change(
     library_id: &str,
     settings: Option<Value>,
 ) {
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = (state, library_id, settings);
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
         let vault_path = {
             let Ok(mut guard) = state.inner.lock() else {
@@ -1121,7 +1141,7 @@ pub(crate) fn announce_host_change(
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn sanitize_publication_settings(
     mut settings: Value,
     publication: &TaskManagerPublicationPayload,
@@ -1178,7 +1198,7 @@ fn sanitize_publication_settings(
     Ok(settings)
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn is_safe_publication_name(value: &str, max_length: usize) -> bool {
     !value.is_empty()
         && value.chars().count() <= max_length
@@ -1191,7 +1211,7 @@ fn is_safe_publication_name(value: &str, max_length: usize) -> bool {
         && !value.contains('&')
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn is_safe_publication_context(value: &str) -> bool {
     value.len() <= 120
         && value.starts_with('#')
@@ -1202,7 +1222,7 @@ fn is_safe_publication_context(value: &str) -> bool {
             .any(|character| character.is_whitespace() || character.is_control())
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn is_safe_publication_color(value: &str) -> bool {
     let value = value.trim();
     matches!(value.len(), 4 | 7 | 9)
@@ -1212,7 +1232,7 @@ fn is_safe_publication_color(value: &str) -> bool {
             .all(|character| character.is_ascii_hexdigit())
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn merge_shared_publication_settings(candidate: Value, current: &Value) -> Result<Value, String> {
     let candidate = candidate
         .as_object()
@@ -1228,7 +1248,7 @@ fn merge_shared_publication_settings(candidate: Value, current: &Value) -> Resul
     Ok(Value::Object(merged))
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn publication_tls_config(app: &crate::host::AppHandle) -> Result<Arc<ServerConfig>, String> {
     let directory = app
         .path()
@@ -1238,7 +1258,7 @@ fn publication_tls_config(app: &crate::host::AppHandle) -> Result<Arc<ServerConf
     crate::server::tls::server_config(&directory)
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn start_publication_server(
     runtime: Arc<Mutex<PublicationRuntime>>,
     tls_config: Arc<ServerConfig>,
@@ -1304,12 +1324,12 @@ fn start_publication_server(
     Ok(port)
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 struct PublicationConnectionSlot {
     runtime: Arc<Mutex<PublicationRuntime>>,
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 impl Drop for PublicationConnectionSlot {
     fn drop(&mut self) {
         if let Ok(mut guard) = self.runtime.lock() {
@@ -1318,7 +1338,7 @@ impl Drop for PublicationConnectionSlot {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn serve_publication_connection(
     stream: std::net::TcpStream,
     runtime: Arc<Mutex<PublicationRuntime>>,
@@ -1344,7 +1364,7 @@ fn serve_publication_connection(
     );
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn serve_request<S: Read + Write + Send + 'static>(
     mut stream: S,
     runtime: Arc<Mutex<PublicationRuntime>>,
@@ -1580,7 +1600,7 @@ fn serve_request<S: Read + Write + Send + 'static>(
     let _ = stream.write_all(&response);
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn build_publication_client_settings(publication: &TaskManagerPublicationPayload) -> Value {
     let sanitized = sanitize_publication_settings(publication.settings.clone(), publication)
         .unwrap_or_else(|_| serde_json::json!({}));
@@ -1642,7 +1662,7 @@ fn build_publication_client_settings(publication: &TaskManagerPublicationPayload
     })
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn publication_task_manager_board_ids(publication: &TaskManagerPublicationPayload) -> Vec<String> {
     publication
         .settings
@@ -1660,7 +1680,7 @@ fn publication_task_manager_board_ids(publication: &TaskManagerPublicationPayloa
 
 /// The library's contexts (tag and color), which the board and ticket
 /// dialogs offer as in the app.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn publication_contexts(publication: &TaskManagerPublicationPayload, runtime: &Arc<Mutex<PublicationRuntime>>) -> Value {
     let app = runtime.lock().ok().and_then(|guard| guard.app_handle.clone());
     let config = app
@@ -1673,7 +1693,7 @@ fn publication_contexts(publication: &TaskManagerPublicationPayload, runtime: &A
 /// «Cerrar sesión» of the published page: the session ends here (and, when
 /// it was remembered, on this computer too), its streams close and the
 /// browser drops the cookie.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn serve_publication_logout(runtime: &Arc<Mutex<PublicationRuntime>>, session_id: Option<&str>, publication_path: &str) -> Vec<u8> {
     if let (Some(session_id), Ok(mut guard)) = (session_id, runtime.lock()) {
         if let Some(value) = guard.authenticated_sessions.remove(session_id) {
@@ -1692,7 +1712,7 @@ fn serve_publication_logout(runtime: &Arc<Mutex<PublicationRuntime>>, session_id
 }
 
 /// Name and role of the person signed in, for the page's account menu.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn publication_user_view(runtime: &Arc<Mutex<PublicationRuntime>>, publication: &TaskManagerPublicationPayload, user_id: &str) -> (String, &'static str) {
     let role = if user_id == "user-owner" { "Propietario" } else { "Invitado" };
     let name = runtime
@@ -1708,7 +1728,7 @@ fn publication_user_view(runtime: &Arc<Mutex<PublicationRuntime>>, publication: 
     (name, role)
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn build_publication_bootstrap(
     publication: &TaskManagerPublicationPayload,
     runtime: &Arc<Mutex<PublicationRuntime>>,
@@ -1763,7 +1783,7 @@ fn build_publication_bootstrap(
     })
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn publication_task_root_folder(publication: &TaskManagerPublicationPayload) -> String {
     if publication.task_root_at_vault {
         return std::path::Path::new(&publication.vault_path)
@@ -1809,7 +1829,7 @@ fn encode_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn safe_publication_actor_id(device_id: &str) -> String {
     let digest = Sha256::digest(device_id.as_bytes());
     format!("device-{}", encode_hex(&digest[..6]))
@@ -1818,13 +1838,13 @@ fn safe_publication_actor_id(device_id: &str) -> String {
 /// Sign-in page of the published Task Manager, with the design and flows
 /// of the app's sign-in: sign in, first time (users without a password;
 /// the Owner's is created in the app) and change the password.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn serve_library_user_login_page() -> Vec<u8> {
     const LOGIN_HTML: &str = include_str!("task_manager_login.html");
     response("200 OK", "text/html; charset=utf-8", LOGIN_HTML.as_bytes())
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn serve_library_user_login(
     body: &[u8],
     runtime: &Arc<Mutex<PublicationRuntime>>,
@@ -1914,7 +1934,7 @@ fn serve_library_user_login(
 }
 
 /// Reads `{ username, … }` of a password request, after its rate limit.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn password_request(body: &[u8], runtime: &Arc<Mutex<PublicationRuntime>>, bucket: &str) -> Result<Value, Vec<u8>> {
     if !allow_publication_rate(runtime, bucket.to_string(), 10, Duration::from_secs(60)) {
         return Err(publication_rate_limited_response("Demasiados intentos. Esperá antes de volver a intentar."));
@@ -1927,7 +1947,7 @@ fn password_request(body: &[u8], runtime: &Arc<Mutex<PublicationRuntime>>, bucke
     Ok(input)
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn first_password_error(check: &crate::library_users::FirstPasswordCheck) -> Option<&'static str> {
     use crate::library_users::FirstPasswordCheck as Check;
     match check {
@@ -1939,7 +1959,7 @@ fn first_password_error(check: &crate::library_users::FirstPasswordCheck) -> Opt
 }
 
 /// First step of «Primer inicio»: the user exists and has no password yet.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn serve_first_password_check(body: &[u8], runtime: &Arc<Mutex<PublicationRuntime>>, library_path: &str) -> Vec<u8> {
     let input = match password_request(body, runtime, "library-user-first-login") {
         Ok(input) => input,
@@ -1953,7 +1973,7 @@ fn serve_first_password_check(body: &[u8], runtime: &Arc<Mutex<PublicationRuntim
 }
 
 /// «Creá tu contraseña» of a user without password.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn serve_create_first_password(body: &[u8], runtime: &Arc<Mutex<PublicationRuntime>>, library_path: &str) -> Vec<u8> {
     let input = match password_request(body, runtime, "library-user-create-password") {
         Ok(input) => input,
@@ -1975,7 +1995,7 @@ fn serve_create_first_password(body: &[u8], runtime: &Arc<Mutex<PublicationRunti
 
 /// «Cambiar contraseña»: checks the current password; the user's open
 /// sessions end.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn serve_change_password(body: &[u8], runtime: &Arc<Mutex<PublicationRuntime>>, library_path: &str) -> Vec<u8> {
     let input = match password_request(body, runtime, "library-user-change-password") {
         Ok(input) => input,
@@ -2002,12 +2022,12 @@ fn serve_change_password(body: &[u8], runtime: &Arc<Mutex<PublicationRuntime>>, 
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn request_session_token(request: &[u8]) -> Option<&str> {
     request_cookie(request, "notia_task_session")
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn serve_invoke(
     body: &[u8],
     runtime: &Arc<Mutex<PublicationRuntime>>,
@@ -2078,7 +2098,7 @@ fn serve_invoke(
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn current_authenticated_publication(
     runtime: &Arc<Mutex<PublicationRuntime>>,
     session_id: &str,
@@ -2094,7 +2114,7 @@ fn current_authenticated_publication(
 
 /// A disabled or deleted library user loses access on the next request: the
 /// session is dropped instead of living until its TTL expires.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn ensure_publication_session_user_authorized(
     runtime: &Arc<Mutex<PublicationRuntime>>,
     publication: &TaskManagerPublicationPayload,
@@ -2141,7 +2161,7 @@ fn ensure_publication_session_user_authorized(
     Ok(())
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn execute_publication_invoke_unlocked(
     request: Value,
     runtime: &Arc<Mutex<PublicationRuntime>>,
@@ -2268,12 +2288,12 @@ fn execute_publication_invoke_unlocked(
     Err("La URL solo puede acceder a los tableros publicados.".to_string())
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn is_mutating_publication_command(command: &str) -> bool {
     PublicationMutationCommand::parse(command).is_some()
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn validate_publication_mutation_args(
     command: PublicationMutationCommand,
     args: &Value,
@@ -2337,7 +2357,7 @@ fn validate_publication_mutation_args(
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn required_publication_mutation_payload(
     args: &Value,
 ) -> Result<&serde_json::Map<String, Value>, String> {
@@ -2346,7 +2366,7 @@ fn required_publication_mutation_payload(
         .ok_or_else(|| "La mutación publicada requiere un payload válido.".to_string())
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn require_publication_string(
     payload: &serde_json::Map<String, Value>,
     key: &str,
@@ -2363,7 +2383,7 @@ fn require_publication_string(
     Ok(())
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn require_publication_text(
     payload: &serde_json::Map<String, Value>,
     key: &str,
@@ -2383,7 +2403,7 @@ fn require_publication_text(
     Ok(())
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn safe_publication_command_error(command: &str) -> &'static str {
     match command {
         "read_library_file" | "read_markdown_files" => "No se pudo leer el contenido publicado.",
@@ -2394,7 +2414,7 @@ fn safe_publication_command_error(command: &str) -> &'static str {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn publication_change_socket_payload(event: &PublicationChange) -> Value {
     let mut payload = serde_json::json!({
         "type": "changed",
@@ -2417,7 +2437,7 @@ fn publication_change_socket_payload(event: &PublicationChange) -> Value {
     payload
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn publication_changed_paths(
     request: &Value,
     publication: &TaskManagerPublicationPayload,
@@ -2438,7 +2458,7 @@ fn publication_changed_paths(
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn collect_publication_changed_paths(
     value: &Value,
     publication: &TaskManagerPublicationPayload,
@@ -2485,7 +2505,7 @@ fn collect_publication_changed_paths(
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn notify_publication_changed(
     runtime: &Arc<Mutex<PublicationRuntime>>,
     vault_path: &str,
@@ -2587,7 +2607,7 @@ fn notify_publication_changed(
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn publication_protocol_message(message_type: &str, message_id: String) -> Value {
     serde_json::json!({
         "type": message_type,
@@ -2596,7 +2616,7 @@ fn publication_protocol_message(message_type: &str, message_id: String) -> Value
     })
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn current_publication_epoch(runtime: &Arc<Mutex<PublicationRuntime>>) -> String {
     runtime
         .lock()
@@ -2605,7 +2625,7 @@ fn current_publication_epoch(runtime: &Arc<Mutex<PublicationRuntime>>) -> String
         .unwrap_or_default()
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn allow_publication_rate(
     runtime: &Arc<Mutex<PublicationRuntime>>,
     bucket_key: String,
@@ -2617,7 +2637,7 @@ fn allow_publication_rate(
         .is_ok_and(|mut guard| guard.rate_limit_windows.allow(bucket_key, limit, window))
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn publication_rate_limited_response(message: &str) -> Vec<u8> {
     json_response_with_headers(
         "429 Too Many Requests",
@@ -2629,7 +2649,7 @@ fn publication_rate_limited_response(message: &str) -> Vec<u8> {
     )
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn register_websocket_subscriber(
     runtime: &Arc<Mutex<PublicationRuntime>>,
     session_id: &str,
@@ -2726,7 +2746,7 @@ fn register_websocket_subscriber(
     Ok((subscriber_id, receiver, messages))
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn send_websocket_json<S: Read + Write>(
     socket: &mut WebSocket<S>,
     payload: Value,
@@ -2740,7 +2760,7 @@ fn send_websocket_json<S: Read + Write>(
     socket.send(Message::Text(serialized)).map_err(Box::new)
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn send_websocket_json_recorded<S: Read + Write>(
     socket: &mut WebSocket<S>,
     runtime: &Arc<Mutex<PublicationRuntime>>,
@@ -2761,12 +2781,12 @@ fn send_websocket_json_recorded<S: Read + Write>(
     result
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn serialized_json_size(value: &Value) -> usize {
     serde_json::to_vec(value).map_or(0, |serialized| serialized.len())
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn unix_timestamp_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2775,7 +2795,7 @@ fn unix_timestamp_millis() -> u64 {
         })
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn calculate_publication_latency_p95(buckets: &[u64; 6], samples: u64) -> Option<u64> {
     if samples == 0 {
         return None;
@@ -2795,7 +2815,7 @@ fn calculate_publication_latency_p95(buckets: &[u64; 6], samples: u64) -> Option
         .map(|value| value.saturating_add(1))
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn record_publication_mutation_latency(
     runtime: &Arc<Mutex<PublicationRuntime>>,
     started_at: Instant,
@@ -2820,13 +2840,13 @@ fn record_publication_mutation_latency(
     );
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 struct PublicationMutationLatency {
     runtime: Arc<Mutex<PublicationRuntime>>,
     started_at: Instant,
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 impl PublicationMutationLatency {
     fn start(runtime: &Arc<Mutex<PublicationRuntime>>) -> Self {
         Self {
@@ -2836,14 +2856,14 @@ impl PublicationMutationLatency {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 impl Drop for PublicationMutationLatency {
     fn drop(&mut self) {
         record_publication_mutation_latency(&self.runtime, self.started_at);
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn parse_websocket_text(message: Message) -> Result<Option<Value>, String> {
     let text = match message {
         Message::Text(text) => text,
@@ -2861,7 +2881,7 @@ fn parse_websocket_text(message: Message) -> Result<Option<Value>, String> {
         .map_err(|_| "Mensaje WebSocket inválido.".to_string())
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn serve_publication_websocket<S>(
     stream: PrefixedStream<S>,
     runtime: Arc<Mutex<PublicationRuntime>>,
@@ -3067,7 +3087,7 @@ fn serve_publication_websocket<S>(
     unregister_websocket_subscriber(&runtime, subscriber_id, &session_id);
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn serve_publication_websocket_mutation<S>(
     socket: &Arc<Mutex<WebSocket<S>>>,
     runtime: &Arc<Mutex<PublicationRuntime>>,
@@ -3386,12 +3406,12 @@ where
     })
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn publication_mutation_cache_key(session_id: &str, message_id: &str) -> String {
     format!("{session_id}:{message_id}")
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn serve_publication_websocket_cancellation<S>(
     socket: &Arc<Mutex<WebSocket<S>>>,
     runtime: &Arc<Mutex<PublicationRuntime>>,
@@ -3428,7 +3448,7 @@ where
     })
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PublicationMutationControlResult {
     Continue,
@@ -3436,7 +3456,7 @@ enum PublicationMutationControlResult {
     Disconnected,
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PublicationMutationLockError {
     Cancelled,
@@ -3444,7 +3464,7 @@ enum PublicationMutationLockError {
     TimedOut,
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn wait_for_publication_mutation_control<S>(
     socket: &mut WebSocket<S>,
     runtime: &Arc<Mutex<PublicationRuntime>>,
@@ -3544,7 +3564,7 @@ where
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn acquire_publication_mutation_lock<'a, S>(
     mutation_lock: &'a Arc<Mutex<()>>,
     runtime: &Arc<Mutex<PublicationRuntime>>,
@@ -3618,7 +3638,7 @@ where
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn unregister_websocket_subscriber(
     runtime: &Arc<Mutex<PublicationRuntime>>,
     subscriber_id: u64,
@@ -3660,7 +3680,7 @@ fn unregister_websocket_subscriber(
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn finalize_abandoned_publication_batch(
     runtime: &Arc<Mutex<PublicationRuntime>>,
     session_id: &str,
@@ -3708,7 +3728,7 @@ fn finalize_abandoned_publication_batch(
     );
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn close_websocket_subscribers_for_device(
     guard: &mut PublicationRuntime,
     device_id: &str,
@@ -3734,7 +3754,7 @@ fn close_websocket_subscribers_for_device(
     });
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn cancel_publication_ai_streams_for_device(guard: &mut PublicationRuntime, device_id: &str) {
     for stream in guard.active_ai_streams.values() {
         if stream.device_id == device_id {
@@ -3743,14 +3763,14 @@ fn cancel_publication_ai_streams_for_device(guard: &mut PublicationRuntime, devi
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn cancel_all_publication_ai_streams(guard: &mut PublicationRuntime) {
     for stream in guard.active_ai_streams.values() {
         stream.cancellation.store(true, Ordering::Release);
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn close_publication_websocket_subscribers(
     guard: &mut PublicationRuntime,
     message_type: &str,
@@ -3778,7 +3798,7 @@ fn close_publication_websocket_subscribers(
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn register_publication_ai_stream(
     runtime: &Arc<Mutex<PublicationRuntime>>,
     session_id: &str,
@@ -3804,14 +3824,14 @@ fn register_publication_ai_stream(
     Some((stream_id, cancellation))
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn unregister_publication_ai_stream(runtime: &Arc<Mutex<PublicationRuntime>>, stream_id: u64) {
     if let Ok(mut guard) = runtime.lock() {
         guard.active_ai_streams.remove(&stream_id);
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn register_published_ai_host_request(
     runtime: &Arc<Mutex<PublicationRuntime>>,
     request: &PublishedAiStreamRequest,
@@ -3885,7 +3905,7 @@ fn register_published_ai_host_request(
     Ok(receiver)
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn unregister_published_ai_host_request(
     runtime: &Arc<Mutex<PublicationRuntime>>,
     request_id: &str,
@@ -3895,7 +3915,7 @@ fn unregister_published_ai_host_request(
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn cancel_published_ai_host_requests(guard: &mut PublicationRuntime) {
     let cancellation = serde_json::json!({
         "type": "error",
@@ -3910,7 +3930,7 @@ fn cancel_published_ai_host_requests(guard: &mut PublicationRuntime) {
     guard.published_ai_requests.clear();
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn cancel_published_ai_host_requests_for_user(guard: &mut PublicationRuntime, user_id: &str) {
     let cancellation = serde_json::json!({
         "type": "error",
@@ -3934,12 +3954,12 @@ fn cancel_published_ai_host_requests_for_user(guard: &mut PublicationRuntime, us
 /// Lines of a published chat's stream: the turn's events as the window
 /// would receive them (runtime events, questions, the agent's messages),
 /// and its end.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn is_published_ai_stream_event(event_type: &str) -> bool {
     matches!(event_type, "event" | "done" | "error")
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn serve_publication_ai_stream<S: Write>(
     stream: &mut S,
     body: &[u8],
@@ -4050,7 +4070,7 @@ fn serve_publication_ai_stream<S: Write>(
 
 /// The guest answers its turn's question (`answer`) or cancels the turn.
 /// Only the session's user who started the turn may.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn serve_publication_ai_control(body: &[u8], runtime: &Arc<Mutex<PublicationRuntime>>, session_id: &str, cancel: bool) -> Vec<u8> {
     let Ok(request) = serde_json::from_slice::<PublishedAiControlRequest>(body) else {
         return json_error("Solicitud de IA publicada inválida.");
@@ -4084,7 +4104,7 @@ fn serve_publication_ai_control(body: &[u8], runtime: &Arc<Mutex<PublicationRunt
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn write_chunked_json_line<S: Write>(stream: &mut S, value: &Value) -> std::io::Result<()> {
     let mut body = serde_json::to_vec(value).unwrap_or_else(|_| {
         b"{\"type\":\"error\",\"message\":\"No se pudo serializar el stream.\"}".to_vec()
@@ -4096,7 +4116,7 @@ fn write_chunked_json_line<S: Write>(stream: &mut S, value: &Value) -> std::io::
     stream.flush()
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 const PUBLICATION_PATH_KEYS: &[&str] = &[
     "vaultPath",
     "directoryPath",
@@ -4107,7 +4127,7 @@ const PUBLICATION_PATH_KEYS: &[&str] = &[
     "targetDirectoryPath",
 ];
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn internalize_publication_paths(value: &mut Value, publication: &TaskManagerPublicationPayload) {
     match value {
         Value::Array(items) => items
@@ -4127,7 +4147,7 @@ fn internalize_publication_paths(value: &mut Value, publication: &TaskManagerPub
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn internalize_publication_path(path: &str, publication: &TaskManagerPublicationPayload) -> String {
     let normalized_path = path.replace('\\', "/");
     let alias_with_separator = format!("{PUBLISHED_VAULT_ALIAS}/");
@@ -4170,7 +4190,7 @@ fn internalize_publication_path(path: &str, publication: &TaskManagerPublication
     path.to_string()
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn publicize_publication_path(path: &str, publication: &TaskManagerPublicationPayload) -> String {
     let candidate = path.replace('\\', "/");
     let vault = publication.vault_path.replace('\\', "/");
@@ -4189,7 +4209,7 @@ fn publicize_publication_path(path: &str, publication: &TaskManagerPublicationPa
     path.to_string()
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn task_roots(publication: &TaskManagerPublicationPayload) -> Vec<String> {
     let vault = normalize_path(&publication.vault_path);
     let vault_name = std::path::Path::new(&vault)
@@ -4211,7 +4231,7 @@ fn task_roots(publication: &TaskManagerPublicationPayload) -> Vec<String> {
 /// serve the assets embedded at compile time. Debug builds read the current
 /// `dist/` on disk (kept up to date by the development script), so the
 /// published page never shows an older design than the app.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn publication_asset(
     assets: &crate::host::AssetResolver<crate::host::Wry>,
     relative_path: &str,
@@ -4231,7 +4251,7 @@ fn publication_asset(
         .map(|asset| (asset.bytes().to_vec(), asset.mime_type().to_string()))
 }
 
-#[cfg(all(target_os = "windows", debug_assertions))]
+#[cfg(all(any(target_os = "windows", target_os = "linux"), debug_assertions))]
 fn development_mime_type(relative_path: &str) -> &'static str {
     match relative_path.rsplit('.').next().unwrap_or_default().to_ascii_lowercase().as_str() {
         "html" => "text/html; charset=utf-8",
@@ -4250,7 +4270,7 @@ fn development_mime_type(relative_path: &str) -> &'static str {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn serve_publication_index(assets: &crate::host::AssetResolver<crate::host::Wry>) -> Vec<u8> {
     let Some((bytes, _)) = publication_asset(assets, "public-task-manager.html") else {
         return text_response(
@@ -4265,7 +4285,7 @@ fn serve_publication_index(assets: &crate::host::AssetResolver<crate::host::Wry>
     response("200 OK", "text/html; charset=utf-8", html.as_bytes())
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn serve_asset(assets: &crate::host::AssetResolver<crate::host::Wry>, relative_path: &str) -> Vec<u8> {
     if relative_path.contains("..") {
         return text_response("404 Not Found", "No existe.");
@@ -4277,7 +4297,7 @@ fn serve_asset(assets: &crate::host::AssetResolver<crate::host::Wry>, relative_p
 }
 
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn publication_url(port: u16) -> String {
     format!(
         "https://{}:{port}{TASK_MANAGER_PUBLICATION_PATH}",
@@ -4285,7 +4305,7 @@ fn publication_url(port: u16) -> String {
     )
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn publication_port(runtime: &Arc<Mutex<PublicationRuntime>>) -> Result<u16, String> {
     runtime
         .lock()
@@ -4294,14 +4314,14 @@ fn publication_port(runtime: &Arc<Mutex<PublicationRuntime>>) -> Result<u16, Str
         .ok_or_else(|| "La publicación no está disponible.".to_string())
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn generate_session_token() -> String {
     let mut bytes = [0_u8; 32];
     rand::thread_rng().fill_bytes(&mut bytes);
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn is_safe_publication_operation_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
@@ -4310,12 +4330,12 @@ fn is_safe_publication_operation_id(value: &str) -> bool {
         })
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn normalize_path(path: &str) -> String {
     path.replace('\\', "/").trim_end_matches('/').to_lowercase()
 }
 
-#[cfg(all(test, target_os = "windows"))]
+#[cfg(all(test, any(target_os = "windows", target_os = "linux")))]
 mod tests {
     use super::*;
     use std::fs;
@@ -4446,7 +4466,6 @@ mod tests {
             task_root_at_vault: false,
             port: 52471,
             ai_preferences: PublishedAiPreferences {
-                ollama_url: "https://ollama.example".to_string(),
                 api_key: String::new(),
                 selected_model: "qwen3".to_string(),
                 thinking_enabled: true,
@@ -5594,12 +5613,17 @@ mod tests {
 
     #[test]
     fn changed_paths_are_public_aliases_and_never_host_paths() {
+        // An absolute path of the host outside the vault, on each platform.
+        #[cfg(target_os = "windows")]
+        const HOST_PATH: &str = "C:/Users/private/other.md";
+        #[cfg(target_os = "linux")]
+        const HOST_PATH: &str = "/home/private/other.md";
         let publication = publication();
         let request = serde_json::json!({
             "args": {
                 "payload": {
                     "filePath": "published-vault/task-mannager/equipo/demo.md",
-                    "sourcePath": "C:/Users/private/other.md"
+                    "sourcePath": HOST_PATH
                 }
             }
         });
@@ -5610,7 +5634,7 @@ mod tests {
             paths,
             vec!["published-vault/task-mannager/equipo/demo.md".to_string()]
         );
-        assert!(paths.iter().all(|path| !path.contains("C:/")));
+        assert!(paths.iter().all(|path| !path.contains(HOST_PATH)));
     }
 
     #[test]
@@ -5771,8 +5795,15 @@ mod tests {
         store_remembered_sessions(&runtime);
         let path = remembered_sessions_path(&app, "library-1").expect("path");
         assert!(path.exists());
-        // Sealed: the tokens are not readable in the file.
+        // Sealed on Windows: the tokens are not readable in the file.
+        #[cfg(target_os = "windows")]
         assert!(!std::fs::read(&path).expect("file").windows(16).any(|window| window == b"token-remembered"));
+        // On Linux only this account may read it.
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).expect("file").permissions().mode() & 0o777, 0o600);
+        }
 
         // Notia starts again and publishes the same library: only the
         // remembered session that is still valid comes back.

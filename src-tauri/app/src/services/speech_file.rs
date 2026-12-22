@@ -39,7 +39,10 @@ impl FileFeeder {
         let thread_cancel = Arc::clone(&cancel);
         thread::Builder::new()
             .name("notia-speech-file".to_string())
-            .spawn(move || feed(&app, &session_id, &path, duration_ms, &buffer, &meter, &thread_cancel))
+            .spawn(move || {
+                crate::host::threads::lower_priority();
+                feed(&app, &session_id, &path, duration_ms, &buffer, &meter, &thread_cancel)
+            })
             .map_err(|error| format!("No se pudo iniciar la lectura del archivo: {error}"))?;
         Ok(Self { cancel })
     }

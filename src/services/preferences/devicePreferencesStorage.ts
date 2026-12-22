@@ -19,6 +19,21 @@ export interface DevicePreferences {
   audioDevices: { microphone: string | null; output: string | null }
   /** Derived by the backend from `editorPage`; sending it back has no effect. */
   editorPageSetup: EditorPageSetup
+  /** Android: a foreground service keeps Notia running with the window closed;
+   * `separateProcess` runs the backend in its own process (applies on the next start). */
+  background?: { keepRunning: boolean; separateProcess?: boolean }
+  /** Android copy: a meeting's audio waits in the library for the computer's final pass. */
+  meetingSecondPass?: { onComputer: boolean }
+  /** The agent's web search and its SearXNG server; Rust validates the host and the port. */
+  webSearch?: WebSearchSettings
+}
+
+export interface WebSearchSettings {
+  /** `ollama`: with the library's API key (SearXNG when it has none); `searxng`: always SearXNG. */
+  engine: 'ollama' | 'searxng'
+  host: string
+  port: number
+  https: boolean
 }
 
 type SavedSections = Omit<DevicePreferences, 'editorPageSetup'>

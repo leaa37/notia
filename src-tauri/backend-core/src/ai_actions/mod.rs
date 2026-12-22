@@ -111,12 +111,26 @@ pub enum AiSchedule {
     Recurring { rule: Recurrence },
 }
 
+/// The workflow an action runs, with the inputs it keeps for it. Rust runs
+/// it without the model; with a prompt, the agent then reads its output and
+/// writes the Telegram message.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiActionWorkflow {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub inputs: serde_json::Map<String, serde_json::Value>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiAction {
     pub id: String,
     pub name: String,
+    /// Empty only when the action runs a workflow.
     pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<AiActionWorkflow>,
     pub kind: AiActionKind,
     pub schedule: AiSchedule,
     pub time_zone: String,
@@ -219,6 +233,9 @@ pub struct AiActionInput {
     pub name: String,
     #[serde(default)]
     pub prompt: String,
+    /// «Qué hace»: Workflow when set, Prompt when not.
+    #[serde(default)]
+    pub workflow: Option<AiActionWorkflow>,
     #[serde(default)]
     pub date: Option<String>,
     #[serde(default)]
@@ -253,6 +270,7 @@ pub struct ValidAction {
     pub prompt: String,
     pub kind: AiActionKind,
     pub schedule: AiSchedule,
+    pub workflow: Option<AiActionWorkflow>,
 }
 
 /// Where the form comes from: a new action, or an edit that may keep the
@@ -296,7 +314,20 @@ pub fn validate_input(
         errors.push(field_error("name", "El nombre puede tener hasta 80 caracteres."));
     }
     let prompt = input.prompt.trim().to_string();
-    if prompt.is_empty() {
+    let workflow = input.workflow.clone().map(|mut workflow| {
+        workflow.name = workflow.name.trim().to_string();
+        workflow.inputs.retain(|_, value| !value.is_null());
+        workflow
+    });
+    if let Some(workflow) = &workflow {
+        if crate::workflows::validate_name(&workflow.name).is_err() {
+            errors.push(field_error("workflow", "Elegí el workflow."));
+        }
+        if input.kind == Some(AiActionKind::Reminder) {
+            errors.push(field_error("workflow", "Un recordatorio no corre workflows: elegí «Horario» o «Recurrente»."));
+        }
+    }
+    if prompt.is_empty() && workflow.is_none() {
         errors.push(field_error("prompt", "Escribí el prompt."));
     } else if prompt.chars().count() > MAX_PROMPT_CHARS {
         errors.push(field_error("prompt", "El prompt puede tener hasta 4000 caracteres."));
@@ -310,7 +341,7 @@ pub fn validate_input(
         AiActionKind::Recurring => validate_recurrence(input, zone, now_ms, origin.stored_anchor_date, &mut errors),
     };
     match schedule {
-        Some(schedule) if errors.is_empty() => Ok(ValidAction { name, prompt, kind, schedule }),
+        Some(schedule) if errors.is_empty() => Ok(ValidAction { name, prompt, kind, schedule, workflow }),
         _ => Err(errors),
     }
 }
@@ -441,6 +472,32 @@ fn validate_recurrence(
     })
 }
 
+/// The errors of an action's workflow against what the workflow asks for:
+/// `None` when it does not exist; `valid` false when it has errors. Every
+/// required input must be kept, of its type.
+pub fn check_workflow(workflow: &AiActionWorkflow, signature: Option<(&[crate::workflows::PortSpec], bool)>) -> Vec<FieldError> {
+    let Some((inputs, valid)) = signature else {
+        return vec![field_error("workflow", &format!("No hay un workflow {} en .agent/workflows.", workflow.name))];
+    };
+    let mut errors = Vec::new();
+    if !valid {
+        errors.push(field_error("workflow", &format!("El workflow {} tiene errores: corregilo en el panel Workflows.", workflow.name)));
+    }
+    for input in inputs {
+        let field = format!("workflowInputs.{}", input.name);
+        match workflow.inputs.get(&input.name) {
+            None if input.required => errors.push(field_error(&field, &format!("Completá {}.", input.name))),
+            None => {}
+            Some(value) => {
+                if let Err(error) = crate::workflows::run::coerce(value.clone(), crate::workflows::validate::PortKind::Typed(input.kind)) {
+                    errors.push(field_error(&field, &format!("{}: {error}.", input.name)));
+                }
+            }
+        }
+    }
+    errors
+}
+
 /// The form of a stored action, for editing it.
 pub fn input_from_action(action: &AiAction) -> AiActionInput {
     let zone = time_zone(&action.time_zone);
@@ -448,6 +505,7 @@ pub fn input_from_action(action: &AiAction) -> AiActionInput {
         kind: Some(action.kind),
         name: action.name.clone(),
         prompt: action.prompt.clone(),
+        workflow: action.workflow.clone(),
         ..AiActionInput::default()
     };
     match &action.schedule {
@@ -498,6 +556,7 @@ pub fn hourly_review_action(id: String, time_zone: String, enabled: bool, now_ms
         created_at_ms: now_ms,
         updated_at_ms: now_ms,
         builtin: Some(BUILTIN_HOURLY_REVIEW.to_string()),
+        workflow: None,
     }
 }
 

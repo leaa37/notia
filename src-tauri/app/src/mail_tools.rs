@@ -51,7 +51,12 @@ fn not_connected() -> BackendError {
 fn reconnect(account: &MailAccountRef) -> BackendError {
     BackendError::new(
         BackendErrorCode::Unauthorized,
-        format!("El permiso de Google de {} venció o fue revocado. Reconectala en Configuraciones → Cuentas asociadas.", account.describe()),
+        // A state of the account, not a failure of the request: the rest of
+        // a review goes on without the mail (2026-11-18, 2026-12-02).
+        format!(
+            "El permiso de Google de {} venció o fue revocado: la cuenta necesita reconexión (Configuraciones → Cuentas asociadas). No reintentes el correo en este turno: seguí con el resto del pedido sin él y avisale una sola vez que la reconecte.",
+            account.describe()
+        ),
         false,
     )
 }
@@ -82,7 +87,7 @@ pub(crate) fn has_connected_account(app: &AppHandle, library_id: &str) -> bool {
 }
 
 fn http_client() -> Result<reqwest::Client, BackendError> {
-    reqwest::Client::builder().timeout(REQUEST_TIMEOUT).build().map_err(|_| unreachable())
+    crate::http_client::client_builder().timeout(REQUEST_TIMEOUT).build().map_err(|_| unreachable())
 }
 
 /// Google's error for a failed call, in words for the model and the person.
@@ -479,10 +484,22 @@ pub(crate) fn execute(app: &AppHandle, context: &BackendRequestContext, call: &T
         AccountSelection::One(account) if !matches!(request, MailToolRequest::ListMessages { .. } | MailToolRequest::ListLabels | MailToolRequest::ListEvents { .. }) => {
             let session = session(app, &context.library_id, &account, &call.name)?;
             let query = change_query(&call.arguments)?.filter(|_| is_change(&request));
-            let result = crate::host::async_runtime::block_on(async {
+            let mut result = crate::host::async_runtime::block_on(async {
                 let request = with_query_matches(&session, request, query.as_deref()).await?;
                 run(&session, request).await
             })?;
+            // A search that filled the batch may find more: the same call
+            // takes the next one (2026-12-06).
+            let changed = ["updated", "trashed", "moved"].iter().find_map(|key| result.get(*key).and_then(Value::as_u64)).unwrap_or_default();
+            if query.is_some() && changed as usize >= MAX_QUERY_MESSAGES {
+                if let Some(object) = result.as_object_mut() {
+                    object.insert("more".into(), json!(true));
+                    object.insert(
+                        "note".into(),
+                        json!(format!("Se cambiaron {MAX_QUERY_MESSAGES}, el máximo por llamada, y puede haber más que coinciden: repetí la misma llamada hasta que cambie menos de {MAX_QUERY_MESSAGES}.")),
+                    );
+                }
+            }
             return Ok(with_account(result, &account));
         }
         AccountSelection::One(account) => vec![account],

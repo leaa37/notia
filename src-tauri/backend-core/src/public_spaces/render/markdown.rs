@@ -63,6 +63,37 @@ struct Image {
     alt: String,
 }
 
+/// The fenced code blocks of `source`, in order: the language of each (the
+/// first word of its fence) and where the whole fence is in `source`.
+pub(crate) fn fenced_blocks(source: &str) -> Vec<(String, std::ops::Range<usize>)> {
+    Parser::new(source)
+        .into_offset_iter()
+        .filter_map(|(event, range)| match event {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => Some((super::code::fence_language(&info).to_string(), range)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The fenced blocks of `source` with their language (first word) and code.
+pub(crate) fn fenced_code(source: &str) -> Vec<(String, String)> {
+    let mut blocks = Vec::new();
+    let mut current: Option<(String, String)> = None;
+    for event in Parser::new(source) {
+        match event {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => current = Some((super::code::fence_language(&info).to_string(), String::new())),
+            Event::Text(text) => {
+                if let Some((_, code)) = current.as_mut() {
+                    code.push_str(&text);
+                }
+            }
+            Event::End(TagEnd::CodeBlock) => blocks.extend(current.take()),
+            _ => {}
+        }
+    }
+    blocks
+}
+
 /// Writes the HTML of one Markdown chunk of the page into `output`.
 pub(crate) fn write_markdown(source: &str, context: &mut PageContext<'_>, output: &mut String) {
     // Definitions in other chunks of the page, so the references here find them.

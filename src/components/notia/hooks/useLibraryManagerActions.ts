@@ -1,11 +1,11 @@
 import { useCallback } from 'react'
 import { useAppDispatch } from '../../../store/hooks'
-import { store } from '../../../store/index'
-import { setSelectedLibraryId, addLibrary, updateLibraryAndroidTreeUri, removeLibraryById } from '../../../features/library/librarySlice'
+import { hydrateLibraryCatalog, removeLibraryById } from '../../../features/library/librarySlice'
 import { setLibraryManagerOpen } from '../../../features/ui/uiSlice'
 import { useConfirmationEngine } from '../../../context/confirmation/useConfirmationEngine'
 import type { NotiaLibrary } from '../../../types/notia'
 import { revokeLibraryBinding } from '../../../services/libraries/libraryRuntime'
+import { addLibraryToCatalog } from '../../../services/libraries/libraryStorage'
 
 interface UseLibraryManagerActionsParams {
   closeTabsByPath: (path: string) => Promise<boolean>
@@ -23,28 +23,10 @@ export function useLibraryManagerActions({
     if (!(await persistDirtyTextDocuments())) {
       throw new Error('No se pudieron guardar los cambios pendientes antes de agregar la libreria.')
     }
-
-    const existingLibrary = store.getState().library.libraries.find((item) => {
-      // On Android, the path may be a display name shared by multiple folders,
-      // so we also compare androidTreeUri when available.
-      if (item.path === library.path) {
-        if (item.androidTreeUri && library.androidTreeUri) {
-          return item.androidTreeUri === library.androidTreeUri
-        }
-        return true
-      }
-      return false
-    })
-    if (existingLibrary) {
-      if (!existingLibrary.androidTreeUri && library.androidTreeUri) {
-        dispatch(updateLibraryAndroidTreeUri({ libraryId: existingLibrary.id, androidTreeUri: library.androidTreeUri }))
-      }
-      dispatch(setSelectedLibraryId(existingLibrary.id))
-      dispatch(setLibraryManagerOpen(false))
-      return
-    }
-    dispatch(addLibrary(library))
-    dispatch(setSelectedLibraryId(library.id))
+    // The backend stores and selects it (or the library that already has that
+    // folder) before the explorer opens it.
+    const { catalog } = await addLibraryToCatalog(library)
+    dispatch(hydrateLibraryCatalog(catalog))
     dispatch(setLibraryManagerOpen(false))
   }, [dispatch, persistDirtyTextDocuments])
 

@@ -86,13 +86,13 @@ pub(crate) async fn meeting_history(app: AppHandle, payload: MeetingHistoryPaylo
 pub(crate) async fn meeting_open_saved(app: AppHandle, payload: MeetingSavedPayload) -> Result<(), BackendError> {
     crate::host::async_runtime::spawn_blocking(move || {
         let archive = read_archive(&app, &payload.library_id, &payload.meeting_id)?;
-        crate::meeting::open_saved(&app, archive)
+        crate::meeting::open_saved(&app, &payload.library_id, archive)
     })
     .await
     .map_err(|_| BackendError::new(BackendErrorCode::Internal, "No se pudo abrir la reunión.", true))?
 }
 
-fn read_archive(app: &AppHandle, library_id: &str, meeting_id: &str) -> Result<MeetingArchive, BackendError> {
+pub(crate) fn read_archive(app: &AppHandle, library_id: &str, meeting_id: &str) -> Result<MeetingArchive, BackendError> {
     let path = archive_path(meeting_id)?;
     let text = crate::library_documents::with_documents(app, library_id, |documents| documents.read(&path))?
         .ok_or_else(|| BackendError::new(BackendErrorCode::NotFound, "La reunión ya no está guardada.", false))?;
@@ -147,7 +147,7 @@ fn archives_without_index(_app: &AppHandle, _library_id: &str) -> Vec<String> {
 
 /// The archives of the library whose note still exists; an unreadable one
 /// is skipped.
-fn saved_archives(app: &AppHandle, library_id: &str) -> Result<Vec<MeetingArchive>, BackendError> {
+pub(crate) fn saved_archives(app: &AppHandle, library_id: &str) -> Result<Vec<MeetingArchive>, BackendError> {
     let meeting_notes = crate::library_inventory::inventory_files(app, library_id)
         .map(|(files, _)| files.into_iter().filter(|path| is_meeting_note_name(path)).collect::<Vec<_>>())
         .unwrap_or_default();

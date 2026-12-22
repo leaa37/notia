@@ -65,7 +65,8 @@ enum SpeechDiarizationConfig {
     },
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct ResolvedDiarizationModel {
     pub segmentation: PathBuf,
     pub embedding: PathBuf,
@@ -76,8 +77,11 @@ pub struct ResolvedDiarizationModel {
 }
 
 /// Clustering threshold of the packaged embedding model.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 pub const DIARIZATION_CLUSTERING_THRESHOLD: f32 = 0.5;
+/// Threads of speaker separation: it runs after the meeting, so it takes the
+/// fast cores up to this many and leaves the rest to the interface.
+const MAX_DIARIZATION_THREADS: usize = 4;
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
@@ -149,7 +153,7 @@ fn profile_models_root<'a>(roots: &'a [PathBuf], profile: &SpeechModelProfile) -
 }
 
 /// The Whisper profile, the only speech recognition model.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 pub fn resolve_asr_model(
     app: &AppHandle,
     language: &str,
@@ -164,9 +168,8 @@ pub fn resolve_asr_model(
     let Some(SpeechAsrConfig::WhisperGgml { model, vad }) = profile.asr.as_ref() else {
         return Err("El perfil Whisper no declara un modelo whisper.cpp.".to_string());
     };
-    let num_threads = std::thread::available_parallelism()
-        .map(|threads| threads.get().min(crate::services::whisper_recognizer::MAX_ASR_THREADS as usize) as i32)
-        .unwrap_or(2);
+    let num_threads =
+        crate::host::threads::performance_cores().min(crate::services::whisper_recognizer::MAX_ASR_THREADS as usize) as i32;
     Ok(crate::services::whisper_recognizer::WhisperAsrConfig {
         model: resolve_verified_role_path(&profile_root, model)?,
         vad: resolve_verified_role_path(&profile_root, vad)?,
@@ -176,10 +179,18 @@ pub fn resolve_asr_model(
 }
 
 /// The Whisper model of the final pass (large-v3), when it is installed and
-/// passes its check. Only Windows bundles it, to run it on the GPU; without
-/// it there is no final pass.
-#[cfg(target_os = "windows")]
+/// passes its check. Only the desktop (Windows and Linux) bundles it, to run
+/// it on the GPU; without it there is no final pass.
+/// The final pass model a worker process received already verified from
+/// its parent (`speech_service::isolated`): it is not hashed again there.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+pub(crate) static FINAL_PASS_OVERRIDE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub fn resolve_final_pass_model(app: &AppHandle) -> Option<PathBuf> {
+    if let Some(path) = FINAL_PASS_OVERRIDE.get() {
+        return Some(path.clone());
+    }
     let manifest = parse_manifest().ok()?;
     let profile = manifest.profiles.iter().find(|profile| profile.final_pass.is_some())?;
     let Some(SpeechFinalPassConfig::WhisperGgml { model }) = profile.final_pass.as_ref() else {
@@ -204,7 +215,7 @@ fn parse_manifest() -> Result<SpeechModelManifest, String> {
 }
 
 /// Directory of an ASR profile whose files pass the size and SHA-256 check.
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 fn verified_profile_root(app: &AppHandle, profile: &SpeechModelProfile) -> Result<PathBuf, String> {
     let models_root = ready_models_root(app, profile)?.ok_or_else(|| {
         format!("El modelo ASR {} no esta instalado o no supera su verificacion.", profile.profile_id)
@@ -214,7 +225,7 @@ fn verified_profile_root(app: &AppHandle, profile: &SpeechModelProfile) -> Resul
 
 /// The models root holding every file of `profile` verified by size and
 /// SHA-256, or `None` when no root does.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn ready_models_root(app: &AppHandle, profile: &SpeechModelProfile) -> Result<Option<PathBuf>, String> {
     let roots = model_roots(app)?;
     let models_root = profile_models_root(&roots, profile);
@@ -284,7 +295,7 @@ fn remove_undeclared_profiles(root: &Path, manifest: &SpeechModelManifest) {
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 pub fn resolve_diarization_model(
     app: &AppHandle,
     language: &str,
@@ -308,7 +319,7 @@ pub fn resolve_diarization_model(
     Ok(ResolvedDiarizationModel {
         segmentation: resolve_verified_role_path(&profile_root, segmentation)?,
         embedding: resolve_verified_role_path(&profile_root, embedding)?,
-        num_threads: 2,
+        num_threads: crate::host::threads::performance_cores().clamp(1, MAX_DIARIZATION_THREADS) as i32,
         clustering_threshold: DIARIZATION_CLUSTERING_THRESHOLD,
     })
 }
@@ -588,8 +599,35 @@ fn hash_file(path: &PathBuf) -> Result<String, String> {
             }
         }
     }
-    let file =
-        File::open(path).map_err(|error| format!("No se pudo abrir un modelo de voz: {error}"))?;
+    // Hundreds of megabytes: read on a thread of its own with low priority,
+    // so the threads that answer the interface keep the CPU.
+    let digest = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("notia-model-hash".into())
+            .spawn_scoped(scope, || {
+                crate::host::threads::lower_priority();
+                sha256_of(path)
+            })
+            .map_err(|error| format!("No se pudo validar un modelo de voz: {error}"))?
+            .join()
+            .map_err(|_| "No se pudo validar un modelo de voz.".to_string())?
+    })?;
+    let sha256 = digest;
+    if let Ok(mut cache) = cache.lock() {
+        cache.insert(
+            path.clone(),
+            CachedModelHash {
+                bytes: metadata.len(),
+                modified,
+                sha256: sha256.clone(),
+            },
+        );
+    }
+    Ok(sha256)
+}
+
+fn sha256_of(path: &PathBuf) -> Result<String, String> {
+    let file = File::open(path).map_err(|error| format!("No se pudo abrir un modelo de voz: {error}"))?;
     let mut reader = BufReader::new(file);
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
@@ -602,18 +640,7 @@ fn hash_file(path: &PathBuf) -> Result<String, String> {
         }
         hasher.update(&buffer[..read]);
     }
-    let sha256 = format!("{:x}", hasher.finalize());
-    if let Ok(mut cache) = cache.lock() {
-        cache.insert(
-            path.clone(),
-            CachedModelHash {
-                bytes: metadata.len(),
-                modified,
-                sha256: sha256.clone(),
-            },
-        );
-    }
-    Ok(sha256)
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 #[cfg(test)]

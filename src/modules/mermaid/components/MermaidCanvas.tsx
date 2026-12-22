@@ -3,6 +3,7 @@ import type { MermaidRenderResult } from '../types/mermaidTypes'
 import { useMermaidPanZoom } from '../hooks/useMermaidPanZoom'
 import { MermaidPanZoomToolbar } from './MermaidPanZoomToolbar'
 import { MermaidExportMenu } from './MermaidExportMenu'
+import { isDarkTheme } from '../../../services/preferences/themeStorage'
 
 /**
  * A rendered Mermaid diagram that can be panned, zoomed, shown full screen
@@ -141,7 +142,7 @@ function MermaidCanvasComponent({
     }
   }, [result, roughEnabled])
 
-  const isDark = theme === 'dark'
+  const isDark = isDarkTheme(theme)
   const gridBackground = gridEnabled
     ? isDark
       ? 'radial-gradient(circle, #46464646 1px, transparent 1px) 0 0 / 20px 20px'

@@ -68,7 +68,11 @@ pub fn create_shared_pcm_buffer() -> SharedPcmBuffer {
     ))
 }
 
-/// Sources a capture opens. The computer audio exists only on Windows.
+/// Whether this platform captures what the computer plays: WASAPI loopback
+/// on Windows, the default output's monitor (PipeWire or PulseAudio) on Linux.
+pub const SYSTEM_AUDIO_SUPPORTED: bool = cfg!(any(target_os = "windows", target_os = "linux"));
+
+/// Sources a capture opens. The computer audio exists only on the desktop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CaptureSources {
     pub microphone: bool,
@@ -78,12 +82,12 @@ pub struct CaptureSources {
 impl CaptureSources {
     /// What this platform can open of what was asked.
     pub fn resolve(microphone: bool, system: bool) -> Result<Self, String> {
-        let system = system && cfg!(target_os = "windows");
+        let system = system && SYSTEM_AUDIO_SUPPORTED;
         if !microphone && !system {
-            return Err(if cfg!(target_os = "windows") {
+            return Err(if SYSTEM_AUDIO_SUPPORTED {
                 "Elegí al menos una fuente de audio.".to_string()
             } else {
-                "El audio de la computadora solo se puede capturar en Windows; activá el micrófono.".to_string()
+                "El audio de la computadora solo se puede capturar en Windows y Linux; activá el micrófono.".to_string()
             });
         }
         Ok(Self { microphone, system })
@@ -92,7 +96,7 @@ impl CaptureSources {
 
 /// Loudness of each source since it was last read and the samples the
 /// capture delivered, which is the position of the recording.
-#[cfg_attr(not(any(target_os = "windows", target_os = "android")), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "android", target_os = "linux")), allow(dead_code))]
 #[derive(Debug, Default)]
 pub struct CaptureMeter {
     microphone_peak: AtomicU32,
@@ -100,10 +104,10 @@ pub struct CaptureMeter {
     delivered_samples: AtomicU64,
 }
 
-#[cfg_attr(not(any(target_os = "windows", target_os = "android")), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "android", target_os = "linux")), allow(dead_code))]
 pub type SharedCaptureMeter = Arc<CaptureMeter>;
 
-#[cfg_attr(not(any(target_os = "windows", target_os = "android")), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "android", target_os = "linux")), allow(dead_code))]
 impl CaptureMeter {
     fn record(slot: &AtomicU32, samples: &[f32]) {
         if samples.is_empty() {
@@ -120,7 +124,7 @@ impl CaptureMeter {
         Self::record(&self.microphone_peak, samples);
     }
 
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
     pub fn record_system(&self, samples: &[f32]) {
         Self::record(&self.system_peak, samples);
     }
@@ -140,7 +144,7 @@ impl CaptureMeter {
     }
 }
 
-#[cfg_attr(not(any(target_os = "windows", target_os = "android")), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "android", target_os = "linux")), allow(dead_code))]
 fn perceived_level(rms: f32) -> f32 {
     if rms <= 1e-6 || !rms.is_finite() {
         return 0.0;
@@ -148,7 +152,7 @@ fn perceived_level(rms: f32) -> f32 {
     ((20.0 * rms.log10() + 60.0) / 60.0).clamp(0.0, 1.0)
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 mod native {
     use super::{CaptureSources, SharedCaptureMeter, SharedPcmBuffer, SpeechAudioInputStatusDto};
     use crate::services::audio_devices::CaptureDevices;
@@ -158,7 +162,7 @@ mod native {
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     use std::thread::JoinHandle;
 
     const MIX_CHUNK_SAMPLES: usize = 160;
@@ -170,8 +174,8 @@ mod native {
         microphone: VecDeque<f32>,
         system: VecDeque<f32>,
         target: Option<SharedPcmBuffer>,
-        /// Read only by the computer audio, which exists on Windows.
-        #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+        /// Read only by the computer audio, which exists on the desktop.
+        #[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
         microphone_active: bool,
         system_active: bool,
         meter: Option<SharedCaptureMeter>,
@@ -201,7 +205,7 @@ mod native {
             self.flush_mix();
         }
 
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
         fn push_system(&mut self, samples: Vec<f32>) {
             if let Some(meter) = &self.meter {
                 meter.record_system(&samples);
@@ -248,6 +252,8 @@ mod native {
         paused: Arc<AtomicBool>,
         #[cfg(target_os = "windows")]
         _loopback: Option<WindowsLoopbackCapture>,
+        #[cfg(target_os = "linux")]
+        _loopback: Option<LinuxMonitorCapture>,
     }
 
     impl PlatformAudioCapture {
@@ -302,6 +308,24 @@ mod native {
             } else {
                 None
             };
+            // Igual que en Windows: con el micrófono activo, la salida es
+            // opcional; sin micrófono es la única fuente y su error se informa.
+            #[cfg(target_os = "linux")]
+            let loopback = if sources.system {
+                match LinuxMonitorCapture::start(Arc::clone(&mixer), Arc::clone(&paused)) {
+                    Ok(capture) => Some(capture),
+                    Err(error) if sources.microphone => {
+                        log::warn!("[notia:speech_audio] captura de salida no disponible: {error}");
+                        if let Ok(mut mixer) = mixer.lock() {
+                            mixer.system_active = false;
+                        }
+                        None
+                    }
+                    Err(error) => return Err(error),
+                }
+            } else {
+                None
+            };
             if let Some(stream) = &stream {
                 stream
                     .play()
@@ -310,7 +334,7 @@ mod native {
             Ok(Self {
                 stream,
                 paused,
-                #[cfg(target_os = "windows")]
+                #[cfg(any(target_os = "windows", target_os = "linux"))]
                 _loopback: loopback,
             })
         }
@@ -600,6 +624,99 @@ mod native {
         }
     }
 
+    /// What the default output plays, read from its monitor source through
+    /// `parec` (PulseAudio, or PipeWire with pipewire-pulse), which already
+    /// delivers 16 kHz mono float samples: no resampling on this side.
+    #[cfg(target_os = "linux")]
+    struct LinuxMonitorCapture {
+        child: std::process::Child,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl LinuxMonitorCapture {
+        /// Time `parec` has to fail (no server, no monitor) before the capture counts as open.
+        const STARTUP_GRACE: std::time::Duration = std::time::Duration::from_millis(300);
+
+        fn start(mixer: Arc<Mutex<MeetingMixer>>, paused: Arc<AtomicBool>) -> Result<Self, String> {
+            use std::io::Read;
+            use std::process::{Command, Stdio};
+            let mut child = Command::new("parec")
+                .args([
+                    "--device=@DEFAULT_MONITOR@",
+                    "--format=float32le",
+                    &format!("--rate={}", super::SPEECH_SAMPLE_RATE),
+                    "--channels=1",
+                    "--raw",
+                    "--latency-msec=50",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|error| match error.kind() {
+                    std::io::ErrorKind::NotFound => {
+                        "Para capturar el audio de la computadora hace falta parec (paquete libpulse o pulseaudio-utils).".to_string()
+                    }
+                    _ => format!("No se pudo iniciar la captura del audio del sistema: {error}"),
+                })?;
+            let mut stdout = child
+                .stdout
+                .take()
+                .ok_or_else(|| "parec no entregó su salida de audio.".to_string())?;
+            std::thread::sleep(Self::STARTUP_GRACE);
+            if let Ok(Some(status)) = child.try_wait() {
+                return Err(format!(
+                    "No se pudo abrir el monitor de la salida de audio (parec terminó con {status})."
+                ));
+            }
+            let thread = std::thread::Builder::new()
+                .name("notia-pulse-monitor".to_string())
+                .spawn(move || {
+                    let mut buffer = [0u8; 4 * 1_600];
+                    let mut pending = 0usize;
+                    loop {
+                        let read = match stdout.read(&mut buffer[pending..]) {
+                            Ok(0) => break,
+                            Ok(read) => read,
+                            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                            Err(error) => {
+                                log::error!("[notia:speech_audio] lectura del monitor de salida: {error}");
+                                break;
+                            }
+                        };
+                        let available = pending + read;
+                        let whole = available - available % 4;
+                        if !paused.load(Ordering::Acquire) {
+                            let samples: Vec<f32> = buffer[..whole]
+                                .chunks_exact(4)
+                                .map(|bytes| f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+                                .collect();
+                            if let Ok(mut target) = mixer.lock() {
+                                target.push_system(samples);
+                            }
+                        }
+                        buffer.copy_within(whole..available, 0);
+                        pending = available - whole;
+                    }
+                })
+                .map_err(|error| format!("No se pudo iniciar la captura del audio del sistema: {error}"))?;
+            Ok(Self { child, thread: Some(thread) })
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for LinuxMonitorCapture {
+        fn drop(&mut self) {
+            // Killing parec closes its output, which ends the reading thread.
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
     /// The active output whose name Windows shows as `name`.
     #[cfg(target_os = "windows")]
     fn render_endpoint_named(
@@ -662,10 +779,10 @@ mod native {
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
+#[cfg(any(target_os = "windows", target_os = "android", target_os = "linux"))]
 pub use native::{probe as probe_audio_input, PlatformAudioCapture};
 
-#[cfg(not(any(target_os = "windows", target_os = "android")))]
+#[cfg(not(any(target_os = "windows", target_os = "android", target_os = "linux")))]
 pub fn probe_audio_input() -> SpeechAudioInputStatusDto {
     SpeechAudioInputStatusDto {
         supported: false,
@@ -700,12 +817,12 @@ mod tests {
     }
 
     #[test]
-    fn capture_sources_need_one_source_and_the_computer_only_on_windows() {
+    fn capture_sources_need_one_source_and_the_computer_only_on_the_desktop() {
         assert!(CaptureSources::resolve(false, false).is_err());
         let both = CaptureSources::resolve(true, true).expect("microphone");
         assert!(both.microphone);
-        assert_eq!(both.system, cfg!(target_os = "windows"));
-        assert_eq!(CaptureSources::resolve(false, true).is_ok(), cfg!(target_os = "windows"));
+        assert_eq!(both.system, super::SYSTEM_AUDIO_SUPPORTED);
+        assert_eq!(CaptureSources::resolve(false, true).is_ok(), super::SYSTEM_AUDIO_SUPPORTED);
     }
 
     #[test]

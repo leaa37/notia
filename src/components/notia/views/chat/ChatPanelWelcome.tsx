@@ -7,10 +7,14 @@ interface ChatPanelWelcomeProps {
   starters: ChatStarter[]
   isDisabled: boolean
   onSendStarter: (prompt: string) => void
+  /** What the chat is about; by default, the library and what is open. */
+  hint?: string
 }
 
 /** A side chat without messages: who answers and a few questions to start with. */
-export function ChatPanelWelcome({ agent, starters, isDisabled, onSendStarter }: ChatPanelWelcomeProps) {
+const DEFAULT_HINT = 'Preguntá sobre tus notas, tickets o agenda. Lo que tenés abierto se suma como contexto.'
+
+export function ChatPanelWelcome({ agent, starters, isDisabled, onSendStarter, hint = DEFAULT_HINT }: ChatPanelWelcomeProps) {
   const description = agent?.description
     ? `${agent.description.charAt(0).toLowerCase()}${agent.description.slice(1)}`
     : ''
@@ -23,7 +27,7 @@ export function ChatPanelWelcome({ agent, starters, isDisabled, onSendStarter }:
             Hablás con <strong>{agent.name}</strong>{description ? `: ${description}` : '.'}
           </p>
         ) : null}
-        <p>Preguntá sobre tus notas, tickets o agenda. Lo que tenés abierto se suma como contexto.</p>
+        <p>{hint}</p>
       </div>
       {starters.length > 0 ? (
         <div className="notia-chat-panel-starters">

@@ -175,7 +175,7 @@ fn location(app: &AppHandle, library_id: &str) -> HealthResult<Location> {
     }
 }
 
-fn open(app: &AppHandle, context: &HealthContext, location: &Location) -> HealthResult<Connection> {
+fn open(app: &AppHandle, context: &HealthContext, location: &Location) -> HealthResult<crate::database::LibraryConnection> {
     if context.owner().is_empty() {
         return Err(HealthCommandError::new(HealthCommandErrorCode::Validation, "El usuario de la biblioteca es obligatorio para Salud."));
     }
@@ -392,14 +392,21 @@ fn apply_ops(connection: &Connection, owner: &str, ops: &[StoreOp]) -> HealthRes
     Ok(())
 }
 
+/// The meals of Salud logged with a recipe in the last 30 days, for the
+/// answer of a recipe change; empty when Salud cannot be read.
+pub(crate) fn meals_with_recipe(app: &AppHandle, context: &HealthContext, recipe_id: &str) -> Vec<Value> {
+    let (today, _) = local_now();
+    read(app, context, |data| Ok(crate::backend::health::tools::meals_with_recipe(data, recipe_id, today))).unwrap_or_default()
+}
+
 fn read<T>(app: &AppHandle, context: &HealthContext, work: impl FnOnce(&HealthData) -> HealthResult<T>) -> HealthResult<T> {
     let location = location(app, &context.library_id)?;
     let connection = open(app, context, &location)?;
     work(&load(&connection, context.owner())?)
 }
 
-/// Aplica un cambio en una transacción y lo guarda (en Android, de vuelta
-/// por SAF). `prepare` decide el cambio con los datos recién leídos.
+/// Aplica un cambio en una transacción y lo guarda. `prepare` decide el
+/// cambio con los datos recién leídos.
 fn write(app: &AppHandle, context: &HealthContext, prepare: impl FnOnce(&HealthData) -> HealthResult<Change>) -> HealthResult<Change> {
     let location = location(app, &context.library_id)?;
     let mut connection = open(app, context, &location)?;
@@ -408,8 +415,6 @@ fn write(app: &AppHandle, context: &HealthContext, prepare: impl FnOnce(&HealthD
     let change = prepare(&data)?;
     apply_ops(&transaction, context.owner(), &change.ops)?;
     transaction.commit()?;
-    drop(connection);
-    crate::database::sync_user_data_connection(app, location.android_directory_uri.as_deref()).map_err(HealthCommandError::storage)?;
     let _ = app.emit(HEALTH_CHANGED_EVENT, context.library_id.as_str());
     Ok(change)
 }
@@ -571,6 +576,18 @@ fn resolve(app: &AppHandle, context: &HealthContext, data: &HealthData, name: &s
         ToolAction::Change(mutation) => Ok(Ready::Mutation(mutation)),
         ToolAction::AiPlan => Ok(Ready::Plan(ai_plan(app, &context.library_id, data, today)?)),
         ToolAction::Meal(request) => resolve_meal(app, context, request, images, hour),
+        ToolAction::Reestimate { id, input, description } => {
+            let (nutrition, _) = estimate(app, &context.library_id, &description, None)?;
+            let input = MealInput {
+                kcal: Some(nutrition.kcal),
+                protein_g: Some(nutrition.protein_g),
+                carbs_g: Some(nutrition.carbs_g),
+                fat_g: Some(nutrition.fat_g),
+                fiber_g: Some(nutrition.fiber_g),
+                ..input
+            };
+            Ok(Ready::Mutation(HealthMutation::SaveMeal { id: Some(id), input }))
+        }
     }
 }
 

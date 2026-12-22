@@ -640,6 +640,12 @@ pub(crate) struct LibrarySaveDto {
     /// Places where both changed the same lines and both versions stayed.
     #[serde(skip_serializing_if = "Option::is_none")]
     merge_conflicts: Option<usize>,
+    /// With a merge, the revision of the text the editor sent, which the
+    /// file never had. When the person kept typing during the save, the
+    /// editor's next save starts from that text with this revision: it
+    /// merges again only what the file got, not the editor's own save.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sent_revision: Option<String>,
 }
 
 /// A file that changes again between reading and writing is merged again.
@@ -649,7 +655,7 @@ const MAX_MERGE_ATTEMPTS: usize = 3;
 /// the editor sent the text it started from, nothing is refused: its
 /// changes and the file's are merged (`text_merge`) and the merge written.
 pub(crate) fn library_save_document(app: AppHandle, payload: LibraryDocumentPayload) -> LibrarySaveDto {
-    let plain = |result| LibrarySaveDto { result, content: None, merge_conflicts: None };
+    let plain = |result| LibrarySaveDto { result, content: None, merge_conflicts: None, sent_revision: None };
     let (Some(base), Some(mine)) = (payload.base_content.clone(), payload.content.clone()) else {
         return plain(library_write_document(app, payload));
     };
@@ -678,7 +684,12 @@ pub(crate) fn library_save_document(app: AppHandle, payload: LibraryDocumentPayl
             },
         );
         if result.ok {
-            return LibrarySaveDto { result, content: Some(written), merge_conflicts: Some(merged.conflicts) };
+            return LibrarySaveDto {
+                result,
+                content: Some(written),
+                merge_conflicts: Some(merged.conflicts),
+                sent_revision: Some(crate::filesystem::types::content_revision(&mine)),
+            };
         }
     }
     plain(result)

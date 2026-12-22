@@ -5,10 +5,11 @@ import { Provider } from 'react-redux'
 import { configureStore } from '@reduxjs/toolkit'
 import { act, cleanup, renderHook } from '@testing-library/react'
 import libraryReducer, { addLibrary, setSelectedLibraryId } from '../../../features/library/librarySlice'
-import { loadLibraryCatalog, saveLibraryCatalog } from '../../../services/libraries/libraryStorage'
+import { lastShownLibraryCatalog, loadLibraryCatalog, saveLibraryCatalog } from '../../../services/libraries/libraryStorage'
 import { useLibraryCatalogPersistence } from './useLibraryCatalogPersistence'
 
 vi.mock('../../../services/libraries/libraryStorage', () => ({
+  lastShownLibraryCatalog: vi.fn(() => null),
   loadLibraryCatalog: vi.fn(),
   saveLibraryCatalog: vi.fn(async (snapshot: unknown) => snapshot),
 }))
@@ -26,6 +27,20 @@ describe('useLibraryCatalogPersistence', () => {
   afterEach(() => {
     cleanup()
     vi.mocked(saveLibraryCatalog).mockClear()
+    vi.mocked(lastShownLibraryCatalog).mockReturnValue(null)
+  })
+
+  it('paints the catalog the last start showed and takes the backend\'s without storing either', async () => {
+    const gea = { id: 'gea', name: 'gea', path: 'C:/notia/gea' }
+    vi.mocked(lastShownLibraryCatalog).mockReturnValue({ libraries: [gaia], selectedLibraryId: 'gaia' })
+    let answer: (catalog: { libraries: typeof gaia[]; selectedLibraryId: string | null }) => void = () => undefined
+    vi.mocked(loadLibraryCatalog).mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    const store = renderPersistence()
+    expect(store.getState().library.libraries).toEqual([gaia])
+
+    await act(async () => { answer({ libraries: [gaia, gea], selectedLibraryId: 'gea' }) })
+    expect(store.getState().library.selectedLibraryId).toBe('gea')
+    expect(saveLibraryCatalog).not.toHaveBeenCalled()
   })
 
   it('stores later changes of a loaded catalog', async () => {

@@ -1009,7 +1009,7 @@ mod tests {
                     request_id: "request-1".into(),
                     operation: status.operation.clone().expect("operation token"),
                     last_event_sequence: 2,
-                    decision: ResumeDecision::Confirmation(ConfirmationDecision {
+                    decision: ResumeDecision::Confirmation(ConfirmationDecision { expired: false,
                         operation_id: format!("operation-{key}"),
                         accepted: false,
                         hunk_ids: Vec::new(),
@@ -1065,7 +1065,7 @@ mod tests {
             request_id: "request-1".into(),
             operation: status.operation.clone().expect("operation token"),
             last_event_sequence: 2,
-            decision: ResumeDecision::Confirmation(ConfirmationDecision {
+            decision: ResumeDecision::Confirmation(ConfirmationDecision { expired: false,
                 operation_id: "operation-1".into(),
                 accepted: true,
                 hunk_ids: vec!["hunk-1".into()],
@@ -1117,7 +1117,7 @@ mod tests {
                 ..token.clone()
             },
             last_event_sequence: 2,
-            decision: ResumeDecision::Confirmation(ConfirmationDecision {
+            decision: ResumeDecision::Confirmation(ConfirmationDecision { expired: false,
                 operation_id: "operation-1".into(),
                 accepted: true,
                 hunk_ids: Vec::new(),
@@ -1132,7 +1132,7 @@ mod tests {
 
         let changed = ResumeRequest {
             operation: token,
-            decision: ResumeDecision::Confirmation(ConfirmationDecision {
+            decision: ResumeDecision::Confirmation(ConfirmationDecision { expired: false,
                 operation_id: "operation-1".into(),
                 accepted: true,
                 hunk_ids: Vec::new(),

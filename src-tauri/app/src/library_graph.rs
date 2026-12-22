@@ -132,6 +132,14 @@ pub(crate) fn forget_source(library_id: &str, logical_path: &str) {
     }
 }
 
+/// Lets go of the sources read for the graph and the links of every library
+/// not being built now (memory is short); they are read again when needed.
+pub(crate) fn forget_all_sources() {
+    if let Ok(mut cache) = SOURCE_CACHE.lock() {
+        cache.retain(|_, slot| matches!(slot, SourceSlot::Building(_)));
+    }
+}
+
 /// The graph of a library with every source read now (Graph View, when the
 /// client asks for a new revision).
 pub(crate) fn build_graph(app: &AppHandle, library_id: &str) -> Result<(i64, BuiltGraph), BackendError> {

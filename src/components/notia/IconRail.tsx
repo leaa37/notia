@@ -2,6 +2,7 @@ import { Fragment, memo, type ReactNode } from 'react'
 import { CircleHelp, Files, Settings } from 'lucide-react'
 import type { NotiaIconAction } from '../../types/notia'
 import { HOME_RAIL_ACTION } from '../../constants/notiaMenu'
+import { SyncStatusChip } from './SyncStatusChip'
 
 interface IconRailProps {
   groups: NotiaIconAction[][]
@@ -67,6 +68,7 @@ function IconRailComponent({
         </Fragment>
       ))}
       <div className="notia-rail-spacer" />
+      <SyncStatusChip onOpen={onOpenSettings} />
       <RailButton label="Ayuda">
         <CircleHelp size={RAIL_ICON_SIZE} strokeWidth={RAIL_ICON_STROKE} />
       </RailButton>

@@ -260,26 +260,35 @@ fn tool_mutations(
                     "Se pueden registrar como máximo {MAX_COMPLETION_ITEMS} marcas por vez."
                 )));
             }
-            return items
-                .iter()
-                .map(|item| {
-                    Ok(RoutineMutation::SetCompletion {
-                        task_id: resolve_task(
-                            connection,
-                            owner,
-                            &required(item, "task")?,
-                            None,
-                            false,
-                        )?
-                        .id,
-                        date: day_argument(item, today)?.format("%Y-%m-%d").to_string(),
-                        completed: item
-                            .get("completed")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(true),
-                    })
-                })
-                .collect();
+            let mut mutations = Vec::new();
+            for item in items {
+                let date = day_argument(item, today)?;
+                let completed = item.get("completed").and_then(Value::as_bool).unwrap_or(true);
+                let day = date.format("%Y-%m-%d").to_string();
+                // A whole routine («Mañana»): its active tasks of that day.
+                let task_ids = match (text(item, "task"), text(item, "routine")) {
+                    (Some(task), _) => vec![resolve_task(connection, owner, &task, None, false)?.id],
+                    (None, Some(routine)) => {
+                        let routine = resolve_routine(connection, owner, &routine)?;
+                        let data = load_data(connection, owner, date)?;
+                        let ids = tasks_on(&data, date, Some(&routine.id)).into_iter().map(|task| task.id.clone()).collect::<Vec<_>>();
+                        if ids.is_empty() {
+                            return Err(RoutineCommandError::validation(format!("La rutina «{}» no tiene tareas activas ese día.", routine.name)));
+                        }
+                        ids
+                    }
+                    (None, None) => return Err(RoutineCommandError::validation("Cada marca necesita task (una tarea) o routine (todas las tareas de una rutina).")),
+                };
+                for task_id in task_ids {
+                    if !mutations.iter().any(|mutation| matches!(mutation, RoutineMutation::SetCompletion { task_id: known, date: known_day, .. } if *known == task_id && *known_day == day)) {
+                        mutations.push(RoutineMutation::SetCompletion { task_id, date: day.clone(), completed });
+                    }
+                }
+            }
+            if mutations.len() > MAX_COMPLETION_ITEMS * 2 {
+                return Err(RoutineCommandError::validation(format!("Son demasiadas marcas juntas: hasta {} por vez.", MAX_COMPLETION_ITEMS * 2)));
+            }
+            return Ok(mutations);
         }
         "set_routine_goal" => RoutineMutation::SetGoal {
             category: canonical_category(&required(arguments, "category")?)?.to_string(),
@@ -372,20 +381,38 @@ fn read_tool(
     match name {
         "get_routine_dashboard" => {
             let dashboard = build_dashboard(&data, today);
+            // Its place within its routine (the routines are the moments of
+            // the day, in order), so what comes next can be told apart.
+            let position = |task_id: &str, routine_id: &str| {
+                dashboard.tasks.iter().filter(|task| task.routine_id == routine_id).position(|task| task.id == task_id).map(|index| index + 1)
+            };
+            let due_today = tasks_on(&data, today, None).into_iter().map(|task| task.id.clone()).collect::<std::collections::HashSet<_>>();
+            // Whether each task is marked today, is still due or does not
+            // apply today: what a reminder needs without deducing it.
+            let today_state = |task_id: &str| match (due_today.contains(task_id), data.is_completed(task_id, today)) {
+                (_, true) => "done",
+                (true, false) => "pending",
+                (false, false) => "off",
+            };
             let pending_today = tasks_on(&data, today, None)
                 .into_iter()
                 .filter(|task| !data.is_completed(&task.id, today))
-                .map(|task| json!({ "id": task.id, "name": task.name, "routine": routine_name(&task.routine_id) }))
+                .map(|task| json!({ "id": task.id, "name": task.name, "routine": routine_name(&task.routine_id), "order": position(&task.id, &task.routine_id) }))
                 .collect::<Vec<_>>();
+            // The recently deleted tasks always come (at most 20), so a
+            // review can tell which ones went without asking again.
+            let deleted = deleted_tasks(connection, owner)?;
             Ok(json!({
                 "today": dashboard.today,
-                "routines": dashboard.routines.iter().map(|routine| json!({
-                    "id": routine.id, "name": routine.name, "taskCount": routine.task_count,
+                "routines": dashboard.routines.iter().enumerate().map(|(index, routine)| json!({
+                    "id": routine.id, "name": routine.name, "taskCount": routine.task_count, "order": index + 1,
                 })).collect::<Vec<_>>(),
                 "tasks": dashboard.tasks.iter().map(|task| json!({
                     "id": task.id, "name": task.name, "routine": routine_name(&task.routine_id),
+                    "order": position(&task.id, &task.routine_id),
                     "category": task.category, "days": task.days_label, "notes": task.notes,
                     "status": if task.paused { "paused" } else { "active" }, "streak": task.streak,
+                    "today": today_state(&task.id),
                 })).collect::<Vec<_>>(),
                 "todayProgress": {
                     "done": dashboard.nav.today_done, "total": dashboard.nav.today_total,
@@ -410,7 +437,8 @@ fn read_tool(
                     "category": axis.category, "current": axis.current, "previousMonth": axis.previous, "goal": axis.goal,
                 })).collect::<Vec<_>>(),
                 "lifeWheelAverage": dashboard.wheel.average,
-                "deletedTasks": deleted_tasks(connection, owner)?,
+                "deletedTasks": deleted,
+                "deletedTaskCount": deleted.len(),
             }))
         }
         "get_routine_day" => {
@@ -628,10 +656,33 @@ mod tests {
             today,
         )
         .expect("dashboard");
+        // The deleted tasks always come, with their names.
+        assert_eq!(dashboard["deletedTaskCount"], 1);
         assert_eq!(dashboard["deletedTasks"][0]["name"], "Leer");
+        assert!(dashboard["tasks"].as_array().is_some_and(|tasks| tasks.iter().all(|task| ["done", "pending", "off"].contains(&task["today"].as_str().unwrap_or_default()))));
         assert!(dashboard["weeksOfMonth"]
             .as_array()
             .is_some_and(|weeks| !weeks.is_empty()));
+    }
+
+    #[test]
+    fn a_whole_routine_or_an_approximate_name_is_marked() {
+        let connection = connection();
+        let morning = seed_routine(&connection, "Mañana");
+        seed_routine(&connection, "Noche");
+        seed_task(&connection, &morning, "Desayuno proteico", None);
+        seed_task(&connection, &morning, "Meditación", None);
+        // Created before the day the test marks.
+        connection.execute("UPDATE routine_tasks SET created_at = '2026-01-01T00:00:00Z'", []).expect("created");
+        // Part of the name, without accents.
+        run(&connection, "set_routine_completions", json!({ "items": [{ "task": "meditacion" }] })).expect("by name");
+        run(&connection, "set_routine_completions", json!({ "items": [{ "routine": "mañana" }] })).expect("by routine");
+        let day = read_tool(&connection, OWNER, "get_routine_day", &json!({}), date("2026-09-23")).expect("day");
+        assert_eq!(day["done"], 2);
+        let error = run(&connection, "set_routine_completions", json!({ "items": [{ "task": "almuerzo" }] })).expect_err("unknown");
+        assert!(format!("{error:?}").contains("«Desayuno proteico»"), "{error:?}");
+        let dashboard = read_tool(&connection, OWNER, "get_routine_dashboard", &json!({}), date("2026-09-23")).expect("dashboard");
+        assert_eq!(dashboard["tasks"][1]["order"], 2);
     }
 
     #[test]

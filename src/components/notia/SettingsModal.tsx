@@ -10,9 +10,11 @@ import {
 import type { InkMathPreferences } from '../../services/preferences/inkMathSettingsStorage'
 import {
   getDefaultOllamaApiUrl,
-  getSessionAiApiKey,
-  subscribeSessionAiApiKey,
+  getSessionAiKeys,
+  requestAiKeyClear,
+  subscribeSessionAiKeys,
   type AiPreferences,
+  type AiProvider,
 } from '../../services/preferences/aiSettingsStorage'
 import { getRuntimeDevice } from '../../utils/platform/getRuntimeDevice'
 import { getExplorerRefreshIntervalBounds } from '../../services/preferences/explorerPanelStorage'
@@ -28,7 +30,15 @@ import { WebhookSection } from './settings/WebhookSection'
 import { WhatsAppSection } from './settings/WhatsAppSection'
 import { WeatherSection } from './settings/WeatherSection'
 import { ImageModelsSection } from './settings/ImageModelsSection'
+import { AiModelSelect } from './settings/AiModelSelect'
+import { OpenCodeUsageSection } from './settings/OpenCodeUsageSection'
+import { WebSearchSection } from './settings/WebSearchSection'
+import { ConfirmationsSection } from './settings/ConfirmationsSection'
 import { RunModeSection } from './settings/RunModeSection'
+import { DiagnosticsSection } from './settings/DiagnosticsSection'
+import { KeepRunningSection } from './settings/KeepRunningSection'
+import { DeviceLocationSection } from './settings/DeviceLocationSection'
+import { SyncConflictsSection } from './settings/SyncConflictsSection'
 import { fetchConnection } from '../../services/connection/connectionRuntime'
 import { selectQwen3TtsSettings, selectSpeechRecognitionSettings, selectTheme } from '../../features/preferences/preferencesSelectors'
 import { setQwen3TtsSettings, setSpeechRecognitionSettings } from '../../features/preferences/preferencesSlice'
@@ -39,7 +49,6 @@ import { clearAllFinanceData } from '../../modules/finance/services/financeServi
 import { financeErrorMessage } from '../../modules/finance/engines/financeError'
 import { notifyFinanceDataChanged } from '../../modules/finance/services/financeDataEvents'
 import { ConfirmationDialogModal } from './ConfirmationDialogModal'
-import { AiModelSelect } from './settings/AiModelSelect'
 import { NotiaSelectMenu } from '../common/NotiaSelectMenu'
 import { disableBackups, loadBackupStatus, pickBackupDirectory, type BackupStatus } from '../../services/preferences/backupSettingsStorage'
 import { saveDevicePreferences } from '../../services/preferences/devicePreferencesStorage'
@@ -50,6 +59,7 @@ import { getTaskManagerPublicationStatus, getTaskManagerPublicationUrl, openTask
 import { loadTaskManagerPublicationTelemetry, recordTaskManagerPublicationTelemetry } from '../../modules/task-manager/services/taskManagerPublicationTelemetry'
 import { isProtectedContext, normalizeContextTag, type LibraryContext } from '../../services/contexts/libraryContexts'
 import { backendPlatform, backendSupports } from '../../services/transport'
+import { useDeviceCapabilities } from '../../services/device/deviceCapabilities'
 import {
   createLibraryRole,
   createLibraryUser,
@@ -90,6 +100,29 @@ const AUTO_CONFIRM_MODULES = [
   { id: 'gimnasio', label: 'Gimnasio', description: 'El entrenamiento en curso (empezar, series, terminar) y registrar uno hecho. No las rutinas, el equipamiento ni las fichas.' },
   { id: 'rutina', label: 'Rutina', description: 'Marcar las tareas y hábitos del día. No crear ni cambiar la rutina.' },
 ] as const
+
+const AI_PROVIDERS: Array<{ id: AiProvider, label: string }> = [
+  { id: 'ollama', label: 'Ollama' },
+  { id: 'opencode', label: 'OpenCode Go' },
+]
+
+/** The preference of each model slot of a provider. */
+const AI_MODEL_FIELDS = {
+  ollama: { general: 'selectedModel', image: 'imageModel' },
+  opencode: { general: 'opencodeModel', image: 'opencodeImageModel' },
+} as const
+type AiModelField = 'selectedModel' | 'imageModel' | 'opencodeModel' | 'opencodeImageModel' | 'opencodeRoutingModel'
+
+/** The models chosen of both providers, for the settings being edited. */
+function modelsOf(preferences: Pick<AiPreferences, AiModelField>): Record<AiModelField, string> {
+  return {
+    selectedModel: preferences.selectedModel ?? '',
+    imageModel: preferences.imageModel ?? '',
+    opencodeModel: preferences.opencodeModel ?? '',
+    opencodeImageModel: preferences.opencodeImageModel ?? '',
+    opencodeRoutingModel: preferences.opencodeRoutingModel ?? '',
+  }
+}
 const FINANCE_DELETED_DATA = ['Cuentas', 'Categorías personalizadas', 'Movimientos', 'Tickets', 'Productos y precios', 'Sueldos', 'Ahorro', 'Cuotas', 'Inversiones', 'Archivos de extracción']
 
 interface SettingsModalProps {
@@ -107,6 +140,8 @@ interface SettingsModalProps {
   onTaskManagerPublicationPreferencesChange: (value: TaskManagerPublicationPreferences) => void
   contexts: LibraryContext[]
   onContextsChange: (value: LibraryContext[]) => void
+  /** Closes the settings and opens a note of the open library in a tab. */
+  onOpenFile?: (path: string) => void
 }
 
 const VALID_SETTINGS_SECTIONS = new Set<SettingsSection>(SETTINGS_SECTIONS)
@@ -147,6 +182,7 @@ export function SettingsModal({
   onTaskManagerPublicationPreferencesChange,
   contexts,
   onContextsChange,
+  onOpenFile,
 }: SettingsModalProps) {
   const dispatch = useAppDispatch()
   const qwen3TtsPreferences = useAppSelector(selectQwen3TtsSettings)
@@ -156,7 +192,7 @@ export function SettingsModal({
   const [qwen3TtsStatus, setQwen3TtsStatus] = useState('Consultando el runtime local...')
   const [isCheckingQwen3Tts, setIsCheckingQwen3Tts] = useState(false)
   const [qwen3TtsLoadedSelection, setQwen3TtsLoadedSelection] = useState<{ model: string, device: string } | null>(null)
-  const sessionApiKey = useSyncExternalStore(subscribeSessionAiApiKey, getSessionAiApiKey)
+  const sessionKeys = useSyncExternalStore(subscribeSessionAiKeys, getSessionAiKeys)
   // The backend normalizes the preferences when it stores them.
   const incomingAiPreferences = {
     ...aiPreferences,
@@ -164,7 +200,7 @@ export function SettingsModal({
     showPlan: aiPreferences.showPlan ?? true,
     showReasoningSummary: aiPreferences.showReasoningSummary ?? true,
     editProgressMessage: aiPreferences.editProgressMessage ?? true,
-    apiKey: sessionApiKey,
+    opencodeApiKey: sessionKeys.opencodeApiKey,
   }
   const requestedSection = useAppSelector(selectSettingsActiveSection)
   const [activeSection, setActiveSection] = useState<SettingsSection>(() => {
@@ -196,11 +232,14 @@ export function SettingsModal({
       })
     return () => { active = false }
   }, [activeSection, open, qwen3TtsLoadedSelection, qwen3TtsPreferences.model, qwen3TtsPreferences.device])
+  const [providerDraft, setProviderDraft] = useState<AiProvider>(incomingAiPreferences.provider ?? 'ollama')
   const [ollamaUrlDraft, setOllamaUrlDraft] = useState(incomingAiPreferences.ollamaUrl)
   const [apiKeyDraft, setApiKeyDraft] = useState(incomingAiPreferences.apiKey)
-  const [selectedModelDraft, setSelectedModelDraft] = useState(incomingAiPreferences.selectedModel)
-  const [imageModelDraft, setImageModelDraft] = useState(incomingAiPreferences.imageModel ?? '')
+  const [opencodeApiKeyDraft, setOpencodeApiKeyDraft] = useState(incomingAiPreferences.opencodeApiKey)
+  const [modelDrafts, setModelDrafts] = useState(() => modelsOf(incomingAiPreferences))
   const [autoConfirmAreasDraft, setAutoConfirmAreasDraft] = useState(incomingAiPreferences.autoConfirmAreas ?? [])
+  const [automaticTasksDraft, setAutomaticTasksDraft] = useState(incomingAiPreferences.automaticTasks ?? false)
+  const [skipConfirmationDraft, setSkipConfirmationDraft] = useState(incomingAiPreferences.skipConfirmation ?? [])
   const [thinkingEnabledDraft, setThinkingEnabledDraft] = useState(incomingAiPreferences.thinkingEnabled)
   const [thinkingLevelDraft, setThinkingLevelDraft] = useState(incomingAiPreferences.thinkingLevel)
   const [progressModeDraft, setProgressModeDraft] = useState(incomingAiPreferences.progressMode)
@@ -267,9 +306,17 @@ export function SettingsModal({
   const platform = backendPlatform()
   const runtimeDevice = getRuntimeDevice()
   const isAndroidBackend = platform === 'android'
-  const visibleSections = platform === 'windows'
-    ? SETTINGS_SECTIONS
-    : SETTINGS_SECTIONS.filter((section) => section !== 'Backups' && section !== 'Publicar' && (!isAndroidBackend || section !== 'Telegram'))
+  // The backend says what its device offers; until it answers, the platform
+  // gives the same answer.
+  const capabilities = useDeviceCapabilities()
+  const offers = {
+    Telegram: capabilities?.telegram ?? !isAndroidBackend,
+    WhatsApp: capabilities?.whatsapp ?? !isAndroidBackend,
+    Webhook: capabilities?.webhook ?? !isAndroidBackend,
+    Backups: capabilities?.backups ?? platform === 'windows',
+    Publicar: capabilities?.publication ?? (platform === 'windows' || platform === 'linux'),
+  } satisfies Partial<Record<SettingsSection, boolean>>
+  const visibleSections = SETTINGS_SECTIONS.filter((section) => !(section in offers) || offers[section as keyof typeof offers])
   const [searchQuery, setSearchQuery] = useState('')
   const [financeConfirmText, setFinanceConfirmText] = useState('')
   const paneRef = useRef<HTMLDivElement | null>(null)
@@ -278,9 +325,10 @@ export function SettingsModal({
     paneRef.current?.scrollTo({ top: 0 })
   }, [activeSection])
 
+  const activeHidden = !visibleSections.includes(activeSection)
   useEffect(() => {
-    if (isAndroidBackend && activeSection === 'Telegram') setActiveSection('General')
-  }, [activeSection, isAndroidBackend])
+    if (activeHidden) setActiveSection('General')
+  }, [activeHidden])
   const publishedBoardNames = new Set(taskManagerPublicationPreferences.publishedBoardNames)
   const refreshBounds = getExplorerRefreshIntervalBounds()
   const refreshSliderMin = refreshBounds.allowDisabled ? 0 : refreshBounds.minSeconds
@@ -295,11 +343,14 @@ export function SettingsModal({
   const ocrDebounceMs = clampOcrDebounceMs(inkMathPreferences.debounceMs)
   const ocrDebounceLabel = `${ocrDebounceMs} ms`
   const draftAiPreferences: AiPreferences = {
+    provider: providerDraft,
     ollamaUrl: ollamaUrlDraft,
     apiKey: apiKeyDraft,
-    selectedModel: selectedModelDraft,
-    imageModel: imageModelDraft,
+    opencodeApiKey: opencodeApiKeyDraft,
+    ...modelDrafts,
     autoConfirmAreas: autoConfirmAreasDraft,
+    automaticTasks: automaticTasksDraft,
+    skipConfirmation: skipConfirmationDraft,
     thinkingEnabled: thinkingEnabledDraft,
     thinkingLevel: thinkingLevelDraft,
     progressMode: progressModeDraft,
@@ -307,19 +358,33 @@ export function SettingsModal({
     showReasoningSummary: showReasoningSummaryDraft,
     editProgressMessage: editProgressMessageDraft,
   }
-  const selectedModelOption = availableModels.find((model) => model.name === selectedModelDraft) ?? null
-  const imageModelOption = availableModels.find((model) => model.name === imageModelDraft) ?? null
+  const modelFields = AI_MODEL_FIELDS[providerDraft]
+  const changeModel = (field: AiModelField, value: string) => {
+    setModelDrafts((current) => ({ ...current, [field]: value }))
+    onAiPreferencesChange({ ...draftAiPreferences, [field]: value })
+  }
+  const selectedModelOption = availableModels.find((model) => model.name === modelDrafts[modelFields.general]) ?? null
+  const imageModelOption = availableModels.find((model) => model.name === modelDrafts[modelFields.image]) ?? null
 
   useEffect(() => {
     if (!open) {
       return
     }
 
+    setProviderDraft(incomingAiPreferences.provider ?? 'ollama')
     setOllamaUrlDraft(incomingAiPreferences.ollamaUrl)
     setApiKeyDraft(incomingAiPreferences.apiKey)
-    setSelectedModelDraft(incomingAiPreferences.selectedModel)
-    setImageModelDraft(incomingAiPreferences.imageModel ?? '')
+    setOpencodeApiKeyDraft(incomingAiPreferences.opencodeApiKey)
+    setModelDrafts(modelsOf({
+      selectedModel: incomingAiPreferences.selectedModel,
+      imageModel: incomingAiPreferences.imageModel,
+      opencodeModel: incomingAiPreferences.opencodeModel,
+      opencodeImageModel: incomingAiPreferences.opencodeImageModel,
+      opencodeRoutingModel: incomingAiPreferences.opencodeRoutingModel,
+    }))
     setAutoConfirmAreasDraft(incomingAiPreferences.autoConfirmAreas ?? [])
+    setAutomaticTasksDraft(incomingAiPreferences.automaticTasks ?? false)
+    setSkipConfirmationDraft(incomingAiPreferences.skipConfirmation ?? [])
     setThinkingEnabledDraft(incomingAiPreferences.thinkingEnabled)
     setThinkingLevelDraft(incomingAiPreferences.thinkingLevel)
     setProgressModeDraft(incomingAiPreferences.progressMode)
@@ -327,11 +392,18 @@ export function SettingsModal({
     setShowReasoningSummaryDraft(incomingAiPreferences.showReasoningSummary)
     setEditProgressMessageDraft(incomingAiPreferences.editProgressMessage)
   }, [
-    incomingAiPreferences.apiKey,
+    incomingAiPreferences.provider,
     incomingAiPreferences.ollamaUrl,
+    incomingAiPreferences.apiKey,
     incomingAiPreferences.selectedModel,
     incomingAiPreferences.imageModel,
+    incomingAiPreferences.opencodeApiKey,
+    incomingAiPreferences.opencodeModel,
+    incomingAiPreferences.opencodeImageModel,
+    incomingAiPreferences.opencodeRoutingModel,
     incomingAiPreferences.autoConfirmAreas,
+    incomingAiPreferences.automaticTasks,
+    incomingAiPreferences.skipConfirmation,
     incomingAiPreferences.thinkingEnabled,
     incomingAiPreferences.thinkingLevel,
     incomingAiPreferences.progressMode,
@@ -416,7 +488,7 @@ export function SettingsModal({
   }, [activeLibrary, open])
 
   useEffect(() => {
-    if (!open || platform !== 'windows') return
+    if (!open || !offers.Publicar) return
     let cancelled = false
     void getTaskManagerPublicationUrl()
       .then((url) => {
@@ -426,7 +498,7 @@ export function SettingsModal({
         if (!cancelled) setPublicationUrl(null)
       })
     return () => { cancelled = true }
-  }, [open, platform])
+  }, [open, offers.Publicar])
 
   useEffect(() => {
     if (!open || activeSection !== 'Publicar') return
@@ -461,18 +533,18 @@ export function SettingsModal({
         const names = models.map((model) => model.name)
         setAvailableModels(models)
 
-        const nextSelectedModel = currentPreferences.selectedModel && names.includes(currentPreferences.selectedModel)
-          ? currentPreferences.selectedModel
-          : names[0] ?? ''
+        const field = AI_MODEL_FIELDS[currentPreferences.provider ?? 'ollama'].general
+        const current = currentPreferences[field] ?? ''
+        const nextSelectedModel = current && names.includes(current) ? current : names[0] ?? ''
 
-        if (nextSelectedModel !== currentPreferences.selectedModel) {
+        if (nextSelectedModel !== current) {
           onAiPreferencesChange({
             ...currentPreferences,
-            selectedModel: nextSelectedModel,
+            [field]: nextSelectedModel,
           })
         }
 
-        setSelectedModelDraft(nextSelectedModel)
+        setModelDrafts((drafts) => ({ ...drafts, [field]: nextSelectedModel }))
       })
       .catch((error) => {
         if (cancelled) {
@@ -497,7 +569,18 @@ export function SettingsModal({
     }
   }, [aiPreferences, onAiPreferencesChange, open])
 
+  const changeProvider = (provider: AiProvider) => {
+    setProviderDraft(provider)
+    setAvailableModels([])
+    setAiHealthStatus({ tone: 'idle', message: 'Todavía no se probó la conexión.' })
+    onAiPreferencesChange({ ...draftAiPreferences, provider })
+  }
+
   const commitAiPreferences = () => {
+    // Emptying the field is the only way to erase the stored credential.
+    const stored = getSessionAiKeys()
+    if (!apiKeyDraft?.trim() && stored.apiKey) requestAiKeyClear('apiKey')
+    if (!opencodeApiKeyDraft?.trim() && stored.opencodeApiKey) requestAiKeyClear('opencodeApiKey')
     onAiPreferencesChange(draftAiPreferences)
   }
 
@@ -841,6 +924,9 @@ export function SettingsModal({
               {activeSection === 'General' ? (
                 <>
                 <RunModeSection />
+                <KeepRunningSection />
+                <DeviceLocationSection />
+                <SyncConflictsSection libraryId={activeLibrary?.id ?? null} />
                 <SettingsCard>
                   <SettingsRow label="Versión" description="Versión instalada del proyecto." inline>
                     <span className="notia-settings-value">v{projectVersion}</span>
@@ -852,6 +938,7 @@ export function SettingsModal({
                     <span className="notia-settings-plain notia-settings-plain--strong">{libraryName}</span>
                   </SettingsRow>
                 </SettingsCard>
+                <DiagnosticsSection libraryId={activeLibrary?.id ?? null} />
                 </>
               ) : activeSection === 'Contextos' ? (
                 <>
@@ -1150,7 +1237,7 @@ export function SettingsModal({
                 </SettingsCard>
               ) : activeSection === 'InkMath' ? (
                 <SettingsCard>
-                  <SettingsRow label="Debounce OCR" description="Inactividad que espera antes de enviar la fórmula manuscrita a Ollama." htmlFor="notia-settings-ocr">
+                  <SettingsRow label="Debounce OCR" description="Inactividad que espera antes de enviar la fórmula manuscrita a la IA." htmlFor="notia-settings-ocr">
                     <SettingsRange
                       id="notia-settings-ocr"
                       label="Debounce OCR"
@@ -1165,72 +1252,122 @@ export function SettingsModal({
                 </SettingsCard>
               ) : activeSection === 'IA' ? (
                 <>
-                  <SettingsCard title="Conexión">
-                    <SettingsRow label="Host" description="Ollama Cloud por defecto. Podés usar una URL local propia." htmlFor="notia-settings-ollama-host">
-                      <input
-                        id="notia-settings-ollama-host"
-                        className="notia-settings-field notia-settings-field--mono"
-                        type="text"
-                        inputMode="url"
-                        value={ollamaUrlDraft}
-                        placeholder={getDefaultOllamaApiUrl()}
-                        onChange={(event) => setOllamaUrlDraft(event.target.value)}
-                        onBlur={commitAiPreferences}
-                        onKeyDown={commitAiOnEnter}
-                      />
+                  <SettingsCard title="Proveedor">
+                    <SettingsRow label="Quién responde" description="Cada proveedor guarda su clave y sus modelos: podés pasar de uno a otro sin volver a cargarlos.">
+                      <div className="notia-settings-segmented" role="group" aria-label="Proveedor de IA">
+                        {AI_PROVIDERS.map((provider) => (
+                          <NotiaButton key={provider.id} aria-pressed={providerDraft === provider.id} onClick={() => changeProvider(provider.id)}>
+                            {provider.label}
+                          </NotiaButton>
+                        ))}
+                      </div>
                     </SettingsRow>
-                    <SettingsRow
-                      label="API key"
-                      htmlFor="notia-settings-api-key"
-                      badge={<SettingsBadge tone={draftAiPreferences.apiKey ? 'accent' : undefined}>{draftAiPreferences.apiKey ? 'Configurada' : 'No configurada'}</SettingsBadge>}
-                      description={<>Se envía como <code>Authorization: Bearer</code>. Se guarda solo en <code>.notia/notiaConfig.json</code> de la biblioteca activa; no compartas ese archivo.</>}
-                    >
-                      <input
-                        id="notia-settings-api-key"
-                        className="notia-settings-field"
-                        type="password"
-                        value={apiKeyDraft}
-                        placeholder="ollama-api-key"
-                        autoComplete="off"
-                        onChange={(event) => setApiKeyDraft(event.target.value)}
-                        onBlur={commitAiPreferences}
-                        onKeyDown={commitAiOnEnter}
-                      />
-                    </SettingsRow>
+                    {providerDraft === 'ollama' ? (
+                      <SettingsRow label="Host" description="Ollama Cloud por defecto. Podés usar una URL local propia." htmlFor="notia-settings-ollama-host">
+                        <input
+                          id="notia-settings-ollama-host"
+                          className="notia-settings-field notia-settings-field--mono"
+                          type="text"
+                          inputMode="url"
+                          value={ollamaUrlDraft}
+                          placeholder={getDefaultOllamaApiUrl()}
+                          onChange={(event) => setOllamaUrlDraft(event.target.value)}
+                          onBlur={commitAiPreferences}
+                          onKeyDown={commitAiOnEnter}
+                        />
+                      </SettingsRow>
+                    ) : null}
+                    {providerDraft === 'ollama' ? (
+                      <SettingsRow
+                        label="API key"
+                        htmlFor="notia-settings-api-key"
+                        badge={<SettingsBadge tone={apiKeyDraft ? 'accent' : undefined}>{apiKeyDraft ? 'Configurada' : 'No configurada'}</SettingsBadge>}
+                        description={<>Se envía como <code>Authorization: Bearer</code>. Se guarda solo en <code>.notia/notiaConfig.json</code> de la biblioteca activa; no compartas ese archivo.</>}
+                      >
+                        <input
+                          id="notia-settings-api-key"
+                          className="notia-settings-field"
+                          type="password"
+                          value={apiKeyDraft}
+                          placeholder="ollama-api-key"
+                          autoComplete="off"
+                          onChange={(event) => setApiKeyDraft(event.target.value)}
+                          onBlur={commitAiPreferences}
+                          onKeyDown={commitAiOnEnter}
+                        />
+                      </SettingsRow>
+                    ) : (
+                      <SettingsRow
+                        label="API key de OpenCode Go"
+                        htmlFor="notia-settings-opencode-api-key"
+                        badge={<SettingsBadge tone={opencodeApiKeyDraft ? 'accent' : undefined}>{opencodeApiKeyDraft ? 'Configurada' : 'No configurada'}</SettingsBadge>}
+                        description={<>La creás en la consola de opencode.ai, con una suscripción a Go. Se guarda solo en <code>.notia/notiaConfig.json</code> de la biblioteca activa; no compartas ese archivo.</>}
+                      >
+                        <input
+                          id="notia-settings-opencode-api-key"
+                          className="notia-settings-field"
+                          type="password"
+                          value={opencodeApiKeyDraft}
+                          placeholder="opencode-api-key"
+                          autoComplete="off"
+                          onChange={(event) => setOpencodeApiKeyDraft(event.target.value)}
+                          onBlur={commitAiPreferences}
+                          onKeyDown={commitAiOnEnter}
+                        />
+                      </SettingsRow>
+                    )}
                     <SettingsFooter tone={isCheckingAiHealth ? 'loading' : aiHealthStatus.tone} message={isCheckingAiHealth ? 'Probando la conexión…' : aiHealthStatus.message}>
                       <NotiaButton onClick={() => { void handleCheckAiConnection() }} disabled={isCheckingAiHealth}>
                         {isCheckingAiHealth ? 'Probando…' : 'Probar conexión'}
                       </NotiaButton>
                     </SettingsFooter>
                   </SettingsCard>
-                  <SettingsCard title="Modelo">
-                    <SettingsRow label="Modelo de Ollama" description="Resuelve los pedidos y usa las herramientas. Si elegís un modelo para imágenes, este no necesita ver imágenes.">
+                  {providerDraft === 'opencode' ? (
+                    <OpenCodeUsageSection key={sessionKeys.opencodeApiKey ? 'con-clave' : 'sin-clave'} preferences={aiPreferences} />
+                  ) : null}
+                  <SettingsCard title="Modelos">
+                    <SettingsRow
+                      label={providerDraft === 'ollama' ? 'Modelo de Ollama' : 'Modelo general'}
+                      description="Resuelve los pedidos y usa las herramientas. Si elegís un modelo para imágenes, este no necesita ver imágenes."
+                    >
                       <AiModelSelect
                         id="notia-ai-model-select-menu"
-                        label="Modelo de Ollama"
-                        value={selectedModelDraft}
+                        label={providerDraft === 'ollama' ? 'Modelo de Ollama' : 'Modelo general'}
+                        value={modelDrafts[modelFields.general]}
                         models={availableModels}
                         isLoading={isLoadingModels}
-                        onSelect={(name) => {
-                          setSelectedModelDraft(name)
-                          onAiPreferencesChange({ ...draftAiPreferences, selectedModel: name })
-                        }}
+                        onSelect={(value) => changeModel(modelFields.general, value)}
                       />
                     </SettingsRow>
-                    <SettingsRow label="Modelo para imágenes" description="Lee las fotos, capturas y PDF escaneados y le pasa al modelo de Ollama lo que ve. Con «El mismo modelo», las imágenes van directo al modelo de Ollama. No es el que genera imágenes.">
+                    <SettingsRow
+                      label="Modelo para imágenes"
+                      description={providerDraft === 'ollama'
+                        ? 'Lee las fotos, capturas y PDF escaneados y le pasa al modelo de Ollama lo que ve. Con «El mismo modelo», las imágenes van directo al modelo de Ollama. No es el que genera imágenes.'
+                        : 'Responde los mensajes con fotos, PDF escaneados y fórmulas a mano. Elegí uno con Vision. No es el que genera imágenes.'}
+                    >
                       <AiModelSelect
                         id="notia-ai-image-model-select-menu"
                         label="Modelo para imágenes"
-                        value={imageModelDraft}
+                        value={modelDrafts[modelFields.image]}
                         models={availableModels}
                         isLoading={isLoadingModels}
-                        emptyOption={{ label: 'El mismo modelo', hint: 'Usa el modelo de Ollama' }}
-                        onSelect={(name) => {
-                          setImageModelDraft(name)
-                          onAiPreferencesChange({ ...draftAiPreferences, imageModel: name })
-                        }}
+                        emptyOption={{ label: 'El mismo modelo', hint: providerDraft === 'ollama' ? 'Usa el modelo de Ollama' : 'Usa el modelo general' }}
+                        onSelect={(value) => changeModel(modelFields.image, value)}
                       />
                     </SettingsRow>
+                    {providerDraft === 'opencode' ? (
+                      <SettingsRow label="Modelo para routing" description="Hace la primera llamada de cada mensaje: elige las herramientas, el agente y si hace falta thinking. Conviene uno chico y rápido.">
+                        <AiModelSelect
+                          id="notia-ai-routing-model-select-menu"
+                          label="Modelo para routing"
+                          value={modelDrafts.opencodeRoutingModel}
+                          models={availableModels}
+                          isLoading={isLoadingModels}
+                          emptyOption={{ label: 'El mismo modelo', hint: 'Usa el modelo general' }}
+                          onSelect={(value) => changeModel('opencodeRoutingModel', value)}
+                        />
+                      </SettingsRow>
+                    ) : null}
                     {imageModelOption && !imageModelOption.supportsVision ? (
                       <SettingsNotice tone="error">{imageModelOption.name} no indica que pueda ver imágenes: elegí uno con Vision.</SettingsNotice>
                     ) : null}
@@ -1347,7 +1484,31 @@ export function SettingsModal({
                       />
                     </SettingsRow>
                   </SettingsCard>
-                  <p className="notia-settings-note">En Android, Notia usa el bridge nativo hacia Python embebido, con el mismo esquema Bearer.</p>
+                  <SettingsCard title="Tareas IA automáticas">
+                    <SettingsRow
+                      inline
+                      label="Convertir pedidos grandes en Tareas IA"
+                      htmlFor="notia-settings-automatic-tasks"
+                      description="Si pedís en el chat o por Telegram un trabajo largo, el asistente lo arma como Tarea IA en vez de responder ahí mismo. Apagado, lo resuelve en el chat."
+                    >
+                      <SettingsSwitch
+                        id="notia-settings-automatic-tasks"
+                        label="Convertir pedidos grandes en Tareas IA"
+                        checked={automaticTasksDraft}
+                        onChange={(checked) => {
+                          setAutomaticTasksDraft(checked)
+                          onAiPreferencesChange({ ...draftAiPreferences, automaticTasks: checked })
+                        }}
+                      />
+                    </SettingsRow>
+                  </SettingsCard>
+                  <ConfirmationsSection
+                    skipped={skipConfirmationDraft}
+                    onChange={(nextValue) => {
+                      setSkipConfirmationDraft(nextValue)
+                      onAiPreferencesChange({ ...draftAiPreferences, skipConfirmation: nextValue })
+                    }}
+                  />
                 </>
               ) : activeSection === 'Voz' ? (
                 <>
@@ -1551,6 +1712,8 @@ export function SettingsModal({
                 <WebhookSection libraryId={activeLibrary?.id ?? null} />
               ) : activeSection === 'Cuentas asociadas' ? (
                 <MailAccountsSection libraryId={activeLibrary?.id ?? null} />
+              ) : activeSection === 'Búsqueda web' ? (
+                <WebSearchSection />
               ) : activeSection === 'Imágenes' ? (
                 <ImageModelsSection />
               ) : activeSection === 'Clima' ? (
@@ -1640,7 +1803,7 @@ export function SettingsModal({
                     <div className="notia-settings-block">
                       <div className="notia-settings-row-label">
                         <span className="notia-settings-block-title">Tableros del Task Manager</span>
-                        <SettingsBadge>Solo Windows</SettingsBadge>
+                        <SettingsBadge>Windows y Linux</SettingsBadge>
                       </div>
                       <div className="notia-settings-row-description">El mismo Task Manager, con vistas y edición, en cualquier navegador de la red local. Notia tiene que seguir abierta.</div>
                       {taskManagerBoards.length === 0 ? (
@@ -1686,7 +1849,7 @@ export function SettingsModal({
                     {publicationUrl ? (
                       <SettingsRow
                         label="URL"
-                        description="Si otro equipo no puede abrirla, permití Notia en el Firewall de Windows para redes privadas. Usa HTTPS con un certificado autofirmado: en cada equipo remoto aceptá o instalá el certificado de Notia la primera vez."
+                        description="Si otro equipo no puede abrirla, permití el puerto en el firewall (en Windows, Notia en redes privadas). Usa HTTPS con un certificado autofirmado: en cada equipo remoto aceptá o instalá el certificado de Notia la primera vez."
                       >
                         <span className="notia-settings-path" aria-label="URL de publicación">{publicationUrl}</span>
                       </SettingsRow>
@@ -1702,7 +1865,7 @@ export function SettingsModal({
                       </NotiaButton>
                     </SettingsFooter>
                   </SettingsCard>
-                  <PublicSpacesSection libraryId={activeLibrary?.id ?? null} />
+                  <PublicSpacesSection libraryId={activeLibrary?.id ?? null} onOpenFile={onOpenFile} />
                   {publicationMetrics ? (
                     <SettingsCard title="Estado del servidor">
                       {publicationMetrics.active ? (

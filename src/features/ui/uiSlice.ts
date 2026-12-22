@@ -13,6 +13,8 @@ const initialState: UiState = {
   settingsActiveSection: null,
   isLibraryManagerOpen: false,
   activeModal: null,
+  windowTabsMode: 'unavailable',
+  isForeignTabDragActive: false,
 }
 
 const uiSlice = createSlice({
@@ -73,6 +75,12 @@ const uiSlice = createSlice({
         state.activeHeaderAction = ''
       }
     },
+    setWindowTabsMode(state, action: PayloadAction<UiState['windowTabsMode']>) {
+      state.windowTabsMode = action.payload
+    },
+    setForeignTabDragActive(state, action: PayloadAction<boolean>) {
+      state.isForeignTabDragActive = action.payload
+    },
     resetUiForLibrarySwitch(state) {
       state.isSearchMenuOpen = false
       state.activeHeaderAction = ''
@@ -93,6 +101,8 @@ export const {
   setSettingsActiveSection,
   setLibraryManagerOpen,
   closeSearchMenu,
+  setWindowTabsMode,
+  setForeignTabDragActive,
   resetUiForLibrarySwitch,
 } = uiSlice.actions
 

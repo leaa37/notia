@@ -15,7 +15,7 @@ interface InlineMermaidPreviewProps {
 function InlineMermaidPreviewInner({ code }: Omit<InlineMermaidPreviewProps, 'storageKey'>) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const appTheme = useAppSelector(selectTheme)
-  const theme = appTheme === 'dark' ? 'dark' : 'light'
+  const theme = appTheme
 
   const { result, error, isLoading } = useMermaidLazyRender({
     code,

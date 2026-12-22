@@ -152,7 +152,15 @@ fn read_agenda(connection: &Connection, owner: &str, arguments: &Value, today: N
         .into_iter()
         .map(|note| json!({ "id": note.id, "text": note.text, "done": note.done }))
         .collect::<Vec<_>>();
-    Ok(json!({ "from": date_key(from), "to": date_key(to), "events": events, "notes": notes }))
+    // The AI actions and reminders are not agenda events: an empty range
+    // says where they are, so it is not read as «nothing scheduled».
+    Ok(json!({
+        "from": date_key(from),
+        "to": date_key(to),
+        "events": events,
+        "notes": notes,
+        "scheduledActions": "Las acciones y recordatorios de IA programados no son eventos de la agenda: consultalos con list_ai_actions antes de decir que no hay nada en esas fechas.",
+    }))
 }
 
 #[cfg(test)]

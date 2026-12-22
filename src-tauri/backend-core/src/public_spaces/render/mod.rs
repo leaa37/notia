@@ -1,12 +1,14 @@
 //! A published note as the HTML of its public page. GitBook blocks
 //! (`{% hint %}`, tabs, steps, columns, updates, code frames, prompts,
-//! conditions, embeds, files, page cards and includes) become the markup
+//! conditions, spoilers, questions, exams, embeds, files, page cards and includes) become the markup
 //! the page styles; the Markdown between them goes through
 //! [`markdown::write_markdown`]. Links resolve inside the space.
 
 mod code;
+mod ide;
 pub mod links;
 mod markdown;
+mod quiz;
 mod sanitize;
 mod table_blocks;
 
@@ -82,6 +84,8 @@ pub(crate) struct PageContext<'a> {
     /// Footnotes the page defines. GitBook blocks cut the note into Markdown
     /// chunks, and a reference must find its definition in another chunk.
     pub(crate) footnotes: Vec<String>,
+    /// Inside an exam: its questions wait for «Enviar».
+    pub(crate) in_exam: bool,
 }
 
 impl PageContext<'_> {
@@ -167,7 +171,7 @@ enum Node {
     Block { name: String, attributes: BTreeMap<String, String>, arguments: String, children: Vec<Node> },
 }
 
-const CONTAINERS: &[&str] = &["hint", "tabs", "tab", "stepper", "step", "columns", "column", "updates", "update", "code", "prompt", "if"];
+const CONTAINERS: &[&str] = &["hint", "tabs", "tab", "stepper", "step", "columns", "column", "updates", "update", "code", "prompt", "if", "spoiler", "multicode", "ide", "variant", "choice", "exam", "exercise"];
 const CAPTIONED: &[&str] = &["embed", "file", "content-ref"];
 
 fn tag_pattern() -> &'static Regex {
@@ -337,6 +341,46 @@ fn children_of<'a>(children: &'a [Node], name: &'a str) -> impl Iterator<Item = 
     })
 }
 
+/// The same code in several languages: a tab per fenced block, labelled
+/// with its language, as the page's other tabs (the page script switches
+/// them). A multicode that holds anything but code shows what it holds.
+fn write_multicode(children: &[Node], context: &mut PageContext<'_>, output: &mut String) {
+    let only_text = children.iter().all(|child| matches!(child, Node::Markdown(_)));
+    let source: String = children
+        .iter()
+        .filter_map(|child| match child {
+            Node::Markdown(text) => Some(text.as_str()),
+            Node::Block { .. } => None,
+        })
+        .collect();
+    let blocks = markdown::fenced_blocks(&source);
+    let mut rest = source.clone();
+    for (_, range) in blocks.iter().rev() {
+        rest.replace_range(range.clone(), "");
+    }
+    if !only_text || blocks.is_empty() || !rest.trim().is_empty() {
+        write_nodes(children, context, output);
+        return;
+    }
+    output.push_str("<div class=\"ps-tabs ps-multicode\"><div class=\"ps-tabs-list\" role=\"tablist\" aria-label=\"Lenguajes\">");
+    for (index, (language, _)) in blocks.iter().enumerate() {
+        let label = if language.is_empty() { "Texto" } else { language.as_str() };
+        output.push_str(&format!(
+            "<button type=\"button\" role=\"tab\" class=\"ps-tab\" data-tab=\"{index}\" aria-selected=\"{}\">{}</button>",
+            index == 0,
+            escape_text(label)
+        ));
+    }
+    output.push_str("</div>");
+    for (index, (_, range)) in blocks.iter().enumerate() {
+        let hidden = if index == 0 { "" } else { " hidden" };
+        output.push_str(&format!("<div class=\"ps-tab-panel\" role=\"tabpanel\" data-tab=\"{index}\"{hidden}>"));
+        markdown::write_markdown(&source[range.clone()], context, output);
+        output.push_str("</div>");
+    }
+    output.push_str("</div>\n");
+}
+
 fn write_block(name: &str, attributes: &BTreeMap<String, String>, arguments: &str, children: &[Node], context: &mut PageContext<'_>, output: &mut String) {
     context.seen_block = true;
     match name {
@@ -431,6 +475,17 @@ fn write_block(name: &str, attributes: &BTreeMap<String, String>, arguments: &st
             write_nodes(children, context, output);
             output.push_str("</div></div>\n");
         }
+        "spoiler" => {
+            // Blurred and out of reach until the reader reveals it (the page script does).
+            output.push_str("<div class=\"ps-spoiler\" data-revealed=\"false\"><button type=\"button\" class=\"ps-spoiler-cover\" aria-expanded=\"false\"><span class=\"ps-spoiler-label\">Spoiler · Tocá para mostrar</span></button><div class=\"ps-spoiler-body\" inert>");
+            write_nodes(children, context, output);
+            output.push_str("</div></div>\n");
+        }
+        "multicode" => write_multicode(children, context, output),
+        "ide" => ide::write_ide(attributes, children, context, output),
+        "choice" => quiz::write_choice(attributes, children, context, output),
+        "exam" => quiz::write_exam(attributes, children, context, output),
+        "exercise" => quiz::write_exercise(attributes, children, context, output),
         "if" => {
             if condition_state(arguments, &context.variables) == ConditionState::Satisfied {
                 write_nodes(children, context, output);
@@ -492,6 +547,7 @@ fn write_block(name: &str, attributes: &BTreeMap<String, String>, arguments: &st
                 depth: context.depth + 1,
                 code_view: context.code_view,
                 footnotes: markdown::footnote_labels(&source),
+                in_exam: context.in_exam,
             };
             output.push_str("<div class=\"ps-include\">");
             write_nodes(&nodes, &mut nested, output);
@@ -518,6 +574,7 @@ pub fn render_page(source: &str, path: &str, pages: &dyn SpacePages) -> Rendered
         depth: 0,
         code_view: code::CodeView::default(),
         footnotes: markdown::footnote_labels(source),
+        in_exam: false,
     };
     let mut html = String::new();
     write_nodes(&nodes, &mut context, &mut html);
@@ -586,6 +643,145 @@ mod tests {
         assert!(page.html.contains("aria-selected=\"true\">C</button><button type=\"button\" role=\"tab\" class=\"ps-tab\" data-tab=\"1\" aria-selected=\"false\">Go</button>"));
         assert!(page.html.contains("<div class=\"ps-tab-panel\" role=\"tabpanel\" data-tab=\"1\" hidden><p>Dos</p>"));
         assert!(page.html.contains("<ol class=\"ps-stepper\"><li class=\"ps-step\"><div class=\"ps-step-body\"><p>Primero</p>"));
+    }
+
+    #[test]
+    fn a_multicode_shows_one_language_at_a_time() {
+        let page = render("{% multicode %}\n```JavaScript\nconsole.log(1)\n```\n\n```Python\nprint(1)\n```\n\n```\n<sin>\n```\n{% endmulticode %}\n");
+        assert!(page.html.contains("<div class=\"ps-tabs ps-multicode\"><div class=\"ps-tabs-list\" role=\"tablist\" aria-label=\"Lenguajes\"><button type=\"button\" role=\"tab\" class=\"ps-tab\" data-tab=\"0\" aria-selected=\"true\">JavaScript</button><button type=\"button\" role=\"tab\" class=\"ps-tab\" data-tab=\"1\" aria-selected=\"false\">Python</button><button type=\"button\" role=\"tab\" class=\"ps-tab\" data-tab=\"2\" aria-selected=\"false\">Texto</button></div>"));
+        assert!(page.html.contains("<div class=\"ps-tab-panel\" role=\"tabpanel\" data-tab=\"0\"><div class=\"ps-code-block\""));
+        assert!(page.html.contains("<span class=\"ps-line\">console.log(1)</span>"));
+        assert!(page.html.contains("<div class=\"ps-tab-panel\" role=\"tabpanel\" data-tab=\"1\" hidden><div class=\"ps-code-block\""));
+        assert!(page.html.contains("<span class=\"ps-line\">&lt;sin&gt;</span>"));
+        assert!(!page.html.contains("multicode %"));
+    }
+
+    #[test]
+    fn an_ide_shows_the_tree_and_one_file_at_a_time() {
+        let page = render(concat!(
+            "{% ide title=\"Hola en Java\" %}\n",
+            "{% code title=\"src/Main.java\" %}\n```java\nclass Main {}\n```\n{% endcode %}\n",
+            "{% code title=\"README.md\" %}\n```md\n# <Ejemplo>\n```\n{% endcode %}\n",
+            "{% code title=\"src/graf.mmd\" %}\n```mermaid\ngraph TD\n```\n{% endcode %}\n",
+            "{% endide %}\n",
+        ));
+        assert!(page.html.contains("<div class=\"ps-ide\" role=\"group\" aria-label=\"Hola en Java\"><div class=\"ps-ide-head\"><span class=\"ps-ide-title\">Hola en Java</span></div>"));
+        assert!(page.html.contains(concat!(
+            "<ul class=\"ps-ide-tree\" role=\"tree\"><li role=\"treeitem\" aria-expanded=\"true\"><button type=\"button\" class=\"ps-ide-folder\" data-folder=\"src\" aria-expanded=\"true\">src</button><ul role=\"group\">",
+            "<li role=\"treeitem\" aria-selected=\"false\"><button type=\"button\" class=\"ps-ide-file\" data-file=\"2\" title=\"src/graf.mmd\">graf.mmd</button></li>",
+            "<li role=\"treeitem\" aria-selected=\"true\"><button type=\"button\" class=\"ps-ide-file\" data-file=\"0\" title=\"src/Main.java\" aria-current=\"true\">Main.java</button></li></ul></li>",
+            "<li role=\"treeitem\" aria-selected=\"false\"><button type=\"button\" class=\"ps-ide-file\" data-file=\"1\" title=\"README.md\">README.md</button></li></ul>",
+        )));
+        assert!(page.html.contains("<div class=\"ps-ide-panel\" data-file=\"0\" data-language=\"java\"><div class=\"ps-ide-bar\"><span class=\"ps-ide-path\">src/Main.java</span><span class=\"ps-ide-language\">Java</span>"));
+        assert!(page.html.contains("<div class=\"ps-ide-panel\" data-file=\"1\" data-language=\"md\" hidden>"));
+        assert!(page.html.contains("<span class=\"ps-ide-language\">Markdown</span>"));
+        assert!(page.html.contains("<span class=\"ps-line\"># &lt;Ejemplo&gt;</span>"));
+        // Inside an IDE a Mermaid file is code, not a diagram.
+        assert!(page.html.contains("<span class=\"ps-line\">graph TD</span>"));
+        assert!(!page.html.contains("ps-mermaid"));
+        assert!(!page.html.contains("ide %"));
+    }
+
+    #[test]
+    fn an_ide_with_variants_has_a_tab_and_a_tree_per_variant() {
+        let page = render(concat!(
+            "{% ide %}\n",
+            "{% variant title=\"Java\" %}\n{% code title=\"Main.java\" %}\n```java\nclass Main {}\n```\n{% endcode %}\n{% endvariant %}\n",
+            "{% variant title=\".NET\" %}\n{% code title=\"Program.cs\" %}\n```csharp\nConsole.WriteLine();\n```\n{% endcode %}\n{% endvariant %}\n",
+            "{% endide %}\n",
+        ));
+        assert!(page.html.contains(concat!(
+            "<div class=\"ps-tabs ps-ide-variants\"><div class=\"ps-tabs-list\" role=\"tablist\" aria-label=\"Variantes\">",
+            "<button type=\"button\" role=\"tab\" class=\"ps-tab\" data-tab=\"0\" aria-selected=\"true\">Java</button>",
+            "<button type=\"button\" role=\"tab\" class=\"ps-tab\" data-tab=\"1\" aria-selected=\"false\">.NET</button></div>",
+            "<div class=\"ps-tab-panel\" role=\"tabpanel\" data-tab=\"0\"><div class=\"ps-ide-body\">",
+        )));
+        assert!(page.html.contains("<div class=\"ps-tab-panel\" role=\"tabpanel\" data-tab=\"1\" hidden><div class=\"ps-ide-body\">"));
+        assert!(page.html.contains("<span class=\"ps-ide-language\">C#</span>"));
+        assert!(page.html.contains("<span class=\"ps-line\">Console.WriteLine();</span>"));
+        assert!(!page.html.contains("variant %"));
+    }
+
+    #[test]
+    fn an_ide_mixing_variants_and_files_shows_what_it_holds() {
+        let page = render(concat!(
+            "{% ide %}\n",
+            "{% variant title=\"Java\" %}\n{% code title=\"Main.java\" %}\n```java\nclass Main {}\n```\n{% endcode %}\n{% endvariant %}\n",
+            "{% code title=\"b.c\" %}\n```c\nint y;\n```\n{% endcode %}\n",
+            "{% endide %}\n",
+        ));
+        assert!(!page.html.contains("ps-ide"));
+        assert!(page.html.contains("<span class=\"ps-line\">class Main {}</span>"));
+        assert!(page.html.contains("<span class=\"ps-line\">int y;</span>"));
+    }
+
+    #[test]
+    fn an_ide_with_more_than_files_shows_what_it_holds() {
+        let page = render("{% ide %}\nUn párrafo\n\n{% code title=\"a.c\" %}\n```c\nint x;\n```\n{% endcode %}\n{% endide %}\n");
+        assert!(!page.html.contains("ps-ide"));
+        assert!(page.html.contains("<p>Un párrafo</p>"));
+        assert!(page.html.contains("<span class=\"ps-line\">int x;</span>"));
+    }
+
+    #[test]
+    fn a_multicode_with_more_than_code_shows_what_it_holds() {
+        let page = render("{% multicode %}\nUn párrafo\n\n```c\nint x;\n```\n{% endmulticode %}\n");
+        assert!(!page.html.contains("ps-multicode"));
+        assert!(page.html.contains("<p>Un párrafo</p>"));
+        assert!(page.html.contains("<span class=\"ps-line\">int x;</span>"));
+    }
+
+    #[test]
+    fn a_question_has_its_options_and_its_answers_only_when_it_grades() {
+        let html = render("{% choice %}\n¿Cuál es **par**?\n\n- [ ] 3\n- [x] `4`\n{% endchoice %}").html;
+        assert!(html.contains("data-quiz-choice data-feedback=\"true\" data-multiple=\"false\""));
+        assert!(html.contains("<div class=\"ps-choice-question\"><p>¿Cuál es <strong>par</strong>?</p>"));
+        assert!(html.contains("<input type=\"radio\" data-quiz-option data-correct=\"false\"><span class=\"ps-choice-text\">3</span>"));
+        assert!(html.contains("data-correct=\"true\"><span class=\"ps-choice-text\"><code>4</code></span>"));
+        assert!(!html.contains("data-quiz-check"));
+
+        let quiet = render("{% choice feedback=\"false\" %}\nP\n\n- [x] a\n- [x] b\n{% endchoice %}").html;
+        assert!(quiet.contains("data-feedback=\"false\" data-multiple=\"true\""));
+        assert!(quiet.contains("<input type=\"checkbox\" data-quiz-option>"));
+        assert!(!quiet.contains("data-correct"));
+        assert!(!quiet.contains("data-quiz-check"));
+
+        let several = render("{% choice %}\nP\n\n- [x] a\n- [x] b\n{% endchoice %}").html;
+        assert!(several.contains("Elegí todas las que correspondan."));
+        assert!(several.contains("data-quiz-check>Comprobar</button><span class=\"ps-quiz-ring\" data-quiz-ring role=\"img\" hidden></span>"));
+        assert!(!html.contains("data-quiz-ring"));
+    }
+
+    #[test]
+    fn an_exam_grades_its_questions_when_it_is_sent() {
+        let html = render("{% exam title=\"Repaso\" reveal=\"false\" %}\nIntro\n\n{% choice feedback=\"false\" %}\nP\n\n- [x] a\n- [ ] b\n{% endchoice %}\n{% endexam %}\n\n{% choice feedback=\"false\" %}\nQ\n\n- [x] c\n{% endchoice %}").html;
+        assert!(html.contains("<div class=\"ps-exam\" data-quiz-exam data-reveal=\"false\" role=\"group\" aria-label=\"Repaso\">"));
+        assert!(html.contains("<span class=\"ps-exam-title\">Repaso</span>"));
+        assert!(html.contains("<p>Intro</p>"));
+        // Inside the exam the answers are there for «Enviar», and the question says nothing on its own.
+        assert!(html.contains("data-quiz-choice data-feedback=\"false\" data-multiple=\"false\""));
+        assert_eq!(html.matches("data-correct").count(), 2);
+        assert!(html.contains("data-quiz-submit>Enviar</button>"));
+        assert!(html.contains("data-quiz-retry hidden>Reintentar</button><span class=\"ps-quiz-ring ps-exam-ring\" data-quiz-ring"));
+    }
+
+    #[test]
+    fn an_exercise_has_its_title_its_statement_and_its_questions() {
+        let html = render("{% exam %}\n{% exercise title=\"Ejercicio 1: la verdulería\" %}\nEn la verdulería anotan a los clientes.\n\n{% choice %}\n¿Qué estructura es?\n\n- [x] Una cola\n- [ ] Una pila\n{% endchoice %}\n{% endexercise %}\n{% endexam %}").html;
+        assert!(html.contains("<section class=\"ps-exercise\" aria-label=\"Ejercicio 1: la verdulería\"><div class=\"ps-exercise-title\">Ejercicio 1: la verdulería</div><div class=\"ps-exercise-body\"><p>En la verdulería anotan a los clientes.</p>"));
+        // Its questions still belong to the exam.
+        assert!(html.contains("data-correct=\"true\"><span class=\"ps-choice-text\">Una cola</span>"));
+        assert!(html.contains("</div></section>"));
+    }
+
+    #[test]
+    fn a_spoiler_starts_hidden_with_its_blocks_inside() {
+        let page = render("Antes.\n\n{% spoiler %}\nEl **final**.\n\n- Uno\n{% endspoiler %}\n\nDespués.\n");
+        assert!(page.html.contains(
+            "<div class=\"ps-spoiler\" data-revealed=\"false\"><button type=\"button\" class=\"ps-spoiler-cover\" aria-expanded=\"false\"><span class=\"ps-spoiler-label\">Spoiler · Tocá para mostrar</span></button><div class=\"ps-spoiler-body\" inert><p>El <strong>final</strong>.</p>"
+        ));
+        assert!(page.html.contains("<li>Uno</li>"));
+        assert!(page.html.contains("</div></div>\n<p>Después.</p>"));
     }
 
     #[test]

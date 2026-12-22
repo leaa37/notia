@@ -62,9 +62,26 @@ pub(crate) fn execute_backend_read_tool(
                 request.query.clear();
                 request.include_archived = true;
             }
-            serde_json::to_value(manager.list_tickets(&request)?).map_err(|_| {
+            let page = manager.list_tickets(&request)?;
+            let empty = page.total == 0;
+            let more = page.has_more.then(|| more_tickets_note(page.total, page.offset + page.items.len()));
+            let mut value = serde_json::to_value(page).map_err(|_| {
                 BackendError::new(BackendErrorCode::Internal, "No se pudo serializar la lectura de Task Manager.", true)
-            })
+            })?;
+            // An empty answer says whether nothing matches or a filter left
+            // the tickets out.
+            if empty {
+                let note = notia_backend_core::task_manager_tool_input::empty_search_note(&request, |relaxed| {
+                    manager.list_tickets(relaxed).map(|page| page.total)
+                })?;
+                if let (Some(note), Some(object)) = (note, value.as_object_mut()) {
+                    object.insert("note".to_string(), Value::String(note));
+                }
+            }
+            if let (Some(note), Some(object)) = (more, value.as_object_mut()) {
+                object.insert("note".to_string(), Value::String(note));
+            }
+            Ok(value)
         }
         "read_task_tickets" => notia_backend_core::read_tickets_by_id(manager.as_ref(), &context, arguments),
         "search_task_context" => {
@@ -82,12 +99,40 @@ pub(crate) fn execute_backend_read_tool(
             })
         }
         "get_task_board_summary" => {
-            let board_id = arguments.get("boardId").and_then(Value::as_str).ok_or_else(|| {
-                BackendError::invalid_input("La consulta necesita boardId.")
-            })?;
-            serde_json::to_value(manager.board_summary(&context, board_id)?).map_err(|_| {
+            let snapshot = manager.read_snapshot(&context)?;
+            let board_id = notia_backend_core::task_board_tool_input::summary_board_id(&snapshot.boards, arguments.get("boardId").and_then(Value::as_str))?;
+            let mut summary = serde_json::to_value(manager.board_summary(&context, &board_id)?).map_err(|_| {
                 BackendError::new(BackendErrorCode::Internal, "No se pudo serializar el resumen del tablero.", true)
-            })
+            })?;
+            // The tickets whose title starts with a text («Seguimiento»),
+            // counted by state, also the finished ones.
+            if let Some(prefix) = arguments.get("titlePrefix").and_then(Value::as_str).map(str::trim).filter(|prefix| !prefix.is_empty()) {
+                let mut request = notia_backend_core::task_manager_tool_input::ticket_list_request(&serde_json::json!({
+                    "context": context, "boardId": board_id, "titlePrefix": prefix, "includeArchived": true
+                }))?;
+                let mut by_state = serde_json::Map::new();
+                let mut titles = Vec::new();
+                loop {
+                    let page = manager.list_tickets(&request)?;
+                    for ticket in &page.items {
+                        let state = serde_json::to_value(ticket.state).ok().and_then(|value| value.as_str().map(str::to_string)).unwrap_or_default();
+                        let count = by_state.get(&state).and_then(Value::as_u64).unwrap_or(0);
+                        by_state.insert(state.clone(), Value::from(count + 1));
+                        titles.push(serde_json::json!({ "ticketId": ticket.ticket_id, "title": ticket.title, "state": state }));
+                    }
+                    if !page.has_more || page.items.is_empty() || titles.len() >= MAX_PREFIX_TICKETS {
+                        break;
+                    }
+                    request.offset = page.offset + page.items.len();
+                }
+                if let Some(object) = summary.as_object_mut() {
+                    object.insert(
+                        "titlePrefix".to_string(),
+                        serde_json::json!({ "prefix": prefix, "total": titles.len(), "byState": by_state, "tickets": titles }),
+                    );
+                }
+            }
+            Ok(summary)
         }
         "get_task_board_settings" => {
             let board = arguments.get("boardId").and_then(Value::as_str).unwrap_or_default();
@@ -249,6 +294,18 @@ pub(crate) fn backend_tool_snapshot(
     let manager = manager(app, state, registry, library_id, library_user_id)?;
     let context = TaskManagerContextDto::new(library_id, library_user_id)?;
     manager.read_snapshot(&context)
+}
+
+/// Tickets a board summary lists for a title prefix.
+const MAX_PREFIX_TICKETS: usize = 200;
+
+/// What a page of tickets left for the next call: how many remain and
+/// where to continue.
+fn more_tickets_note(total: usize, read: usize) -> String {
+    format!(
+        "Hay {total} tickets y esta página trae hasta el {read}: quedan {} más. Para la lista completa repetí la llamada con offset {read} hasta que hasMore sea false.",
+        total.saturating_sub(read)
+    )
 }
 
 fn unix_now_ms() -> i64 {
@@ -1271,6 +1328,11 @@ pub(crate) fn task_manager_execute_for_publication(
             crate::device_preferences::editor_preferences_view(payload.get("preferences").unwrap_or(&Value::Null)),
             false,
         )),
+        // The image of an SVG block of the ticket's editor: no file.
+        "markdown_svg_prepare" => {
+            let payload = serde_json::from_value(payload.clone()).map_err(|_| BackendError::invalid_input("El bloque SVG pedido no es válido."))?;
+            Ok((json!(crate::markdown_svg::markdown_svg_prepare(payload)?), false))
+        }
         // The note's `pageMode` property: a change of the text, no file.
         "markdown_set_page_mode" => {
             let payload = serde_json::from_value(payload.clone())
@@ -1405,6 +1467,14 @@ impl TaskManagerContextPayload {
 mod tests {
     use super::*;
     use notia_backend_core::{InMemoryTaskManager, TaskManagerStoreCommit};
+
+    #[test]
+    fn a_cut_list_of_tickets_says_where_to_continue() {
+        assert_eq!(
+            more_tickets_note(130, 100),
+            "Hay 130 tickets y esta página trae hasta el 100: quedan 30 más. Para la lista completa repetí la llamada con offset 100 hasta que hasMore sea false."
+        );
+    }
 
     fn commit_for(
         snapshot: notia_backend_core::TaskManagerLibrarySnapshotDto,

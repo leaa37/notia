@@ -171,7 +171,7 @@ export class InkMathModal extends Modal {
 		this.syncSectionWidthsWithCanvas();
 		window.addEventListener("resize", this.onWindowResize);
 		this.queueResponsiveLayout();
-		this.appendLog(this.recognizeLatex ? "InkMath listo. OCR: Ollama." : `InkMath listo. OCR: ${this.serviceUrl}/v1/inkmath/recognize`);
+		this.appendLog(this.recognizeLatex ? "InkMath listo. OCR: la IA de la biblioteca." : `InkMath listo. OCR: ${this.serviceUrl}/v1/inkmath/recognize`);
 		this.appendLog(`Debounce OCR: ${this.ocrDebounceMs} ms.`);
 		this.updateTelemetryUi();
 		if (!this.recognizeLatex) {
@@ -696,7 +696,7 @@ export class InkMathModal extends Modal {
 				latex,
 				time_ms: performance.now() - startedAt,
 				cold_start: false,
-				device: "ollama"
+				device: "ia"
 			};
 		}
 		const url = `${this.serviceUrl}/v1/inkmath/recognize`;

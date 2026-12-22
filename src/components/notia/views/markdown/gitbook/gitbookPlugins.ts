@@ -21,11 +21,15 @@ import {
   DetailsView,
   GitbookPartView,
   HintView,
+  MulticodeView,
   PartsView,
   PromptView,
+  SpoilerView,
   TabsView,
   type GetPos,
 } from './gitbookBlockViews'
+import { IdeView } from './gitbookIdeView'
+import { ChoiceView, ExamView, ExerciseView } from './gitbookQuizViews'
 import { GITBOOK_NODE_SPECS, GITBOOK_SCHEMA_NAMES as N, gitbookNodeSchemas, gitbookSchemaPlugins } from './gitbookSchema'
 import type { GitbookViewEnvironment } from './gitbookViewEnvironment'
 
@@ -45,6 +49,12 @@ const VIEWS: Record<string, ViewFactory> = {
   [N.prompt]: (...args) => new PromptView(...args),
   [N.condition]: (...args) => new ConditionView(...args),
   [N.details]: (...args) => new DetailsView(...args),
+  [N.spoiler]: (...args) => new SpoilerView(...args),
+  [N.multicode]: (...args) => new MulticodeView(...args),
+  [N.ide]: (node, view, getPos) => new IdeView(node, view, getPos),
+  [N.choice]: (...args) => new ChoiceView(...args),
+  [N.exam]: (...args) => new ExamView(...args),
+  [N.exercise]: (...args) => new ExerciseView(...args),
   [N.embed]: (...args) => new EmbedView(...args),
   [N.file]: (...args) => new FileView(...args),
   [N.contentRef]: (...args) => new ContentRefView(...args),

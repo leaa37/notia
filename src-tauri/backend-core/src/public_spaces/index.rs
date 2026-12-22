@@ -19,6 +19,8 @@ pub struct IndexedPage {
     pub created_at: Option<i64>,
     /// Logical path of its `nextPage`, already resolved.
     pub next: Option<String>,
+    /// `publicado: false`: only the Owner's index lists it.
+    pub draft: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -30,6 +32,12 @@ pub struct NavEntry {
     pub title: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<NavEntry>,
+    /// The page is not published (`publicado: false`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub draft: bool,
+    /// The folder it stands for: where the Owner adds pages to it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -38,6 +46,9 @@ pub struct NavGroup {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub entries: Vec<NavEntry>,
+    /// The subfolder the group stands for; `None` for the loose pages.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -150,6 +161,7 @@ impl Folder {
 
 struct Builder<'a> {
     titles: HashMap<&'a str, &'a str>,
+    drafts: HashSet<&'a str>,
     positions: HashMap<String, usize>,
 }
 
@@ -160,6 +172,10 @@ impl Builder<'_> {
 
     fn title(&self, path: &str) -> String {
         self.titles.get(path).map_or_else(|| stem(path).to_string(), |title| title.to_string())
+    }
+
+    fn page_entry(&self, path: &str) -> NavEntry {
+        NavEntry { path: Some(path.to_string()), title: self.title(path), children: vec![], draft: self.drafts.contains(path), folder: None }
     }
 
     fn first_position(&self, folder: &Folder) -> usize {
@@ -182,25 +198,28 @@ impl Builder<'_> {
             .or_else(|| folder.notes.iter().find(|note| matches!(comparable_name(stem(note)).as_str(), "readme" | "index")))
     }
 
-    /// Notes and subfolders of `folder` (without `skip`), in reading order.
-    fn entries(&self, folder: &Folder, skip: Option<&String>) -> Vec<NavEntry> {
+    /// Notes and subfolders of `folder` (at `location`, without `skip`), in
+    /// reading order.
+    fn entries(&self, folder: &Folder, location: &str, skip: Option<&String>) -> Vec<NavEntry> {
         let mut entries: Vec<(usize, NavEntry)> = folder
             .notes
             .iter()
             .filter(|note| Some(*note) != skip)
-            .map(|note| (self.position(note), NavEntry { path: Some(note.clone()), title: self.title(note), children: vec![] }))
-            .chain(folder.folders.iter().map(|(name, child)| (self.first_position(child), self.folder_entry(name, child))))
+            .map(|note| (self.position(note), self.page_entry(note)))
+            .chain(folder.folders.iter().map(|(name, child)| (self.first_position(child), self.folder_entry(name, child, &format!("{location}/{name}")))))
             .collect();
         entries.sort_by(|(left, a), (right, b)| left.cmp(right).then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())));
         entries.into_iter().map(|(_, entry)| entry).collect()
     }
 
-    fn folder_entry(&self, name: &str, folder: &Folder) -> NavEntry {
+    fn folder_entry(&self, name: &str, folder: &Folder, location: &str) -> NavEntry {
         let cover = self.cover(name, folder);
         NavEntry {
             path: cover.cloned(),
             title: cover.map_or_else(|| folder_title(name), |cover| self.title(cover)),
-            children: self.entries(folder, cover),
+            children: self.entries(folder, location, cover),
+            draft: cover.is_some_and(|cover| self.drafts.contains(cover.as_str())),
+            folder: Some(location.to_string()),
         }
     }
 }
@@ -221,6 +240,7 @@ fn collect_order(entries: &[NavEntry], trail: &mut Vec<String>, index: &mut Spac
 pub fn build_index(items: &[SpaceItem], pages: &[IndexedPage]) -> SpaceIndex {
     let builder = Builder {
         titles: pages.iter().map(|page| (page.path.as_str(), page.title.as_str())).collect(),
+        drafts: pages.iter().filter(|page| page.draft).map(|page| page.path.as_str()).collect(),
         positions: reading_order(pages),
     };
     let mut loose: Vec<String> = Vec::new();
@@ -249,12 +269,13 @@ pub fn build_index(items: &[SpaceItem], pages: &[IndexedPage]) -> SpaceIndex {
                     .folders
                     .iter()
                     .map(|(name, child)| {
+                        let location = format!("{}/{name}", item.path);
                         let cover = builder.cover(name, child);
-                        let mut entries = builder.entries(child, cover);
+                        let mut entries = builder.entries(child, &location, cover);
                         if let Some(cover) = cover {
-                            entries.insert(0, NavEntry { path: Some(cover.clone()), title: builder.title(cover), children: vec![] });
+                            entries.insert(0, builder.page_entry(cover));
                         }
-                        (builder.first_position(child), NavGroup { title: Some(folder_title(name)), entries })
+                        (builder.first_position(child), NavGroup { title: Some(folder_title(name)), entries, folder: Some(location) })
                     })
                     .collect();
                 subfolders.sort_by_key(|(position, _)| *position);
@@ -265,8 +286,8 @@ pub fn build_index(items: &[SpaceItem], pages: &[IndexedPage]) -> SpaceIndex {
     loose.sort_by_key(|path| builder.position(path));
     let mut index = SpaceIndex::default();
     if !loose.is_empty() {
-        let entries = loose.iter().map(|path| NavEntry { path: Some(path.clone()), title: builder.title(path), children: vec![] }).collect();
-        groups.insert(0, NavGroup { title: None, entries });
+        let entries = loose.iter().map(|path| builder.page_entry(path)).collect();
+        groups.insert(0, NavGroup { title: None, entries, folder: None });
     }
     for group in &groups {
         let mut trail: Vec<String> = group.title.iter().cloned().collect();
@@ -281,11 +302,15 @@ mod tests {
     use super::*;
 
     fn page(path: &str, title: &str, created_at: i64, next: Option<&str>) -> IndexedPage {
-        IndexedPage { path: path.into(), title: title.into(), created_at: Some(created_at), next: next.map(String::from) }
+        IndexedPage { path: path.into(), title: title.into(), created_at: Some(created_at), next: next.map(String::from), draft: false }
     }
 
     fn entry(path: Option<&str>, title: &str, children: Vec<NavEntry>) -> NavEntry {
-        NavEntry { path: path.map(String::from), title: title.into(), children }
+        NavEntry { path: path.map(String::from), title: title.into(), children, draft: false, folder: None }
+    }
+
+    fn folder(path: Option<&str>, title: &str, location: &str, children: Vec<NavEntry>) -> NavEntry {
+        NavEntry { folder: Some(location.into()), ..entry(path, title, children) }
     }
 
     const ROOT: &str = "Cursos/programacion";
@@ -319,14 +344,16 @@ mod tests {
             groups[1],
             (
                 Some("Programacion general"),
-                vec![entry(
+                vec![folder(
                     p("programacion-general/conceptos/Conceptos.md").as_deref(),
                     "Conceptos",
+                    &format!("{ROOT}/programacion-general/conceptos"),
                     vec![
                         entry(p("programacion-general/conceptos/introduccion.md").as_deref(), "Introduccion", vec![]),
-                        entry(
+                        folder(
                             p("programacion-general/conceptos/que-es/¿Que es.md").as_deref(),
                             "¿Que es?",
+                            &format!("{ROOT}/programacion-general/conceptos/que-es"),
                             vec![entry(p("programacion-general/conceptos/que-es/compilados.md").as_deref(), "Compilados", vec![])]
                         ),
                         entry(p("programacion-general/conceptos/algoritmos.md").as_deref(), "Algoritmos", vec![]),
@@ -376,11 +403,12 @@ mod tests {
         let pages = vec![page("Docs/guias/paso-uno.md", "Paso uno", 1, None), page("Docs/guias/mas/README.md", "Más", 2, None)];
         let index = build_index(&[SpaceItem { path: "Docs".into(), kind: ItemKind::Folder }], &pages);
         assert_eq!(index.groups[0].title.as_deref(), Some("Guias"));
-        assert_eq!(index.groups[0].entries[1], entry(Some("Docs/guias/mas/README.md"), "Más", vec![]));
+        assert_eq!(index.groups[0].entries[1], folder(Some("Docs/guias/mas/README.md"), "Más", "Docs/guias/mas", vec![]));
+        assert_eq!(index.groups[0].folder.as_deref(), Some("Docs/guias"));
         assert_eq!(comparable_name("¿Qué es un lenguaje?"), comparable_name("que-es-un-lenguaje"));
         let nested = vec![page("Docs/a/b/uno.md", "Uno", 1, None)];
         let index = build_index(&[SpaceItem { path: "Docs".into(), kind: ItemKind::Folder }], &nested);
-        assert_eq!(index.groups[0].entries, vec![entry(None, "B", vec![entry(Some("Docs/a/b/uno.md"), "Uno", vec![])])]);
+        assert_eq!(index.groups[0].entries, vec![folder(None, "B", "Docs/a/b", vec![entry(Some("Docs/a/b/uno.md"), "Uno", vec![])])]);
     }
 
     #[test]
@@ -388,5 +416,14 @@ mod tests {
         let pages = vec![page("D/a.md", "A", 2, Some("D/b.md")), page("D/b.md", "B", 1, Some("D/a.md"))];
         let index = build_index(&[SpaceItem { path: "D".into(), kind: ItemKind::Folder }], &pages);
         assert_eq!(index.order, vec!["D/b.md", "D/a.md"]);
+    }
+
+    #[test]
+    fn a_draft_is_marked_in_the_index() {
+        let mut draft = page("D/b.md", "B", 2, None);
+        draft.draft = true;
+        let index = build_index(&[SpaceItem { path: "D".into(), kind: ItemKind::Folder }], &[page("D/a.md", "A", 1, None), draft]);
+        assert!(!index.groups[0].entries[0].draft);
+        assert!(index.groups[0].entries[1].draft);
     }
 }

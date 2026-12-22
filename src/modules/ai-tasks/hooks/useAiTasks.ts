@@ -18,31 +18,51 @@ export function useAiTasks(library: NotiaLibrary, selectedId: string | null) {
   const [detail, setDetail] = useState<AiTaskDetail | null>(null)
   const [status, setStatus] = useState<AiTasksLoadStatus>('loading')
   const [loadError, setLoadError] = useState<string | null>(null)
-  // Each load takes a ticket; older responses are discarded.
-  const ticketRef = useRef(0)
+  // One load at a time: a change that arrives meanwhile queues one more pass,
+  // so a busy task never starves the panel. A load started before the library
+  // or the selection changed is discarded.
+  const paramsRef = useRef({ library, selectedId })
+  const generationRef = useRef(0)
+  const loadingRef = useRef(false)
+  const queuedRef = useRef(false)
 
   const reload = useCallback(async () => {
-    const ticket = ++ticketRef.current
-    try {
-      const [nextTasks, nextDetail] = await Promise.all([
-        listAiTasks(library),
-        selectedId ? getAiTask(library, selectedId).catch(() => null) : Promise.resolve(null),
-      ])
-      if (ticket !== ticketRef.current) return
-      setTasks(nextTasks)
-      setDetail(nextDetail)
-      setLoadError(null)
-      setStatus('ready')
-    } catch (reason) {
-      if (ticket !== ticketRef.current) return
-      setLoadError(aiTasksErrorMessage(reason))
-      setStatus('error')
+    if (loadingRef.current) {
+      queuedRef.current = true
+      return
     }
-  }, [library, selectedId])
+    loadingRef.current = true
+    try {
+      do {
+        queuedRef.current = false
+        const generation = generationRef.current
+        const { library: current, selectedId: currentId } = paramsRef.current
+        try {
+          const [nextTasks, nextDetail] = await Promise.all([
+            listAiTasks(current),
+            currentId ? getAiTask(current, currentId).catch(() => null) : Promise.resolve(null),
+          ])
+          if (generation !== generationRef.current) continue
+          setTasks(nextTasks)
+          setDetail(nextDetail)
+          setLoadError(null)
+          setStatus('ready')
+        } catch (reason) {
+          if (generation !== generationRef.current) continue
+          setLoadError(aiTasksErrorMessage(reason))
+          setStatus('error')
+        }
+      } while (queuedRef.current)
+    } finally {
+      loadingRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
+    paramsRef.current = { library, selectedId }
+    generationRef.current += 1
     void reload()
-  }, [reload])
+  }, [library, selectedId, reload])
 
   useEffect(() => {
     let disposed = false

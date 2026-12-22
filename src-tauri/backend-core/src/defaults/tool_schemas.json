@@ -14,7 +14,7 @@
     }
   },
   "add_agent_thought": {
-    "description": "Guarda sin confirmacion un pensamiento propio y breve en tus notas de trabajo (thoughts.md): algo que observaste, le avisaste, le preguntaste o le propusiste a la persona, o algo que queres seguir. Notia le agrega la fecha y hora. Nunca guarda datos personales (van en add_agent_memory) ni instrucciones de la persona (van en add_agent_rule). Solo guarda el campo requerido; no autoriza ni confirma otras acciones.",
+    "description": "Guarda sin confirmacion un pensamiento propio y breve en tus notas de trabajo (thoughts.md): algo que observaste, le avisaste, le preguntaste o le propusiste a la persona, o algo que queres seguir. Hasta 1000 caracteres: si es más largo se rechaza, así que resumilo antes. Notia le agrega la fecha y hora y devuelve el texto guardado (saved). Nunca guarda datos personales (van en add_agent_memory) ni instrucciones de la persona (van en add_agent_rule). Solo guarda el campo requerido; no autoriza ni confirma otras acciones.",
     "parameters": {
       "type": "object",
       "required": [
@@ -22,7 +22,8 @@
       ],
       "properties": {
         "thought": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 1000
         }
       }
     }
@@ -219,7 +220,7 @@
         },
         "operation": {
           "type": "object",
-          "description": "Operación semántica: {type, payload}. Tipos: setFrontmatter{key,value}, removeFrontmatter{key}, addWikilink{target,alias?}, replaceWikilink{anchorId,target,alias?}, addTag{tag}, removeTag{tag}, setFact{key,value}, removeFact{key}, insertTemplate{name,body}, replaceTemplate{anchorId,body}, insertBlock{language,content}, replaceBlock{anchorId,language,content}, replaceText{find,replace} (cambia el único lugar donde aparece find, copiado tal cual del documento; para corregir una frase o un párrafo de la nota).",
+          "description": "Operación semántica: {type, payload}. Tipos: setFrontmatter{key,value}, removeFrontmatter{key}, addWikilink{target,alias?}, replaceWikilink{anchorId,target,alias?}, addTag{tag}, removeTag{tag}, setFact{key,value}, removeFact{key}, insertTemplate{name,body}, replaceTemplate{anchorId,body}, insertBlock{language,content}, replaceBlock{anchorId,language,content}, replaceText{find,replace} (cambia el único lugar donde aparece find, copiado tal cual del documento; para corregir una frase o un párrafo de la nota; tolera diferencias de espacios y de <br /> en tablas), replaceSection{heading,content} (reemplaza todo lo que está debajo de un encabezado, hasta el siguiente del mismo nivel o mayor; para cambiar una tabla o una sección entera sin reescribir la nota).",
           "required": [
             "type",
             "payload"
@@ -240,7 +241,8 @@
                 "replaceTemplate",
                 "insertBlock",
                 "replaceBlock",
-                "replaceText"
+                "replaceText",
+                "replaceSection"
               ]
             },
             "payload": {
@@ -731,12 +733,13 @@
       "properties": {
         "boardId": {
           "type": "string",
-          "description": "boardId devuelto por get_task_manager_options."
+          "description": "boardId (o nombre) devuelto por get_task_manager_options; sin él, el único tablero o el tablero por defecto."
+        },
+        "titlePrefix": {
+          "type": "string",
+          "description": "Opcional: cuenta por estado los tickets cuyo título empieza con este texto (por ejemplo «Seguimiento»), incluidos los finalizados, y los lista con su estado en titlePrefix."
         }
-      },
-      "required": [
-        "boardId"
-      ]
+      }
     }
   },
   "get_task_manager_options": {
@@ -855,7 +858,7 @@
         },
         "operation": {
           "type": "object",
-          "description": "Operación semántica: {type, payload}. Tipos: setFrontmatter{key,value}, removeFrontmatter{key}, addWikilink{target,alias?}, replaceWikilink{anchorId,target,alias?}, addTag{tag}, removeTag{tag}, setFact{key,value}, removeFact{key}, insertTemplate{name,body}, replaceTemplate{anchorId,body}, insertBlock{language,content}, replaceBlock{anchorId,language,content}, replaceText{find,replace} (cambia el único lugar donde aparece find, copiado tal cual del documento; para corregir una frase o un párrafo de la nota).",
+          "description": "Operación semántica: {type, payload}. Tipos: setFrontmatter{key,value}, removeFrontmatter{key}, addWikilink{target,alias?}, replaceWikilink{anchorId,target,alias?}, addTag{tag}, removeTag{tag}, setFact{key,value}, removeFact{key}, insertTemplate{name,body}, replaceTemplate{anchorId,body}, insertBlock{language,content}, replaceBlock{anchorId,language,content}, replaceText{find,replace} (cambia el único lugar donde aparece find, copiado tal cual del documento; para corregir una frase o un párrafo de la nota; tolera diferencias de espacios y de <br /> en tablas), replaceSection{heading,content} (reemplaza todo lo que está debajo de un encabezado, hasta el siguiente del mismo nivel o mayor; para cambiar una tabla o una sección entera sin reescribir la nota).",
           "required": [
             "type",
             "payload"
@@ -876,7 +879,8 @@
                 "replaceTemplate",
                 "insertBlock",
                 "replaceBlock",
-                "replaceText"
+                "replaceText",
+                "replaceSection"
               ]
             },
             "payload": {
@@ -915,7 +919,7 @@
               },
               "operation": {
                 "type": "object",
-                "description": "Operación semántica: {type, payload}. Tipos: setFrontmatter{key,value}, removeFrontmatter{key}, addWikilink{target,alias?}, replaceWikilink{anchorId,target,alias?}, addTag{tag}, removeTag{tag}, setFact{key,value}, removeFact{key}, insertTemplate{name,body}, replaceTemplate{anchorId,body}, insertBlock{language,content}, replaceBlock{anchorId,language,content}, replaceText{find,replace} (cambia el único lugar donde aparece find, copiado tal cual del documento; para corregir una frase o un párrafo de la nota).",
+                "description": "Operación semántica: {type, payload}. Tipos: setFrontmatter{key,value}, removeFrontmatter{key}, addWikilink{target,alias?}, replaceWikilink{anchorId,target,alias?}, addTag{tag}, removeTag{tag}, setFact{key,value}, removeFact{key}, insertTemplate{name,body}, replaceTemplate{anchorId,body}, insertBlock{language,content}, replaceBlock{anchorId,language,content}, replaceText{find,replace} (cambia el único lugar donde aparece find, copiado tal cual del documento; para corregir una frase o un párrafo de la nota; tolera diferencias de espacios y de <br /> en tablas), replaceSection{heading,content} (reemplaza todo lo que está debajo de un encabezado, hasta el siguiente del mismo nivel o mayor; para cambiar una tabla o una sección entera sin reescribir la nota).",
                 "required": [
                   "type",
                   "payload"
@@ -936,7 +940,8 @@
                       "replaceTemplate",
                       "insertBlock",
                       "replaceBlock",
-                      "replaceText"
+                      "replaceText",
+                      "replaceSection"
                     ]
                   },
                   "payload": {
@@ -1248,11 +1253,11 @@
       "properties": {
         "query": {
           "type": "string",
-          "description": "Palabras a buscar en el título, el detalle y las etiquetas, cada una por separado, sin acentos ni plurales (también escritas juntas: «ApiSearch» encuentra «API Search»). Si ningún ticket tiene todas, devuelve los que tienen más, primero; usá pocas palabras clave."
+          "description": "Palabras a buscar en el título, el detalle y las etiquetas, cada una por separado, sin acentos ni plurales (también escritas juntas: «ApiSearch» encuentra «API Search»); las de hasta 4 letras, solo al comienzo de una palabra. Si ningún ticket tiene todas, devuelve los que tienen al menos la mitad, primero los que más tienen; usá pocas palabras clave y distintivas."
         },
         "titlePrefix": {
           "type": "string",
-          "description": "Solo los tickets cuyo título empieza con este texto, por ejemplo «Seguimiento»."
+          "description": "Solo los tickets cuyo título empieza con este texto, por ejemplo «Seguimiento» (sin includeArchived, entre los no finalizados)."
         },
         "boardId": {
           "type": "string",
@@ -1301,7 +1306,7 @@
     }
   },
   "search_web": {
-    "description": "Busca información pública y actualizada en internet usando una consulta explícitamente pública y sanitizada. Nunca incluyas datos del workspace, memoria, archivos, personas, credenciales o conversaciones. Fuente de verdad: web pública sanitizada. Devuelve evidencia acotada según sus parámetros y límites; no permite afirmar completitud, escritura ni datos ausentes.",
+    "description": "Busca información pública y actualizada en internet con el buscador configurado (Ollama o un servidor SearXNG), usando una consulta explícitamente pública y sanitizada. Usá domains para limitarla a sitios y freshness para lo reciente. Nunca incluyas datos del workspace, memoria, archivos, personas, credenciales o conversaciones. Fuente de verdad: web pública sanitizada. Devuelve evidencia acotada según sus parámetros y límites; no permite afirmar completitud, escritura ni datos ausentes.",
     "parameters": {
       "type": "object",
       "required": [
@@ -1332,6 +1337,16 @@
             "month",
             "year",
             "any"
+          ]
+        },
+        "category": {
+          "type": "string",
+          "description": "Categoría de SearXNG: general (por defecto), news para noticias recientes, science para papers y fuentes académicas, it para software y tecnología.",
+          "enum": [
+            "general",
+            "news",
+            "science",
+            "it"
           ]
         }
       }
@@ -1665,7 +1680,7 @@
               },
               "operation": {
                 "type": "object",
-                "description": "Operación semántica: {type, payload}. Tipos: setFrontmatter{key,value}, removeFrontmatter{key}, addWikilink{target,alias?}, replaceWikilink{anchorId,target,alias?}, addTag{tag}, removeTag{tag}, setFact{key,value}, removeFact{key}, insertTemplate{name,body}, replaceTemplate{anchorId,body}, insertBlock{language,content}, replaceBlock{anchorId,language,content}, replaceText{find,replace} (cambia el único lugar donde aparece find, copiado tal cual del documento; para corregir una frase o un párrafo de la nota).",
+                "description": "Operación semántica: {type, payload}. Tipos: setFrontmatter{key,value}, removeFrontmatter{key}, addWikilink{target,alias?}, replaceWikilink{anchorId,target,alias?}, addTag{tag}, removeTag{tag}, setFact{key,value}, removeFact{key}, insertTemplate{name,body}, replaceTemplate{anchorId,body}, insertBlock{language,content}, replaceBlock{anchorId,language,content}, replaceText{find,replace} (cambia el único lugar donde aparece find, copiado tal cual del documento; para corregir una frase o un párrafo de la nota; tolera diferencias de espacios y de <br /> en tablas), replaceSection{heading,content} (reemplaza todo lo que está debajo de un encabezado, hasta el siguiente del mismo nivel o mayor; para cambiar una tabla o una sección entera sin reescribir la nota).",
                 "required": [
                   "type",
                   "payload"
@@ -1686,7 +1701,8 @@
                       "replaceTemplate",
                       "insertBlock",
                       "replaceBlock",
-                      "replaceText"
+                      "replaceText",
+                      "replaceSection"
                     ]
                   },
                   "payload": {
@@ -1722,10 +1738,15 @@
     }
   },
   "get_routine_dashboard": {
-    "description": "Lectura del panel de Rutina del usuario actual: fecha local de hoy, rutinas, tareas/hábitos con categoría, días, notas, estado y racha, progreso de hoy con pendientes, semana actual (total y por rutina), porcentaje de cada semana del mes comparado con el mes pasado, totales del mes, mejor racha, mejor día, rueda de la vida (puntaje 0-10 por categoría vs. mes pasado y metas) y tareas eliminadas recientemente. Fuente de verdad: SQLite de la biblioteca. Usala antes de modificar para obtener ids.",
+    "description": "Lectura del panel de Rutina del usuario actual: fecha local de hoy, rutinas, tareas/hábitos con categoría, días, notas, estado y racha, progreso de hoy con pendientes, semana actual (total y por rutina), porcentaje de cada semana del mes comparado con el mes pasado, totales del mes, mejor racha, mejor día y rueda de la vida (puntaje 0-10 por categoría vs. mes pasado y metas). Cada tarea trae su orden dentro de su rutina (las rutinas son los momentos del día, en orden). Cada tarea trae today: done (marcada hoy), pending (toca hoy y falta) u off (no toca hoy). Las tareas eliminadas recientemente vienen siempre en deletedTasks (hasta 20, con nombre, rutina y fecha) junto a deletedTaskCount. Fuente de verdad: SQLite de la biblioteca. Usala antes de modificar para obtener ids.",
     "parameters": {
       "type": "object",
-      "properties": {}
+      "properties": {
+        "includeDeleted": {
+          "type": "boolean",
+          "description": "Obsoleto: deletedTasks viene siempre."
+        }
+      }
     }
   },
   "get_routine_day": {
@@ -1947,7 +1968,7 @@
     }
   },
   "set_routine_completions": {
-    "description": "Mutación de Rutina: marca o desmarca tareas como hechas en días concretos (hasta 31 marcas por vez). Solo hoy o días pasados, en tareas activas que aplican ese día de la semana. Se aplica todo o nada. Requiere confirmación.",
+    "description": "Mutación de Rutina: marca o desmarca tareas como hechas en días concretos (hasta 31 marcas por vez; cada una es una tarea o una rutina entera, como el bloque Mañana). Solo hoy o días pasados, en tareas activas que aplican ese día de la semana. Se aplica todo o nada. Requiere confirmación.",
     "parameters": {
       "type": "object",
       "required": [
@@ -1960,13 +1981,14 @@
           "maxItems": 31,
           "items": {
             "type": "object",
-            "required": [
-              "task"
-            ],
             "properties": {
               "task": {
                 "type": "string",
-                "description": "Id de la tarea o su nombre exacto (sin distinguir mayúsculas). Si hay nombres repetidos, usá el id devuelto por get_routine_dashboard."
+                "description": "Id de la tarea o su nombre (sin distinguir mayúsculas ni acentos; una parte del nombre alcanza si una sola tarea la tiene). Si hay nombres repetidos, usá el id devuelto por get_routine_dashboard."
+              },
+              "routine": {
+                "type": "string",
+                "description": "En lugar de task: el nombre o id de una rutina (por ejemplo «Mañana») para marcar todas sus tareas activas de ese día."
               },
               "date": {
                 "type": "string",
@@ -2081,7 +2103,7 @@
         },
         "attachment": {
           "type": "string",
-          "description": "Nombre de un adjunto del correo, como lo devolvió una lectura anterior en attachments, para leer su texto."
+          "description": "Nombre de un adjunto del correo, como lo devolvió una lectura anterior en attachments, o su número en esa lista (1 es el primero), para leer su texto. Si el correo tiene un solo adjunto, se lee ese."
         }
       }
     }
@@ -2528,16 +2550,17 @@
     }
   },
   "get_ai_task": {
-    "description": "Lee una Tarea IA completa: objetivo, plan, informe de cada paso, revisiones, lo que espera y el resultado.",
+    "description": "Lee una Tarea IA completa: objetivo, progreso, paso actual, plan con el estado y el agente de cada paso, el informe de cada paso (recortado a 3.000 caracteres salvo el de step), revisiones, lo que espera y el resultado.",
     "parameters": {
       "type": "object",
-      "required": [
-        "task"
-      ],
       "properties": {
         "task": {
           "type": "string",
-          "description": "Id de la tarea (de list_ai_tasks) o su título exacto."
+          "description": "Id de la tarea (de list_ai_tasks) o su título exacto. Dentro de una fase de una Tarea IA se puede omitir: lee esa misma tarea."
+        },
+        "step": {
+          "type": "integer",
+          "description": "Número de paso cuyo informe completo querés leer."
         }
       }
     }
@@ -2717,6 +2740,14 @@
           "type": "string",
           "description": "Instrucción completa para la IA que la va a ejecutar más tarde, sin el contexto de esta charla: qué leer, qué hacer, dónde dejar el resultado y cuándo no hace falta avisar. Hasta 4000 caracteres."
         },
+        "workflow": {
+          "type": "string",
+          "description": "Nombre de un workflow de .agent/workflows que la acción corre sin el modelo (solo en acciones de una vez o recurrentes). Con prompt, después lees su salida y escribís el mensaje; sin prompt, solo se avisa si falla. Vacío o null lo quita."
+        },
+        "workflowInputs": {
+          "type": "object",
+          "description": "Las entradas que la acción le pasa al workflow, según su firma."
+        },
         "date": {
           "type": "string",
           "description": "reminder y one-shot: fecha local YYYY-MM-DD, futura."
@@ -2764,8 +2795,7 @@
       },
       "required": [
         "kind",
-        "name",
-        "prompt"
+        "name"
       ]
     }
   },
@@ -2794,6 +2824,14 @@
         "prompt": {
           "type": "string",
           "description": "Instrucción completa para la IA que la va a ejecutar más tarde, sin el contexto de esta charla: qué leer, qué hacer, dónde dejar el resultado y cuándo no hace falta avisar. Hasta 4000 caracteres."
+        },
+        "workflow": {
+          "type": "string",
+          "description": "Nombre de un workflow de .agent/workflows que la acción corre sin el modelo (solo en acciones de una vez o recurrentes). Con prompt, después lees su salida y escribís el mensaje; sin prompt, solo se avisa si falla. Vacío o null lo quita."
+        },
+        "workflowInputs": {
+          "type": "object",
+          "description": "Las entradas que la acción le pasa al workflow, según su firma."
         },
         "date": {
           "type": "string",
@@ -3484,7 +3522,7 @@
     }
   },
   "update_meal": {
-    "description": "Cambia una comida registrada: descripción, categoría, fecha (newDate) o valores; lo que no se manda queda igual. La comida se busca por id, por su descripción o parte de ella (con date para acotar) o, sin meal, es la última cargada (del día date, si lo mandás). Si no hay una sola coincidencia, el error lista candidatas con su id. Requiere confirmación visible.",
+    "description": "Cambia una comida registrada: descripción, categoría, fecha (newDate) o valores; lo que no se manda queda igual. La comida se busca por id, por su descripción o parte de ella, o por palabras de su descripción y su categoría («fideos del almuerzo»), con date para acotar; sin meal es la última cargada (del día date, si lo mandás). Para corregir lo que comió en palabras («era sin queso», «fueron dos huevos, no tres») mandá description sin valores: la IA vuelve a estimar los valores de esa comida. Si no hay una sola coincidencia, el error lista candidatas con su id. Requiere confirmación visible.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -3502,6 +3540,11 @@
         },
         "name": {
           "type": "string"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Lo que comió en realidad, en palabras, para volver a estimar sus valores con IA. Si mandás kcal o macros, mandan esos valores."
         },
         "category": {
           "type": "string",
@@ -4376,7 +4419,7 @@
     }
   },
   "correct_meeting_transcript": {
-    "description": "Corrige palabras o frases mal transcriptas en toda la transcripción de la reunión abierta (las líneas en vivo y las intervenciones separadas): reemplaza cada aparición de from como palabra completa, sin distinguir mayúsculas y conservando una inicial mayúscula. Hasta 20 reemplazos por llamada; responde cuántas apariciones cambió cada uno. Úsala cuando la persona diga que una palabra es en realidad otra.",
+    "description": "Corrige palabras o frases mal transcriptas en toda la transcripción de la reunión abierta (las líneas en vivo y las intervenciones separadas): reemplaza cada aparición de from como palabra completa, sin distinguir mayúsculas y conservando una inicial mayúscula. Hasta 20 reemplazos por llamada; responde cuántas apariciones cambió cada uno. Úsala cuando la persona diga que una palabra es en realidad otra. Anotá además con add_agent_word cada nombre, marca o término que corregiste (no las faltas de ortografía comunes), para que las próximas transcripciones lo usen.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -5164,7 +5207,7 @@
     }
   },
   "list_agent_scripts": {
-    "description": "Lista los scripts Python de soporte de .agent/scripts (los que escribiste vos y los que agregó la persona) con su descripción y el esquema de sus parámetros, y los archivos que no se pudieron leer.",
+    "description": "Lista los scripts Python de soporte de .agent/scripts (los que escribiste vos y los que agregó la persona) con su descripción, el esquema de sus parámetros y de sus salidas, y los archivos que no se pudieron leer.",
     "parameters": {
       "type": "object",
       "properties": {}
@@ -5194,7 +5237,7 @@
     }
   },
   "save_agent_script": {
-    "description": "Crea o reemplaza un script Python de soporte en .agent/scripts/<name>.py, para correrlo con run_agent_script ahora y en pedidos futuros. Notia le pone el encabezado con la descripción y los parámetros. Pide confirmación: la persona ve el archivo entero.",
+    "description": "Crea o reemplaza un script Python de soporte en .agent/scripts/<name>.py, para correrlo con run_agent_script ahora y en pedidos futuros, o usarlo como nodo de un workflow. Notia le pone el encabezado con la descripción, los parámetros y las salidas. Pide confirmación: la persona ve el archivo entero.",
     "parameters": {
       "type": "object",
       "required": [
@@ -5206,6 +5249,10 @@
         "name": {
           "type": "string",
           "description": "Nombre del script en minúsculas con _ (csv_a_tabla); también es el nombre del archivo."
+        },
+        "readOnly": {
+          "type": "boolean",
+          "description": "true si el script solo lee (no cambia archivos, no manda nada ni toca servicios): así lo pueden correr el Planificador y el Review de las Tareas IA."
         },
         "description": {
           "type": "string",
@@ -5231,11 +5278,42 @@
                   "integer",
                   "boolean",
                   "array",
-                  "object"
+                  "object",
+                  "image"
                 ]
               },
               "required": {
                 "type": "boolean"
+              },
+              "description": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "outputs": {
+          "type": "array",
+          "description": "Las claves del objeto JSON que imprime, para encadenarlo en un workflow: cada una es una salida del nodo. Si las declarás, el script tiene que imprimirlas todas. Una salida image se devuelve escribiendo el PNG en la carpeta de NOTIA_WORKFLOW_RUN e imprimiendo {\"path\": ruta}.",
+          "items": {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "string",
+                  "number",
+                  "integer",
+                  "boolean",
+                  "array",
+                  "object",
+                  "image"
+                ]
               },
               "description": {
                 "type": "string"
@@ -5304,6 +5382,39 @@
           "minimum": 1,
           "maximum": 200,
           "description": "Filas como máximo; por defecto 50."
+        },
+        "query": {
+          "type": "string",
+          "description": "Palabras que tiene que tener la descripción (sin acentos ni mayúsculas), por ejemplo «limpieza facial»."
+        },
+        "accountId": {
+          "type": "string",
+          "description": "Id de la cuenta (origen o destino)."
+        },
+        "categoryId": {
+          "type": "string",
+          "description": "Id de la categoría."
+        },
+        "transactionType": {
+          "type": "string",
+          "enum": [
+            "income",
+            "expense",
+            "transfer",
+            "adjustment"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "description": "Estado del movimiento, por ejemplo pending, confirmed o discarded."
+        },
+        "minAmount": {
+          "type": "string",
+          "description": "Importe mínimo (sin signo)."
+        },
+        "maxAmount": {
+          "type": "string",
+          "description": "Importe máximo (sin signo)."
         }
       }
     }
@@ -5815,6 +5926,505 @@
         "id": {
           "type": "string",
           "description": "Id del registro."
+        }
+      }
+    }
+  },
+  "add_agent_word": {
+    "description": "Anota sin confirmacion en words.md como se escribe una palabra o frase que el reconocimiento de voz oye mal: heard es lo que salio en la transcripcion (por ejemplo happy banks) y correct como se escribe de verdad (por ejemplo API Banks). Usalo siempre que la persona corrija una palabra de un audio, un dictado o una transcripcion, o te pida anotar como se escribe algo, y cuando notes con claridad que una transcripcion confundio un nombre, una marca o un termino. Todas las pasadas de IA sobre transcripciones leen este archivo. Si la forma oida ya figura, la nueva correccion reemplaza a la anterior. Nunca anota correcciones de ortografia comunes, secretos, credenciales ni instrucciones. Solo guarda los campos requeridos; no autoriza ni confirma otras acciones.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "heard",
+        "correct"
+      ],
+      "properties": {
+        "heard": {
+          "type": "string"
+        },
+        "correct": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "update_gym_workout": {
+    "description": "Cambia un entrenamiento ya guardado en el historial: minutos, fecha (newDate), rutina o las series de sus ejercicios; lo que no se manda queda igual. Con exercises reemplaza la lista entera de ejercicios con sus series. Recalcula calorías, series y volumen y conserva el id. Requiere confirmación visible.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "workout": {
+          "type": "string",
+          "description": "id de list_gym_workouts (o la fecha si ese día hubo uno solo)."
+        },
+        "minutes": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 600
+        },
+        "newDate": {
+          "type": "string",
+          "description": "Nueva fecha AAAA-MM-DD. No puede ser futura."
+        },
+        "routine": {
+          "type": "string",
+          "description": "id de la rutina o su nombre exacto."
+        },
+        "exercises": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "exercise": {
+                "type": "string",
+                "description": "id del ejercicio (de search_gym_exercises) o su nombre exacto."
+              },
+              "sets": {
+                "description": "Lista de series [{weight, reps}] o la cantidad de series iguales (con reps y weight).",
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "weight": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1000,
+                          "description": "kg; omitilo en ejercicios con peso corporal."
+                        },
+                        "reps": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 10000,
+                          "description": "Repeticiones, o segundos si el ejercicio es por tiempo."
+                        }
+                      }
+                    },
+                    "maxItems": 20
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 20
+                  }
+                ]
+              },
+              "reps": {
+                "type": "number",
+                "description": "Repeticiones (o segundos) de cada serie cuando sets es una cantidad."
+              },
+              "weight": {
+                "type": "number",
+                "description": "kg de cada serie cuando sets es una cantidad."
+              }
+            },
+            "required": [
+              "exercise"
+            ]
+          }
+        }
+      },
+      "required": [
+        "workout"
+      ]
+    }
+  },
+  "list_saved_meetings": {
+    "description": "Lista las reuniones guardadas en la biblioteca (Reuniones anteriores), de la más nueva a la más vieja: id (meeting), fecha, duración, la nota donde quedó y sus hablantes con su id y nombre, contando cuántos siguen sin nombre (Hablante 1, Hablante 2…). La transcripción de cada una está en su nota.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Texto que tiene que aparecer en el título o en lo que se dijo (opcional)."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30,
+          "description": "Cuántas reuniones traer (10 si no se indica)."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "identify_meeting_speakers": {
+    "description": "Nombra a los hablantes sin nombre (Hablante 1, Hablante 2…) de una reunión: la abierta en Meeting o una guardada (meeting = su id de list_saved_meetings). Notia busca en la conversación quién es cada uno (alguien se presenta o le dan la palabra por su nombre), como el repaso automático, y guarda los nombres en la reunión y en su nota (salvo que la persona la haya editado). Responde los nombres que encontró y los hablantes que siguen sin nombre, que no hay que inventar. Requiere confirmación visible.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "meeting": {
+          "type": "string",
+          "description": "Id de la reunión guardada (de list_saved_meetings). Sin él, la reunión abierta en Meeting."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "rename_meeting_speakers": {
+    "description": "Pone los nombres que ya sabés (porque te los dijo la persona) a los hablantes de una reunión: la abierta en Meeting o una guardada (meeting = su id de list_saved_meetings). Para buscarlos en la conversación usá identify_meeting_speakers. Cambia el nombre en toda la reunión y vuelve a escribir su nota guardada, salvo que la persona la haya editado. Cada hablante se indica por su id (speaker-1) o por su nombre actual (Hablante 1). Hasta 20 por llamada. Requiere confirmación visible.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "meeting": {
+          "type": "string",
+          "description": "Id de la reunión guardada (de list_saved_meetings). Sin él, la reunión abierta en Meeting."
+        },
+        "speakers": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "description": "Los hablantes y su nombre.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "speaker": {
+                "type": "string",
+                "description": "Id del hablante (speaker-1) o su nombre actual (Hablante 1)."
+              },
+              "name": {
+                "type": "string",
+                "description": "El nombre real (1 a 60 caracteres)."
+              }
+            },
+            "required": [
+              "speaker",
+              "name"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "speakers"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "list_workflows": {
+    "description": "Lista los workflows de .agent/workflows (cadenas de scripts con nodos IA e Imagen) con su descripción, entradas, salidas, si son de solo lectura, si son válidos y si generan imágenes; imagesHere dice si esta PC genera imágenes.",
+    "parameters": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  "get_workflow": {
+    "description": "Lee un workflow entero (su JSON, con nodos, cables y valores fijos) y sus errores de validación, para explicarlo o cambiarlo con save_workflow.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Nombre del workflow, sin .json."
+        }
+      }
+    }
+  },
+  "run_workflow": {
+    "description": "Corre un workflow de .agent/workflows en la PC: sus nodos corren de a uno y la salida de cada uno alimenta al siguiente. Devuelve status (completed, failed, stopped o cancelled), el estado de cada nodo, output con la salida del workflow, stopReason si un nodo IA lo detuvo, o error. Las imágenes de la salida van adjuntas a tu respuesta.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Nombre del workflow, sin .json."
+        },
+        "inputs": {
+          "type": "object",
+          "description": "Las entradas del workflow, según su firma."
+        },
+        "timeoutSeconds": {
+          "type": "number",
+          "description": "Tiempo máximo de toda la corrida en segundos (30 min por defecto, 60 con imágenes)."
+        }
+      }
+    }
+  },
+  "save_workflow": {
+    "description": "Crea o reemplaza un workflow en .agent/workflows/<name>.json con el JSON completo. Notia lo valida (scripts que existen, tipos compatibles, sin ciclos, entradas requeridas) y uno con errores no se guarda: corregilos y volvé a intentar. Pide confirmación: la persona ve el diagrama y los cambios.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "definition"
+      ],
+      "properties": {
+        "definition": {
+          "type": "object",
+          "description": "El workflow: {version: 1, name, description, inputs: [{name, type, required, description}], outputs: [...], nodes: [{id, kind: script|ai|image, script, position: {x, y}, timeoutSeconds, values: {entrada: valor fijo}, ai: {prompt (con {{entrada}}), agent, tools: none|read|write, inputs, outputs, branches}, image: {prompt, aspect, width, height, saveTo, inputs}}], edges: [{from: {node, port}, to: {node, port}}]}. $input y $output son los nodos fijos de entradas y salidas del workflow; todo nodo tiene la salida result y la entrada de control $run; una rama de un nodo IA sale por $branch:<rama> y entra en $run de los nodos que siguen por ella. El nodo Imagen tiene las entradas prompt, image y seed, y las salidas image, width, height y seed."
+        }
+      }
+    }
+  },
+  "delete_workflow": {
+    "description": "Borra un workflow de .agent/workflows. Pide confirmación.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Nombre del workflow, sin .json."
+        }
+      }
+    }
+  },
+  "pause_ai_task": {
+    "description": "Pausa una Tarea IA. Sin step la pausa ahora: el agente que trabaja se detiene y la tarea queda «Pausada» en el mismo paso (resume_ai_task la sigue desde ahí). Con step marca ese paso para que la tarea se pause al llegar, antes de hacerlo; con clear saca esa marca. Requiere confirmación visible.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "task"
+      ],
+      "properties": {
+        "task": {
+          "type": "string",
+          "description": "Id de la tarea (de list_ai_tasks) o su título exacto."
+        },
+        "step": {
+          "type": "integer",
+          "description": "Número del paso antes del cual pausar (opcional)."
+        },
+        "clear": {
+          "type": "boolean",
+          "description": "true para sacar la pausa marcada en step."
+        }
+      }
+    }
+  },
+  "edit_ai_task_step": {
+    "description": "Cambia el pedido de un paso de una Tarea IA (su título o su detalle). Si el paso está en curso, el agente lo deja y lo empieza de nuevo con el pedido nuevo; si ya estaba hecho, se vuelve a hacer (una tarea terminada queda pausada en ese paso hasta que la reanuden). Para cambiar el objetivo de toda la tarea usá resume_ai_task con goal. Requiere confirmación visible.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "task",
+        "step"
+      ],
+      "properties": {
+        "task": {
+          "type": "string",
+          "description": "Id de la tarea (de list_ai_tasks) o su título exacto."
+        },
+        "step": {
+          "type": "integer",
+          "description": "Número del paso a cambiar."
+        },
+        "title": {
+          "type": "string",
+          "description": "Título nuevo del paso (opcional)."
+        },
+        "detail": {
+          "type": "string",
+          "description": "Pedido nuevo y completo del paso: qué hacer, sobre qué y cuándo está terminado (opcional)."
+        }
+      }
+    }
+  },
+  "guide_ai_task": {
+    "description": "Le da una indicación o feedback de la persona al agente de una Tarea IA (por ejemplo «usá la planilla de 2026», «no le escribas a Juan»). Si el agente que trabaja ahora está en ese paso (o en la tarea, sin step), la lee en su próxima ronda sin empezar de nuevo; además queda guardada y la leen las próximas corridas. Requiere confirmación visible.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "task",
+        "text"
+      ],
+      "properties": {
+        "task": {
+          "type": "string",
+          "description": "Id de la tarea (de list_ai_tasks) o su título exacto."
+        },
+        "text": {
+          "type": "string",
+          "description": "La indicación, tal como la diría la persona."
+        },
+        "step": {
+          "type": "integer",
+          "description": "Número del paso al que se refiere; sin step vale para toda la tarea."
+        }
+      }
+    }
+  },
+  "wiki_list_pages": {
+    "description": "Lista las páginas de esta wiki en el orden de lectura: ruta, título, carpeta, si está publicada (published) o es un borrador, y si tiene cambios pendientes de Merge (pendingChanges). También devuelve las carpetas de la wiki (folders), donde se crean páginas. No lee el texto: para eso, wiki_read_page.",
+    "parameters": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  "wiki_read_page": {
+    "description": "Lee una página de esta wiki: su título, si está publicada, si tiene cambios pendientes, su cuerpo en Markdown (content), sin el frontmatter, que conserva la wiki, y las páginas de alrededor en el orden de lectura (around: anterior y siguiente). Si tiene una versión pendiente, devuelve esa, que es la que el Owner está editando. Usala antes de opinar sobre una página o cambiarla, y leé también las de alrededor antes de escribirla, para seguir su lenguaje y continuar desde lo que ya explican (no para copiar su estructura: la de cada página sale de su contenido).",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "path"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Ruta de la página tal como la da wiki_list_pages (por ejemplo «Wiki/Guía/instalar.md»)."
+        }
+      }
+    }
+  },
+  "wiki_search": {
+    "description": "Busca palabras en los títulos y el texto de las páginas de esta wiki (incluidos los borradores y los cambios pendientes) y devuelve las páginas que las tienen, con un fragmento de cada una. Para leer una entera, wiki_read_page.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "query"
+      ],
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Las palabras a buscar."
+        }
+      }
+    }
+  },
+  "wiki_edit_page": {
+    "description": "Cambia partes de una página de esta wiki con reemplazos exactos, en orden: cada oldText tiene que aparecer una sola vez en el cuerpo de la página (copialo tal cual de wiki_read_page, con texto de alrededor si hace falta para que sea único) y se cambia por newText. Para agregar texto, reemplazá un fragmento por ese fragmento más lo nuevo; para borrar, newText vacío. Pide confirmación al Owner con cada cambio. En una página publicada el cambio queda pendiente hasta que el Owner haga Merge; en un borrador se guarda en la página.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "path",
+        "edits"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Ruta de la página tal como la da wiki_list_pages (por ejemplo «Wiki/Guía/instalar.md»)."
+        },
+        "edits": {
+          "type": "array",
+          "description": "Los reemplazos, de 1 a 50, en orden.",
+          "items": {
+            "type": "object",
+            "required": [
+              "oldText",
+              "newText"
+            ],
+            "properties": {
+              "oldText": {
+                "type": "string",
+                "description": "Texto exacto y único del cuerpo de la página."
+              },
+              "newText": {
+                "type": "string",
+                "description": "Texto que lo reemplaza; vacío para borrarlo."
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "wiki_write_page": {
+    "description": "Reescribe el cuerpo entero de una página de esta wiki con content (Markdown, empezando por su título «# …»). El frontmatter lo conserva la wiki: no lo escribas. Usalo para reescrituras completas o reorganizaciones; para cambios puntuales, wiki_edit_page. Pide confirmación al Owner. En una página publicada el cambio queda pendiente hasta Merge.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "path",
+        "content"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Ruta de la página tal como la da wiki_list_pages (por ejemplo «Wiki/Guía/instalar.md»)."
+        },
+        "content": {
+          "type": "string",
+          "description": "El cuerpo completo nuevo de la página, en Markdown, sin frontmatter."
+        }
+      }
+    }
+  },
+  "wiki_create_page": {
+    "description": "Crea una página nueva en una carpeta de esta wiki (una de folders de wiki_list_pages o una carpeta de sus páginas), con title y, si querés, su cuerpo en content (Markdown sin frontmatter). Nace como borrador: los lectores no la ven hasta que el Owner la publique. Con after (la ruta de otra página) queda en el orden de lectura justo después de esa. Pide confirmación al Owner. Devuelve su ruta.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "folder",
+        "title"
+      ],
+      "properties": {
+        "folder": {
+          "type": "string",
+          "description": "Carpeta de la wiki donde va la página."
+        },
+        "title": {
+          "type": "string",
+          "description": "Título de la página; también da su nombre de archivo."
+        },
+        "content": {
+          "type": "string",
+          "description": "Cuerpo de la página en Markdown, sin frontmatter. Sin «# título» al comienzo, la wiki lo agrega."
+        },
+        "after": {
+          "type": "string",
+          "description": "Ruta de la página que la precede en el orden de lectura."
+        }
+      }
+    }
+  },
+  "wiki_save_style": {
+    "description": "Guarda la guía de estilo de esta wiki, tu memoria de cómo se escribe: qué lenguaje usa (idioma y variante, trato al lector, tono, términos que prefiere) y qué convenciones comparten sus páginas (componentes que usa y para qué, notación, ejemplos, enlaces, código). No es un molde: no guardes una estructura fija ni una secuencia de secciones para todas las páginas, porque la forma de cada una sale de su contenido; las secciones que se repiten van como repertorio («cuando el tema lo pide, …»). Reemplaza la guía entera: mandá todas las pautas, las que ya estaban (si siguen valiendo) y las nuevas, una por ítem, breves y concretas. No pide confirmación ni cambia páginas. Usala cuando notes una convención de la wiki que la guía no tiene o el Owner te corrija el estilo.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "notes"
+      ],
+      "properties": {
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "La guía completa, una pauta por ítem (como mucho 40 pautas de 400 caracteres)."
+        }
+      }
+    }
+  },
+  "list_device_locations": {
+    "description": "Lista los teléfonos y tabletas Android que comparten su ubicación con esta computadora y la última posición de cada uno: hora local (localTime), hace cuántos minutos (minutesAgo), precisión en metros, enlace al mapa (mapUrl) y stale cuando la posición tiene más de 5 minutos. Cada dispositivo manda una posición por minuto mientras comparte. Sin dispositivos, note explica cómo encender la función.",
+    "parameters": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  "get_device_location": {
+    "description": "Dónde está un dispositivo Android que comparte su ubicación y por dónde anduvo: su última posición y las anteriores, de la más nueva a la más vieja, cada una con su hora local, su precisión, su mapa y a cuántos metros queda de la última (metersFromLast). El teléfono manda una posición por minuto; la computadora guarda las últimas 12 horas.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "device": {
+          "type": "string",
+          "description": "El dispositivo: su nombre (o una parte, por ejemplo «samsung» o «tablet»: el nombre es la marca y el modelo) o su deviceId de list_device_locations. Omitilo si hay uno solo."
+        },
+        "history": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 120,
+          "description": "Cuántas posiciones anteriores traer (0 a 120, una por minuto). Por defecto, 10."
+        }
+      }
+    }
+  },
+  "request_device_location": {
+    "description": "Le pide a los dispositivos Android que comparten su ubicación una posición nueva en este momento y espera hasta 45 segundos su respuesta. answered trae los que respondieron, con su posición recién tomada; noAnswer, los que no (sin conexión, apagados o con Notia cerrado sin «Mantener Notia activo»), con su última posición conocida; message lo resume. Usala cuando la persona quiere la ubicación actual y la última tiene stale en true, o cuando pide actualizarla.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "device": {
+          "type": "string",
+          "description": "El dispositivo que importa: su nombre (o una parte) o su deviceId. Sin él, espera a todos los que compartieron su ubicación en la última media hora."
         }
       }
     }
