@@ -2,7 +2,7 @@
  * Task card and the pieces the board and the table share: chips, triggers,
  * the time ring, popovers, the fixed task menu and the subtasks panel.
  * Colors come only from taskManagerTokens.css, the one of a state by
- * `data-state`; project, board and person colors arrive as data in --tm-dot
+ * `data-state`; board colors arrive as data in --tm-dot
  * and --tm-person.
  */
 
@@ -53,10 +53,6 @@
   line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-}
-
-.tm-italic {
-  font-style: italic;
 }
 
 .tm-muted {
@@ -671,48 +667,12 @@
   background: var(--tm-selected);
 }
 
-/* Project, people, time triggers */
+/* Time triggers */
 
 .tm-field {
   position: relative;
   display: flex;
   min-width: 0;
-}
-
-.tm-field-project--card {
-  margin: -2px 0 -4px;
-}
-
-.tm-project-trigger {
-  gap: 6px;
-  height: 24px;
-  padding: 0 6px;
-  margin-left: -6px;
-  border-radius: 6px;
-  color: var(--tm-muted);
-  font-size: 11.5px;
-  font-weight: 500;
-}
-
-.tm-project-trigger--list {
-  gap: 7px;
-  height: 28px;
-  padding: 0 8px;
-  margin-left: -8px;
-  border-radius: 7px;
-  color: var(--tm-text);
-  font-size: 12.5px;
-  font-weight: 400;
-}
-
-.tm-project-trigger--list .tm-chev {
-  color: var(--tm-muted);
-}
-
-.tm-project-icon {
-  display: inline-flex;
-  flex-shrink: 0;
-  color: var(--tm-dot, var(--tm-muted));
 }
 
 .tm-time-trigger--card {
@@ -1249,50 +1209,6 @@
   text-align: center;
 }
 
-.tm-pop-search {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 34px;
-  flex-shrink: 0;
-  margin-bottom: 4px;
-  padding: 0 8px;
-  background: var(--tm-ink);
-  border: 1px solid var(--tm-hairline);
-  border-radius: 7px;
-  color: var(--tm-muted);
-}
-
-.tm-pop-search input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  color: var(--tm-text);
-  font: inherit;
-  font-size: 13px;
-}
-
-:where(.tm-kanban, .tm-list) .tm-pop-option.is-none {
-  color: var(--tm-muted);
-}
-
-:where(.tm-kanban, .tm-list) .tm-pop-create {
-  border-top: 1px solid var(--tm-hairline);
-  color: var(--tm-teal);
-  font-weight: 500;
-}
-
-:where(.tm-kanban, .tm-list) .tm-pop-footer-link {
-  min-height: 32px;
-  margin-top: 4px;
-  border-top: 1px solid var(--tm-hairline);
-  border-radius: 0 0 7px 7px;
-  color: var(--tm-muted);
-  font-size: 12.5px;
-}
-
 .tm-time-pop {
   gap: 12px;
   padding: 14px;
@@ -1520,16 +1436,11 @@
 .tm-coarse .tm-prio-btn::after,
 .tm-coarse .tm-state-btn::after,
 .tm-coarse .tm-wf-chip::after,
-.tm-coarse .tm-project-trigger::after,
 .tm-coarse .tm-checkbox::after,
 .tm-coarse .tm-time-trigger--card::after {
   content: '';
   position: absolute;
   inset: -12px -6px;
-}
-
-.tm-coarse .tm-project-trigger {
-  position: relative;
 }
 
 .tm-coarse .tm-checkbox::after {

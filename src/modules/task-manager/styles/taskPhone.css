@@ -154,20 +154,9 @@
   border-radius: 4px;
 }
 
-.tmp-square--sm {
-  width: 7px;
-  height: 7px;
-  border-radius: 2px;
-}
-
 .tmp-dot--state,
 .tmp-square--state {
   background: var(--tm-state, var(--tm-slate));
-}
-
-.tmp-square--empty {
-  box-sizing: border-box;
-  border: 2px dashed var(--tm-hairline-strong);
 }
 
 .tmp-count {
@@ -520,12 +509,6 @@
   border-radius: 12px;
   background: var(--tm-panel);
   color: var(--tm-muted);
-}
-
-.tmp-search--sheet {
-  height: 46px;
-  margin-bottom: 10px;
-  background: var(--tm-ink);
 }
 
 .tmp-search input {
@@ -898,20 +881,6 @@
   border-radius: 10px;
 }
 
-.tmp-card-project {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin: -3px 0 -4px;
-  color: var(--tm-muted);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.tmp-project-icon {
-  color: var(--tmp-project, var(--tm-muted));
-}
-
 .tmp-card-title {
   padding: 0;
   border: 0;
@@ -1241,12 +1210,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.tmp-list-project {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
 .tmp-list-empty {
   padding: 14px 16px;
   border-top: 1px solid var(--tm-hairline);
@@ -1480,12 +1443,6 @@
 
 .tmp-group--gap {
   margin-top: 10px;
-}
-
-.tmp-group--scroll {
-  max-height: 340px;
-  overflow-y: auto;
-  scrollbar-width: none;
 }
 
 .tmp-row {
@@ -1757,7 +1714,7 @@
   gap: 8px;
 }
 
-.tmp-detail-project {
+.tmp-detail-workflow {
   display: inline-flex;
   min-height: 40px;
   align-self: flex-start;
@@ -1771,7 +1728,7 @@
   font-size: 14px;
 }
 
-.tmp-detail-project.is-empty {
+.tmp-detail-workflow.is-empty {
   color: var(--tm-muted) !important;
   font-style: italic;
 }

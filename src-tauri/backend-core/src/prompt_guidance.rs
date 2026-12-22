@@ -321,8 +321,8 @@ fn task_tools(guidance: &mut Guidance) {
     guidance.push_if(&["search_task_context"], "Para preguntas temáticas generales usá primero search_task_context. Devuelve fragmentos agrupados por ticketId: presentá cada ticket por separado y nunca mezcles fragmentos de tickets distintos.");
     guidance.push_if(&["read_all_task_tickets"], "Si el usuario pide todos los tickets, un inventario, un conteo o un resumen completo, llamá read_all_task_tickets y recorré las páginas mientras hasMore sea true. Una búsqueda devuelve coincidencias parciales y nunca sirve para afirmar que encontraste todos.");
     guidance.push_if(
-        &["get_task_board_settings", "set_task_project", "set_task_time"],
-        "Para estimar, cambiar el proyecto, cronometrar, bloquear o encadenar tareas usá las herramientas del tablero (set_task_time, set_task_project, start_task_timer, pause_task_timer, set_task_block_note, set_task_dependencies, toggle_task_subtask, change_task_state, move_task_board): siguen las mismas reglas que la pantalla. La jornada, los sprints y las divisiones se cambian con update_task_board_calendar.",
+        &["get_task_board_settings", "set_task_time"],
+        "Para estimar, cronometrar, bloquear o encadenar tareas usá las herramientas del tablero (set_task_time, start_task_timer, pause_task_timer, set_task_block_note, set_task_dependencies, toggle_task_subtask, change_task_state, move_task_board): siguen las mismas reglas que la pantalla. La jornada, los sprints y las divisiones se cambian con update_task_board_calendar.",
     );
     guidance.push_if(
         &["get_task_workflow"],

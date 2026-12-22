@@ -36,12 +36,6 @@ interface BoardDialogState {
   board: Board | null
 }
 
-export interface ProjectsPanelState {
-  open: boolean
-  /** Board whose projects it shows. */
-  board: string
-}
-
 /** «Tarea finalizada / desestimada / eliminada» with «Deshacer» for 5 s. */
 export interface TaskUndoToast {
   id: number
@@ -101,9 +95,6 @@ export interface UseTaskManagerResult {
   /** Rejects with the backend's message, which the dialog shows. */
   saveBoard: (value: BoardSaveValue) => Promise<void>
   removeBoard: (boardName: string) => Promise<void>
-  projectsPanel: ProjectsPanelState
-  openProjectsPanel: (board?: string) => void
-  closeProjectsPanel: () => void
   pomodoroPresets: PomodoroPreset[]
   pomodoroToday: PomodoroToday | null
   runPomodoro: (action: PomodoroAction) => Promise<void>
@@ -202,7 +193,6 @@ export function useTaskManager(vault: TaskManagerVaultRef | null = null): UseTas
   const [publicationConflict, setPublicationConflict] = useState<TaskManagerConflictDetails | null>(null)
   const [boardDialog, setBoardDialog] = useState<BoardDialogState>({ open: false, mode: 'create', board: null })
   const [newTask, setNewTask] = useState<NewTaskPreset | null>(null)
-  const [projectsPanel, setProjectsPanel] = useState<ProjectsPanelState>({ open: false, board: '' })
   const [undoToast, setUndoToast] = useState<TaskUndoToast | null>(null)
   const [flashTaskId, setFlashTaskId] = useState<string | null>(null)
   const taskSourceRevisionsRef = useRef(new Map<string, string>())
@@ -462,11 +452,6 @@ export function useTaskManager(vault: TaskManagerVaultRef | null = null): UseTas
     await runQuietly({ kind: 'delete-board', name: boardName })
   }, [runQuietly])
 
-  const openProjectsPanel = useCallback((board = activeBoardName) => {
-    setProjectsPanel({ open: true, board })
-  }, [activeBoardName])
-  const closeProjectsPanel = useCallback(() => setProjectsPanel((current) => ({ ...current, open: false })), [])
-
   // --- Pomodoro -----------------------------------------------------------
   // The backend keeps the timer of each library user, advances its phases,
   // logs each event and adds the hours to the linked task. The panel shows
@@ -545,9 +530,6 @@ export function useTaskManager(vault: TaskManagerVaultRef | null = null): UseTas
     closeBoardDialog,
     saveBoard,
     removeBoard,
-    projectsPanel,
-    openProjectsPanel,
-    closeProjectsPanel,
     pomodoroPresets,
     pomodoroToday,
     runPomodoro,

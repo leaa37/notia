@@ -1,6 +1,6 @@
 import { memo, type DragEvent as ReactDragEvent } from 'react'
 import type { TaskStateColumn } from '../../types/taskBoardTypes'
-import type { Board, TaskItem } from '../../types/taskManagerTypes'
+import type { TaskItem } from '../../types/taskManagerTypes'
 import { useFlash, useNow } from '../card/cardHooks'
 import { Icon } from '../card/icons'
 import { isBlocked, isClosed, isRunning, plainTextPreview, subtaskProgress } from '../card/taskDisplay'
@@ -8,7 +8,6 @@ import { useTaskActions } from '../card/taskInteractions'
 import {
   HoursField,
   PriorityChip,
-  ProjectField,
   RunControls,
   StateButton,
   SubtaskToggle,
@@ -21,7 +20,6 @@ import type { PopKind } from '../card/taskViewTypes'
 
 export interface TaskTableRowProps {
   task: TaskItem
-  board: Board
   column: TaskStateColumn | null
   subtasks: TaskItem[]
   pop: PopKind | null
@@ -43,7 +41,6 @@ export interface TaskTableRowProps {
 /** A task or a subtask as a row; its state, priority and hours change in place. */
 export const TaskTableRow = memo(function TaskTableRow({
   task,
-  board,
   column,
   subtasks,
   pop,
@@ -67,7 +64,6 @@ export const TaskTableRow = memo(function TaskTableRow({
   const closed = isClosed(task)
   const blockNote = isBlocked(task) ? task.blockNote ?? '' : ''
   const description = blockNote ? '' : plainTextPreview(task.preview)
-  const showProject = Boolean(task.project) || pop === 'project'
   const showWorkflow = Boolean(task.workflow) && task.workflow?.status !== 'none'
   // Finished tasks are listed by date; a finished subtask keeps its place.
   const movable = !closed || isSubtask
@@ -101,10 +97,9 @@ export const TaskTableRow = memo(function TaskTableRow({
           <TaskTitle task={task} title={pendingTitle ?? task.title} renaming={renaming} coarse={coarse} variant="list" />
           {isSubtask ? null : <SubtaskToggle task={task} done={done} total={total} expanded={expanded} variant="list" />}
         </span>
-        {showProject || showWorkflow || blockNote || description ? (
+        {showWorkflow || blockNote || description ? (
           <span className="tm-lmeta">
             <WorkflowChip task={task} />
-            {showProject ? <ProjectField task={task} board={board} open={pop === 'project'} variant="list" /> : null}
             {blockNote ? (
               <span className="tm-lblock">
                 <Icon name="alert" size={12} strokeWidth={2.2} />

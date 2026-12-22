@@ -1,6 +1,5 @@
 //! Calendar of a Task Manager board: its workday, sprints and year
-//! divisions, and its projects. Everything here is
-//! pure: callers pass the local date and time.
+//! divisions. Everything here is pure: callers pass the local date and time.
 //!
 //! The workday sets the hours per day of the planner; the sprints and the
 //! divisions, the ranges and the picker of Management.
@@ -11,8 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::BackendError;
 
-/// Colors a board offers for itself and its projects, in the order
-/// they are handed out.
+/// Colors a board offers.
 pub const BOARD_PALETTE: [&str; 8] = [
     "#4FD1C5", "#6C8EFF", "#A78BFA", "#D9B44A", "#FFB86B", "#F28CB1", "#6FCF97", "#64748B",
 ];
@@ -210,6 +208,7 @@ pub struct TaskBoardConfigDto {
     pub plan: Option<TaskBoardPlanDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub members: Option<Vec<TaskBoardMemberDto>>,
+    /// Projects an old board had: kept in the file, never shown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub projects: Option<Vec<TaskBoardProjectDto>>,
 }
@@ -257,16 +256,6 @@ pub fn validate_projects(projects: &[TaskBoardProjectDto]) -> Result<(), Backend
         }
     }
     Ok(())
-}
-
-/// First palette color nobody uses yet, else the one after the last used.
-pub fn next_palette_color<'a>(used: impl IntoIterator<Item = &'a str>) -> String {
-    let used = used.into_iter().map(str::to_ascii_uppercase).collect::<Vec<_>>();
-    BOARD_PALETTE
-        .iter()
-        .find(|color| !used.iter().any(|candidate| candidate == *color))
-        .map(|color| color.to_string())
-        .unwrap_or_else(|| BOARD_PALETTE[used.len() % BOARD_PALETTE.len()].to_string())
 }
 
 /// Lowercase without accents or repeated spaces: how names are compared.
@@ -1205,8 +1194,7 @@ mod tests {
     }
 
     #[test]
-    fn palette_colors_are_handed_out_unused_first() {
-        assert_eq!(next_palette_color(["#4FD1C5", "#6c8eff"]), "#A78BFA");
+    fn hours_are_written_with_a_comma() {
         assert_eq!(hours_label(6.5), "6,5");
         assert_eq!(hours_label(16.0), "16");
     }

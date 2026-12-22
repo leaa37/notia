@@ -142,13 +142,12 @@ export function TaskTableView({
     return dropTarget.index === paths.indexOf(draggingPath ?? '') ? null : dropTarget.index
   }
 
-  const row = (task: TaskItem, board: Board, entryDelayMs: number) => {
+  const row = (task: TaskItem, entryDelayMs: number) => {
     const path = task.filePath
     const menuView = ui.menu?.path === path ? ui.menu.view : null
     return (
       <TaskTableRow
         task={task}
-        board={board}
         column={stateColumnOf(columns, task.state)}
         subtasks={index.subtasksByParent.get(path) ?? NO_SUBTASKS}
         pop={ui.pop?.path === path ? ui.pop.kind : null}
@@ -190,15 +189,15 @@ export function TaskTableView({
     )
   }
 
-  const taskWithSubtasks = (task: TaskItem, board: Board, entryDelayMs: number) => {
+  const taskWithSubtasks = (task: TaskItem, entryDelayMs: number) => {
     const key = subtasksKey(task.filePath)
     const subtasks = index.subtasksByParent.get(task.filePath) ?? NO_SUBTASKS
     return (
       <>
-        {row(task, board, entryDelayMs)}
+        {row(task, entryDelayMs)}
         {ui.expanded.has(task.filePath) ? (
           <div className="tm-lsubs" role="rowgroup" aria-label={`Subtareas de ${task.title}`} data-drop-group={key} {...columnHandlers}>
-            {rows(key, pending?.column === key ? inOrder(subtasks, pending.orderedPaths) : subtasks, (subtask) => row(subtask, board, 0))}
+            {rows(key, pending?.column === key ? inOrder(subtasks, pending.orderedPaths) : subtasks, (subtask) => row(subtask, 0))}
             <SubtaskAddField parent={task} label={`Agregar subtarea a ${task.title}`} />
           </div>
         ) : null}
@@ -227,7 +226,6 @@ export function TaskTableView({
     const move = (direction: 'up' | 'down') => () => void actions.send({ kind: 'move-board', name: board.name, direction })
     return [
       { id: 'open', label: 'Abrir tablero', icon: 'board', run: () => onOpenBoard(board.name) },
-      { id: 'projects', label: 'Proyectos', icon: 'folder', run: () => boardActions.onOpenProjectsPanel(board.name) },
       ...(canManageBoards ? [
         { id: 'edit', label: 'Editar tablero', icon: 'pencil', run: () => onEditBoard(board) },
         { id: 'up', label: 'Subir', icon: 'arrowUp', disabled: position <= 0, run: move('up') },
@@ -303,10 +301,10 @@ export function TaskTableView({
           {open ? (
             <div className="tm-lgroup-body" role="rowgroup">
               {rows(isDropTarget ? '' : key, model.open, (task, taskIndex) => (
-                taskWithSubtasks(task, board, entering ? delay + 90 + Math.min(taskIndex, 12) * 35 : 0)
+                taskWithSubtasks(task, entering ? delay + 90 + Math.min(taskIndex, 12) * 35 : 0)
               ))}
               {model.count === 0 ? <div className="tm-lempty">Todavía no hay tareas en este tablero.</div> : null}
-              {closed.map((task) => <Fragment key={task.filePath}>{taskWithSubtasks(task, board, 0)}</Fragment>)}
+              {closed.map((task) => <Fragment key={task.filePath}>{taskWithSubtasks(task, 0)}</Fragment>)}
               {hidden > 0 ? (
                 <button
                   type="button"

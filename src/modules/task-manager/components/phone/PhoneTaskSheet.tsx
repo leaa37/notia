@@ -175,7 +175,6 @@ function TaskOptions({
         <span className="tmp-sheet-kicker">
           <span className="tmp-dot tmp-dot--state" data-state={column?.key} />
           {task.board}
-          {task.project ? <span>· {task.project}</span> : null}
         </span>
         <span className="tmp-sheet-heading">{task.title}</span>
       </div>
@@ -206,7 +205,6 @@ function TaskOptions({
         ), () => onView('prio'))}
         {!isSubtask && boards.length > 1 ? row('board', 'Tablero', task.board, () => onView('board')) : null}
         {row('workflow', 'Workflow', task.workflow?.step || task.workflow?.name || 'Sin workflow', onOpenWorkflow)}
-        {row('folder', 'Proyecto', task.project || 'Sin proyecto', onOpenDetail)}
         {row('clock', 'Tiempo', time.hasEstimate
           ? `${formatHourNumber(time.spent)} / ${formatHourNumber(time.estimate)} h`
           : `${formatHourNumber(time.spent)} h · sin estimar`, onOpenDetail)}

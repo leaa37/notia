@@ -1024,7 +1024,8 @@ struct BoardMetadata {
     context: Option<String>,
     activity_hours: f64,
     revision: u64,
-    /// Calendar, people and projects (only in the shared metadata file).
+    /// Calendar, and the people and projects it once had (only in the shared
+    /// metadata file).
     config: TaskBoardConfigDto,
 }
 
@@ -1119,9 +1120,10 @@ fn merge_shared_metadata(metadata: &mut SharedMetadata, value: &serde_json::Valu
     }
 }
 
-/// Calendar, projects and (from when tasks were assigned) people a board keeps in the shared metadata
-/// file. A value that does not validate is left out (the board falls back
-/// to its defaults) instead of hiding the workspace.
+/// Calendar a board keeps in the shared metadata file, with the people and
+/// projects it had when Notia used them. A value that does not validate is
+/// left out (the board falls back to its defaults) instead of hiding the
+/// workspace.
 fn shared_board_config(board: &serde_json::Value) -> TaskBoardConfigDto {
     let plan = board
         .get("plan")
@@ -1754,11 +1756,12 @@ fn render_ticket(
     if let Some(context) = &ticket.context {
         set_string(&mut fields, "contexto", context);
     }
-    // Project and people: an empty value takes the property out of the note.
-    fields.retain(|key, _| !key.eq_ignore_ascii_case("proyecto") && !key.eq_ignore_ascii_case("asignados"));
-    if let Some(project) = &ticket.project {
+    // Notia does not use the project: the note keeps the one it has, and a
+    // copy of a task takes it from the original.
+    if let Some(project) = ticket.project.as_ref().filter(|_| !fields.keys().any(|key| key.eq_ignore_ascii_case("proyecto"))) {
         set_string(&mut fields, "proyecto", project);
     }
+    fields.retain(|key, _| !key.eq_ignore_ascii_case("asignados"));
     if !ticket.assignees.is_empty() {
         set_array(&mut fields, "asignados", &ticket.assignees);
     }
@@ -3005,7 +3008,7 @@ mod tests {
     }
 
     #[test]
-    fn project_and_people_are_read_written_and_taken_out() {
+    fn the_people_of_an_old_note_are_read() {
         let mut fields = BTreeMap::new();
         set_string(&mut fields, "asignados", "Ana, Luis,  ana ");
         assert_eq!(frontmatter_assignees(&fields), vec!["Ana".to_string(), "Luis".to_string()]);
@@ -3554,13 +3557,13 @@ parent: \"[[borrada]]\"
 
     #[test]
     fn the_running_time_block_note_and_board_calendar_survive_a_reload() {
-        use notia_backend_core::task_manager_tools::{TaskBoardPlanDto, TaskBoardProjectDto};
+        use notia_backend_core::task_manager_tools::TaskBoardPlanDto;
         use notia_backend_core::{TaskMutationDto, TaskUpdateFieldsDto};
         let library = TestLibrary::open("plan", &[
-            (SHARED_METADATA_FILE, r##"{"version":1,"boards":[{"name":"work","color":"#2e6db0","members":[{"name":"Doris","color":"#A78BFA","isOwner":false}]}]}"##),
+            (SHARED_METADATA_FILE, r##"{"version":1,"boards":[{"name":"work","color":"#2e6db0","members":[{"name":"Doris","color":"#A78BFA","isOwner":false}],"projects":[{"name":"Remesas","color":"#4FD1C5"}]}]}"##),
             (
                 "work/Informe.md",
-                "---\ntarea: Informe\ntablero: work\nequipo: Espera\nestado: Pendiente\nasignados: [Doris]\n---\nDetalle\n\n## Comentario - 12/09/2026 13:11\nNota\n",
+                "---\ntarea: Informe\ntablero: work\nequipo: Espera\nestado: Pendiente\nasignados: [Doris]\nProyecto: [Remesas, Pagos]\n---\nDetalle\n\n## Comentario - 12/09/2026 13:11\nNota\n",
             ),
         ]);
         let ticket_id = library.reload().tickets[0].summary.ticket_id.clone();
@@ -3584,17 +3587,14 @@ parent: \"[[borrada]]\"
             activity_hours_per_day: None,
             plan: Some(plan.clone()),
         });
-        library.apply(TaskMutationDto::UpdateBoardProjects {
-            board_id: "work".into(),
-            projects: vec![TaskBoardProjectDto { name: "Remesas".into(), color: "#4FD1C5".into() }],
-            removed_projects: Vec::new(),
-        });
 
         let ticket_file = std::fs::read_to_string(library.file("work/Informe.md")).expect("ticket file");
         assert!(ticket_file.contains("inicioProgreso:"), "{ticket_file}");
         assert!(ticket_file.contains("bloqueo: \"Esperando la librería\""), "{ticket_file}");
         // A column of the old boards stays in the note as it was.
         assert!(ticket_file.contains("equipo: \"Espera\""), "{ticket_file}");
+        // Neither does Notia use the project: not even this odd one changes.
+        assert!(ticket_file.contains("Proyecto:") && ticket_file.contains("Remesas") && ticket_file.contains("Pagos"), "{ticket_file}");
         let snapshot = library.reload();
         let ticket = &snapshot.tickets[0];
         assert_eq!(ticket.started_at_unix_ms, Some(1_792_000_000_000));

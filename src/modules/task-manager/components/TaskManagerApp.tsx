@@ -15,12 +15,11 @@ import {
   type TaskBoardViewMode,
 } from '../services/taskManagerStorage'
 import {
-  archiveFilterOptions,
+  archiveBoards,
   filterArchiveRows,
   filterTasks,
   hasTaskFilters,
   NO_TASK_FILTERS,
-  taskFilterOptions,
   type TaskFilters,
 } from '../utils/taskFilters'
 import { useTaskManager } from '../hooks/useTaskManager'
@@ -35,7 +34,6 @@ import { TaskManagementView } from './management/TaskManagementView'
 import { TaskArchiveView } from './archive/TaskArchiveView'
 import { PomodoroPanel } from './pomodoro/PomodoroPanel'
 import { BoardEditDialog } from './dialogs/BoardEditDialog'
-import { BoardProjectsDrawer } from './projects/BoardProjectsDrawer'
 import { NewTaskDialog } from './dialogs/NewTaskDialog'
 import { TaskCommentDialog } from './dialogs/TaskCommentDialog'
 import { TaskImportDialog } from './dialogs/TaskImportDialog'
@@ -252,21 +250,17 @@ function TaskManagerAppComponent({
   const filteredArchiveRows = useMemo(() => filterArchiveRows(archiveRows, filters), [archiveRows, filters])
   const filterFields = useMemo<FilterField[]>(() => {
     if (isArchiveTab) {
-      const options = archiveFilterOptions(archiveRows)
       return [
-        { key: 'board', label: 'Tablero', allLabel: 'Todos', options: asOptions(options.boards) },
+        { key: 'board', label: 'Tablero', allLabel: 'Todos', options: asOptions(archiveBoards(archiveRows)) },
         { key: 'priority', label: 'Prioridad', allLabel: 'Todas', options: PRIORITY_FILTER },
-        { key: 'project', label: 'Proyecto', allLabel: 'Todos', options: asOptions(options.projects) },
       ]
     }
-    const options = taskFilterOptions(scopeTasks)
     return [
       { key: 'state', label: 'Estado', allLabel: 'Todos', options: snapshot.columns.map((column) => ({ value: column.state, label: column.label })) },
       ...(activeBoard ? [] : [{ key: 'board' as const, label: 'Tablero', allLabel: 'Todos', options: asOptions(boards.map((board) => board.name)) }]),
       { key: 'priority', label: 'Prioridad', allLabel: 'Todas', options: PRIORITY_FILTER },
-      { key: 'project', label: 'Proyecto', allLabel: 'Todos', options: asOptions(activeBoard?.projects.map((project) => project.name) ?? options.projects) },
     ]
-  }, [activeBoard, archiveRows, boards, isArchiveTab, scopeTasks, snapshot.columns])
+  }, [activeBoard, archiveRows, boards, isArchiveTab, snapshot.columns])
   const searching = filters.query.trim().length > 0
   const resultCount = !searching
     ? null
@@ -428,7 +422,6 @@ function TaskManagerAppComponent({
     onEditSource: (task: TaskItem) => void editSource(task),
     onComment: setCommentTask,
     onOpenWorkflow: (task: TaskItem) => setWorkflowTaskPath(task.filePath),
-    onOpenProjectsPanel: manager.openProjectsPanel,
   }
   const viewData = {
     boards,
@@ -438,7 +431,6 @@ function TaskManagerAppComponent({
     flashTaskId: manager.flashTaskId,
     onNewTask: manager.openNewTask,
   }
-  const projectsBoard = boards.find((board) => board.name === manager.projectsPanel.board) ?? null
   const openWorkflows = canManageBoards ? () => setShowsWorkflows(true) : undefined
   const openImport = canManageBoards && canImportTasks() ? () => setShowsImport(true) : undefined
 
@@ -483,7 +475,6 @@ function TaskManagerAppComponent({
           board={activeBoard}
           canManageBoards={canManageBoards}
           canCreateTask={canCreateTask}
-          onOpenProjects={() => manager.openProjectsPanel()}
           onRefresh={() => void manager.reload()}
           onEditBoard={() => activeBoard && manager.openBoardEditDialog(activeBoard)}
           onNewBoard={manager.openBoardCreateDialog}
@@ -523,7 +514,7 @@ function TaskManagerAppComponent({
             filters={filters}
             onChange={setFilters}
             fields={filterFields}
-            searchLabel={activeTab === FINISHED_TAB_ID ? 'Buscar en completadas' : activeTab === CANCELLED_TAB_ID ? 'Buscar en canceladas' : 'Buscar tareas o proyectos'}
+            searchLabel={activeTab === FINISHED_TAB_ID ? 'Buscar en completadas' : activeTab === CANCELLED_TAB_ID ? 'Buscar en canceladas' : 'Buscar tareas'}
             resultCount={resultCount}
             searchRef={searchRef}
             viewMode={activeBoard ? viewMode : undefined}
@@ -614,15 +605,6 @@ function TaskManagerAppComponent({
               if (name) void removeBoard(name).then((removed) => { if (removed) manager.closeBoardDialog() })
             }
             : undefined}
-        />
-
-        <BoardProjectsDrawer
-          open={manager.projectsPanel.open}
-          board={projectsBoard}
-          palette={snapshot.palette}
-          onClose={manager.closeProjectsPanel}
-          onAddProject={async (name, color) => { await intent({ kind: 'add-board-project', board: manager.projectsPanel.board, name, color }) }}
-          onRemoveProject={async (name) => { await intent({ kind: 'remove-board-project', board: manager.projectsPanel.board, name }) }}
         />
 
         {manager.newTask ? (

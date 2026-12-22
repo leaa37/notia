@@ -10,7 +10,6 @@ interface TaskManagerHeaderProps {
   /** Create, edit and delete boards (never on a published board). */
   canManageBoards: boolean
   canCreateTask: boolean
-  onOpenProjects: () => void
   onRefresh: () => void
   onEditBoard: () => void
   onNewBoard: () => void
@@ -22,13 +21,12 @@ interface TaskManagerHeaderProps {
   onNewTask: () => void
 }
 
-/** «Tareas», the library and the board's projects and menu. */
+/** «Tareas», the library and the board's menu. */
 export function TaskManagerHeader({
   library,
   board,
   canManageBoards,
   canCreateTask,
-  onOpenProjects,
   onRefresh,
   onEditBoard,
   onNewBoard,
@@ -69,16 +67,6 @@ export function TaskManagerHeader({
         </p>
       </div>
       <div className="tm-header-actions">
-        {board ? (
-          <>
-            <button type="button" className="tm-control tm-projects-button" onClick={onOpenProjects}>
-              <ShellIcon name="folder" size={15} strokeWidth={1.9} />
-              Proyectos
-              <span className="tm-pill">{board.projects.length}</span>
-            </button>
-            <span className="tm-header-divider" aria-hidden="true" />
-          </>
-        ) : null}
         <button type="button" className="tm-control tm-icon-control" aria-label="Refrescar" title="Refrescar" onClick={onRefresh}>
           <ShellIcon name="refresh" size={16} />
         </button>
@@ -105,12 +93,6 @@ export function TaskManagerHeader({
                       <strong>Editar tablero</strong>
                       <small>Jornada, contexto, sprints y divisiones</small>
                     </span>
-                  </button>
-                ) : null}
-                {board ? (
-                  <button type="button" role="menuitem" className="tm-menu-item" onClick={choose(onOpenProjects)}>
-                    <span className="tm-menu-icon"><ShellIcon name="folder" size={16} /></span>
-                    Proyectos
                   </button>
                 ) : null}
                 {canManageBoards ? (

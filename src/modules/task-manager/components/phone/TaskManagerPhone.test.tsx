@@ -15,7 +15,6 @@ vi.mock('../../services/taskManagerService', async (original) => ({
 }))
 
 const BOARD = makeBoard('default', {
-  projects: [{ name: 'Remesas', color: '#4FD1C5', taskCount: 1 }],
   counts: { active: 3, inProgress: 1, pending: 2 },
 })
 const BOARDS = [BOARD, makeBoard('Equipo')]
@@ -24,7 +23,7 @@ const TASKS: TaskItem[] = [
   makeTask('Nota', { subtaskPaths: [taskPath('Paso')], subtaskTotal: 1, subtaskDone: 0 }),
   makeTask('Paso', { parentPath: taskPath('Nota') }),
   makeTask('Acceso', { priority: 'Urgente' }),
-  makeTask('Banks', { state: 'En progreso', startedAtUnixMs: Date.now() - 60_000, estimatedHours: 8, dedicatedHours: 2, project: 'Remesas' }),
+  makeTask('Banks', { state: 'En progreso', startedAtUnixMs: Date.now() - 60_000, estimatedHours: 8, dedicatedHours: 2 }),
   makeTask('Vieja', { board: 'Equipo', state: 'Finalizada' }),
 ]
 
@@ -40,7 +39,7 @@ function renderPhone(overrides: Partial<TaskManagerPhoneProps> = {}) {
     managementRequest: { divisionOffset: 0, rangeMode: 'auto' }, onManagementRequestChange: vi.fn(),
     context: { libraryId: 'lib', libraryUserId: 'user-owner' }, generation: 1, canManageBoards: true, onSelectBoard: vi.fn(), onSelectTable: vi.fn(),
     onEditBoard: vi.fn(), onNewBoard: vi.fn(), onNewTask: vi.fn(), onUndo: vi.fn(), onRestore: vi.fn(), onDeleteArchived: vi.fn(),
-    onIntent, onOpenTask: vi.fn(), onEditSource: vi.fn(), onComment: vi.fn(), onOpenWorkflow: vi.fn(), onOpenProjectsPanel: vi.fn(),
+    onIntent, onOpenTask: vi.fn(), onEditSource: vi.fn(), onComment: vi.fn(), onOpenWorkflow: vi.fn(),
     ...overrides,
   }
   render(<TaskManagerPhone {...props} />)

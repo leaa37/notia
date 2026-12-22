@@ -219,9 +219,6 @@ function PhoneTableRow({ task, column, subtasks, leaving, flash, delayMs, onChec
           </button>
           <span className={`tmp-list-prio tmp-prio--${tone}`}><span className="tmp-prio-dot" />{priorityLabel(task.priority)}</span>
           {total > 0 ? <span className="tmp-tabular">☰ {done}/{total}</span> : null}
-          {task.project ? (
-            <span className="tmp-list-project"><span className="tmp-square tmp-square--sm" style={{ background: task.projectColor ?? 'var(--tm-muted)' }} />{task.project}</span>
-          ) : null}
           {task.workflow && !closed ? (
             <button type="button" className="tmp-list-workflow" aria-label={`Workflow ${task.workflow.name}: ${task.workflow.step}`} onClick={onWorkflow}>
               <PhoneIcon name="workflow" size={13} />

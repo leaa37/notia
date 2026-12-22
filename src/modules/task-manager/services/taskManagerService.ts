@@ -49,7 +49,7 @@ export interface TaskManagerSnapshot {
   archive: TaskArchive
   finishedCount: number
   cancelledCount: number
-  /** Colors boards and projects can take. */
+  /** Colors boards can take. */
   palette: TaskPaletteColor[]
   /** Workflow templates of the library. */
   workflows: TaskWorkflow[]
@@ -83,7 +83,6 @@ export type TaskBoardIntent =
     endDate: string
     dynamicEndDate: boolean
     estimatedHours: number
-    project: string
     /** Workflow it starts; empty, none. */
     workflowId: string
   }
@@ -116,8 +115,6 @@ export type TaskBoardIntent =
   | { kind: 'unblock-task'; taskPath: string }
   | { kind: 'rename-task'; taskPath: string; title: string }
   | { kind: 'duplicate-task'; taskPath: string }
-  /** An empty project takes it out; an unknown one is created in the board. */
-  | { kind: 'set-task-project'; taskPath: string; project: string }
   /** Hours in steps the time popover offers; a running task keeps running. */
   | { kind: 'set-task-time'; taskPath: string; estimatedHours?: number; dedicatedHours?: number }
   | { kind: 'set-block-note'; taskPath: string; note: string }
@@ -128,9 +125,6 @@ export type TaskBoardIntent =
   | { kind: 'restore-tasks'; taskPaths: string[] }
   | { kind: 'delete-tasks'; taskPaths: string[] }
   | { kind: 'undo'; token: string }
-  // Projects of a board.
-  | { kind: 'add-board-project'; board: string; name: string; color: string }
-  | { kind: 'remove-board-project'; board: string; name: string }
 
 /** What the person or the countdown asks of the Pomodoro timer. */
 export type PomodoroAction =

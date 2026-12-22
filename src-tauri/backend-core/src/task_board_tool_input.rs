@@ -1,15 +1,14 @@
 //! Agent tools that run the board's own actions.
 //!
 //! Each tool becomes the same [`TaskBoardIntent`] the interface sends, so the
-//! assistant follows the board's rules: the running time, the
-//! projects of the board, dependencies without cycles, subtasks that follow
-//! their task, the steps of a workflow. The model names tickets, boards and
+//! assistant follows the board's rules: the running time, dependencies
+//! without cycles, subtasks that follow their task, the steps of a workflow. The model names tickets, boards and
 //! workflows by the ids the read tools return.
 
 use serde_json::{json, Value};
 
 use crate::error::BackendError;
-use crate::task_board_actions::{board_plan, board_projects};
+use crate::task_board_actions::board_plan;
 use crate::task_board_plan::{
     anchor_on_weekday, clock, date_range, division_title, division_with_offset, effective_sprint_anchor, fold,
     hours_label, month_long, next_sprint, sprint_at, sprint_title, weekday_long, SprintAnchorDto, SprintRestart,
@@ -22,9 +21,8 @@ use crate::task_workflow::{workflow_view, TaskWorkflowNodeKind};
 
 /// Tools that change the board through its own actions; each asks for
 /// confirmation.
-pub const TASK_BOARD_ACTION_TOOLS: [&str; 17] = [
+pub const TASK_BOARD_ACTION_TOOLS: [&str; 14] = [
     "set_task_time",
-    "set_task_project",
     "start_task_timer",
     "pause_task_timer",
     "set_task_block_note",
@@ -37,8 +35,6 @@ pub const TASK_BOARD_ACTION_TOOLS: [&str; 17] = [
     "set_task_workflow",
     "advance_task_workflow",
     "duplicate_task",
-    "add_task_board_project",
-    "remove_task_board_project",
     "update_task_board_calendar",
 ];
 
@@ -314,23 +310,6 @@ pub fn board_tool_plan(
                 format!("Cambiar el tiempo de «{}»: {}.", title(ticket), parts.join(", ")),
             )
         }
-        "set_task_project" => {
-            let ticket = task()?;
-            let project = text(arguments, "project");
-            let summary = if project.is_empty() {
-                format!("Quitar el proyecto de «{}».", title(ticket))
-            } else {
-                let exists = board_projects(snapshot, &ticket.summary.board_id)
-                    .iter()
-                    .any(|candidate| fold(&candidate.name) == fold(&project));
-                format!(
-                    "Poner «{}» en el proyecto «{project}»{}.",
-                    title(ticket),
-                    if exists { "" } else { " (se crea en el tablero)" }
-                )
-            };
-            one(TaskBoardIntent::SetTaskProject { task_path: path(ticket), project }, summary)
-        }
         "start_task_timer" => {
             let ticket = task()?;
             one(
@@ -474,25 +453,10 @@ pub fn board_tool_plan(
                 intents: vec![TaskBoardIntent::DuplicateTask { task_path: path(ticket) }],
                 rename_copy_to: rename,
                 summary: format!(
-                    "Duplicar «{}» como «{copy}», sin horas, con el mismo proyecto y dependencias y sus subtareas sin marcar.",
+                    "Duplicar «{}» como «{copy}», sin horas, con las mismas dependencias y sus subtareas sin marcar.",
                     title(ticket)
                 ),
             }
-        }
-        "add_task_board_project" | "remove_task_board_project" => {
-            let board = board(snapshot, &required(arguments, "boardId")?)?;
-            let project = required(arguments, "name")?;
-            let (intent, summary) = match name {
-                "add_task_board_project" => (
-                    TaskBoardIntent::AddBoardProject { board: board.name.clone(), name: project.clone(), color: text(arguments, "color") },
-                    format!("Agregar el proyecto «{project}» al tablero «{}».", board.name),
-                ),
-                _ => (
-                    TaskBoardIntent::RemoveBoardProject { board: board.name.clone(), name: project.clone() },
-                    format!("Eliminar el proyecto «{project}» del tablero «{}»: sus tareas quedan sin proyecto.", board.name),
-                ),
-            };
-            one(intent, summary)
         }
         "update_task_board_calendar" => {
             let board = board(snapshot, &required(arguments, "boardId")?)?;
@@ -516,12 +480,8 @@ pub fn board_tool_plan(
     })
 }
 
-fn open(ticket: &TaskTicketDto) -> bool {
-    !ticket.summary.state.is_archived()
-}
-
-/// `get_task_board_settings`: calendar, projects and columns of a
-/// board, with the dates of `today`.
+/// `get_task_board_settings`: calendar and columns of a board, with
+/// the dates of `today`.
 pub fn board_settings_for_agent(
     snapshot: &TaskManagerLibrarySnapshotDto,
     board_reference: &str,
@@ -529,11 +489,6 @@ pub fn board_settings_for_agent(
 ) -> Result<Value, BackendError> {
     let board = board(snapshot, board_reference)?;
     let plan = board_plan(snapshot, &board.board_id);
-    let tickets = snapshot
-        .tickets
-        .iter()
-        .filter(|ticket| ticket.summary.board_id == board.board_id && open(ticket))
-        .collect::<Vec<_>>();
     let sprint = sprint_at(&plan, today);
     let next = next_sprint(&plan, today);
     let division = division_with_offset(&plan, today, 0);
@@ -558,11 +513,6 @@ pub fn board_settings_for_agent(
             "currentDivision": format!("{} · {}", division_title(&plan, &division), date_range(division.start, division.end)),
             "nextDivision": format!("{} · {}", division_title(&plan, &next_division), date_range(next_division.start, next_division.end)),
         },
-        "projects": board_projects(snapshot, &board.board_id).iter().map(|project| json!({
-            "name": project.name,
-            "color": project.color,
-            "openTasks": tickets.iter().filter(|ticket| ticket.project.as_deref().is_some_and(|name| fold(name) == fold(&project.name))).count(),
-        })).collect::<Vec<_>>(),
         "states": TaskState::COLUMNS.iter().map(|state| json!({
             "state": state,
             "column": state.label(),
@@ -765,10 +715,6 @@ mod tests {
             "Mover «Informe» al tablero «Casa»; sus subtareas van con ella."
         );
         assert_eq!(
-            plan("set_task_project", json!({"ticketId": "a", "project": "Remesas"})).unwrap().summary,
-            "Poner «Informe» en el proyecto «Remesas» (se crea en el tablero)."
-        );
-        assert_eq!(
             plan("set_task_dependencies", json!({"ticketId": "b", "dependsOnTicketIds": ["a"]})).unwrap().summary,
             "Hacer que «Revisión» empiece después de «Informe»."
         );
@@ -868,12 +814,12 @@ mod tests {
     }
 
     #[test]
-    fn the_settings_read_names_the_calendar_projects_and_columns() {
+    fn the_settings_read_names_the_calendar_and_columns() {
         let settings = board_settings_for_agent(&snapshot(), "work", jiff::civil::date(2026, 10, 19)).unwrap();
         assert_eq!(settings["calendar"]["workday"], "09:00–18:00");
         assert_eq!(settings["calendar"]["currentSprint"], "Sprint 21 · 12 oct – 25 oct");
         assert_eq!(settings["calendar"]["nextDivision"], "Q1 2027 · 1 ene – 31 mar");
-        assert!(settings.get("people").is_none());
+        assert!(settings.get("people").is_none() && settings.get("projects").is_none());
         assert_eq!(settings["states"][2]["column"], "Bloqueado");
         assert_eq!(settings["states"][0]["tasks"], 2);
     }

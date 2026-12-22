@@ -837,8 +837,6 @@ mod tests {
             contexto: None,
             related_documents: Vec::new(),
             related_tasks: Vec::new(),
-            project: None,
-            project_color: None,
             started_at_unix_ms: None,
             block_note: String::new(),
             dependencies: Vec::new(),

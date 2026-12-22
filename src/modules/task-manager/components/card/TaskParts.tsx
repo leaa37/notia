@@ -1,8 +1,7 @@
-import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { TaskStateColumn } from '../../types/taskBoardTypes'
-import type { Board, TaskItem } from '../../types/taskManagerTypes'
+import type { TaskItem } from '../../types/taskManagerTypes'
 import { Icon } from './icons'
-import { ProjectPopover } from './ProjectPopover'
 import {
   formatElapsed,
   isBlocked,
@@ -159,38 +158,6 @@ export function HoursField({ task, kind, now }: { task: TaskItem; kind: HoursKin
         event.currentTarget.blur()
       }}
     />
-  )
-}
-
-export function ProjectField({ task, board, open, variant }: { task: TaskItem; board: Board; open: boolean; variant: Variant }) {
-  const actions = useTaskActions()
-  const anchorRef = useRef<HTMLButtonElement | null>(null)
-  const project = task.project ?? ''
-  const label = project || 'Agregar proyecto'
-  const color = task.projectColor ?? board.projects.find((candidate) => candidate.name === project)?.color ?? null
-  return (
-    <div className={`tm-field tm-field-project tm-field-project--${variant}`}>
-      <button
-        ref={anchorRef}
-        type="button"
-        className={`tm-trigger tm-project-trigger tm-project-trigger--${variant}${open ? ' is-open' : ''}`}
-        aria-label={`Proyecto: ${label}. Cambiar`}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        onClick={() => actions.togglePop(task, 'project')}
-      >
-        {variant === 'card' ? (
-          <span className={`tm-project-icon${color ? '' : ' is-empty'}`} style={color ? ({ '--tm-dot': color } as CSSProperties) : undefined}>
-            <Icon name="folder" size={12} />
-          </span>
-        ) : (
-          <span className={`tm-dot tm-dot--8${color ? '' : ' is-empty'}`} style={color ? ({ '--tm-dot': color } as CSSProperties) : undefined} />
-        )}
-        <span className={`tm-ellipsis${project ? '' : ' tm-italic'}`}>{label}</span>
-        <Icon name="chevronDown" size={11} strokeWidth={2.4} className="tm-chev" />
-      </button>
-      {open ? <ProjectPopover task={task} board={board} anchorRef={anchorRef} offset={variant === 'card' ? 6 : 8} /> : null}
-    </div>
   )
 }
 

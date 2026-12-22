@@ -16,10 +16,10 @@ use serde::{Deserialize, Serialize};
 use crate::error::{BackendError, BackendErrorCode};
 use crate::pomodoro_log::{PomodoroEntryDto, PomodoroEntryInput};
 use crate::task_board_actions::{
-    board_plan, board_projects, bottom_order, listed_order, next_project_color, order_at, resolve_board_actions, siblings, BoardIntentOutcome,
+    board_plan, bottom_order, listed_order, order_at, resolve_board_actions, siblings, BoardIntentOutcome,
 };
 use crate::task_board_plan::{
-    date_range, day_month, fold, hours_label, TaskBoardPlanDto, BOARD_PALETTE, BOARD_PALETTE_NAMES,
+    date_range, day_month, hours_label, TaskBoardPlanDto, BOARD_PALETTE, BOARD_PALETTE_NAMES,
 };
 use crate::task_manager_tools::{
     TaskBoardDto, TaskManagerLibrarySnapshotDto, TaskManagerSnapshotReadDto, TaskMutationDto, TaskPriority,
@@ -50,17 +50,7 @@ pub struct TaskBoardSettingsDto {
     pub activity_hours_per_day: f64,
     pub contexto: String,
     pub plan: TaskBoardPlanDto,
-    pub projects: Vec<TaskBoardProjectViewDto>,
     pub counts: TaskBoardCountsDto,
-    pub next_project_color: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TaskBoardProjectViewDto {
-    pub name: String,
-    pub color: String,
-    pub task_count: usize,
 }
 
 /// Open root tasks of a board.
@@ -112,7 +102,6 @@ pub struct TaskArchiveRowDto {
     pub board: String,
     pub board_color: Option<String>,
     pub priority: TaskPriority,
-    pub project: Option<String>,
     pub hours_label: Option<String>,
     pub period: Option<String>,
 }
@@ -153,9 +142,6 @@ pub struct TaskItemViewDto {
     pub contexto: Option<String>,
     pub related_documents: Vec<String>,
     pub related_tasks: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub project: Option<String>,
-    pub project_color: Option<String>,
     /// Set while the task is running.
     pub started_at_unix_ms: Option<i64>,
     pub block_note: String,
@@ -230,11 +216,6 @@ pub fn project_board_view(
     snapshot: &TaskManagerLibrarySnapshotDto,
     pomodoro_entries: Vec<PomodoroEntryDto>,
 ) -> TaskBoardViewDto {
-    let projects_by_board = snapshot
-        .boards
-        .iter()
-        .map(|board| (board.board_id.clone(), board_projects(snapshot, &board.board_id)))
-        .collect::<HashMap<_, _>>();
     let open = |ticket: &&TaskTicketDto| !ticket.summary.state.is_archived();
     let path_by_id = snapshot
         .tickets
@@ -277,7 +258,6 @@ pub fn project_board_view(
                 }
                 counts
             });
-            let projects = &projects_by_board[&board.board_id];
             TaskBoardSettingsDto {
                 name: board.name.clone(),
                 color: board.color.clone(),
@@ -287,19 +267,7 @@ pub fn project_board_view(
                     .clone()
                     .unwrap_or_else(|| DEFAULT_CONTEXT_TAG.to_string()),
                 plan: board_plan(snapshot, &board.board_id),
-                projects: projects
-                    .iter()
-                    .map(|project| TaskBoardProjectViewDto {
-                        name: project.name.clone(),
-                        color: project.color.clone(),
-                        task_count: board_tickets
-                            .iter()
-                            .filter(|ticket| ticket.project.as_deref().is_some_and(|name| fold(name) == fold(&project.name)))
-                            .count(),
-                    })
-                    .collect(),
                 counts,
-                next_project_color: next_project_color(projects),
             }
         })
         .collect::<Vec<_>>();
@@ -344,16 +312,8 @@ pub fn project_board_view(
                 .entry(panel)
                 .or_default()
                 .push(summary.logical_path.clone());
-            let project_color = ticket.project.as_deref().map(|project| {
-                projects_by_board
-                    .get(&summary.board_id)
-                    .and_then(|projects| projects.iter().find(|candidate| fold(&candidate.name) == fold(project)))
-                    .map(|candidate| candidate.color.clone())
-                    .unwrap_or_else(|| BOARD_PALETTE[7].to_string())
-            });
             let children = children_by_parent.get(summary.ticket_id.as_str()).map(Vec::as_slice).unwrap_or_default();
             TaskItemViewDto {
-                project_color,
                 started_at_unix_ms: ticket.started_at_unix_ms.filter(|_| summary.state == TaskState::InProgress),
                 block_note: ticket.block_note.clone().unwrap_or_default(),
                 dependencies: ticket
@@ -389,7 +349,6 @@ pub fn project_board_view(
                 contexto: ticket.context.clone(),
                 related_documents: ticket.related_documents.clone(),
                 related_tasks: ticket.related_tasks.clone(),
-                project: ticket.project.clone(),
             }
         })
         .collect::<Vec<_>>();
@@ -486,7 +445,6 @@ fn archive_rows(snapshot: &TaskManagerLibrarySnapshotDto, board_names: &HashMap<
                 .unwrap_or_else(|| ticket.summary.board_id.clone()),
             board_color: board_colors.get(ticket.summary.board_id.as_str()).map(|color| color.to_string()),
             priority: ticket.summary.priority,
-            project: ticket.project.clone(),
             hours_label,
             period,
         };
@@ -533,9 +491,6 @@ pub enum TaskBoardIntent {
         dynamic_end_date: bool,
         #[serde(default)]
         estimated_hours: f64,
-        /// Project of the ticket; empty, none.
-        #[serde(default)]
-        project: String,
         /// Workflow template it starts; empty, none.
         #[serde(default)]
         workflow_id: String,
@@ -654,11 +609,6 @@ pub enum TaskBoardIntent {
     DuplicateTask {
         task_path: String,
     },
-    /// An empty project takes it out; an unknown one is added to the board.
-    SetTaskProject {
-        task_path: String,
-        project: String,
-    },
     SetTaskTime {
         task_path: String,
         #[serde(default)]
@@ -693,16 +643,6 @@ pub enum TaskBoardIntent {
     /// Undoes a finish, cancel or delete; the adapter keeps the tokens.
     Undo {
         token: String,
-    },
-    AddBoardProject {
-        board: String,
-        name: String,
-        #[serde(default)]
-        color: String,
-    },
-    RemoveBoardProject {
-        board: String,
-        name: String,
     },
 }
 
@@ -933,7 +873,6 @@ fn resolve_basic_intent(
             end_date,
             dynamic_end_date,
             estimated_hours,
-            project,
             workflow_id,
         } => {
             let library = resolver.library();
@@ -944,7 +883,6 @@ fn resolve_basic_intent(
             let board = resolver.board(parent.map_or(board.as_str(), |parent| parent.summary.board_id.as_str()))?;
             let priority = priority.unwrap_or(TaskPriority::Medium);
             let mut fields = schedule_fields(end_date, *dynamic_end_date, *estimated_hours)?;
-            fields.project = Some(project.clone());
             fields.context = Some(
                 board
                     .context
@@ -1519,7 +1457,6 @@ mod tests {
             end_date: "2026-10-01".into(),
             dynamic_end_date: false,
             estimated_hours: 3.0,
-            project: " Remesas ".into(),
             workflow_id: String::new(),
         }
     }
@@ -1538,7 +1475,6 @@ mod tests {
         let fields = initial_fields.as_ref().unwrap();
         assert_eq!(fields.context.as_deref(), Some("#Laboral"));
         assert_eq!(fields.dynamic_end_date, Some(false));
-        assert_eq!(fields.project.as_deref(), Some(" Remesas "));
         assert_eq!(fields.order, Some(20.0), "after its sibling");
     }
 

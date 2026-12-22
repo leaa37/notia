@@ -1,5 +1,5 @@
 import { memo, type DragEvent as ReactDragEvent } from 'react'
-import type { Board, TaskItem } from '../../types/taskManagerTypes'
+import type { TaskItem } from '../../types/taskManagerTypes'
 import '../../styles/taskManagerTokens.css'
 import '../../styles/taskCard.css'
 import { useFlash, useNow } from './cardHooks'
@@ -7,12 +7,11 @@ import { Icon } from './icons'
 import { SubtasksPanel } from './SubtasksPanel'
 import { isBlocked, isClosed, isRunning, plainTextPreview, subtaskProgress } from './taskDisplay'
 import { useTaskActions } from './taskInteractions'
-import { CommentButton, PriorityChip, ProjectField, RunControls, RunningClock, SubtaskToggle, TaskTitle, TimeField, WorkflowChip } from './TaskParts'
+import { CommentButton, PriorityChip, RunControls, RunningClock, SubtaskToggle, TaskTitle, TimeField, WorkflowChip } from './TaskParts'
 import type { PopKind } from './taskViewTypes'
 
 export interface TaskCardProps {
   task: TaskItem
-  board: Board
   subtasks: TaskItem[]
   showDescriptions: boolean
   /** Popover open on this card. */
@@ -33,10 +32,9 @@ export interface TaskCardProps {
   onDragEnd: () => void
 }
 
-/** A task of the board: priority, project, title and time, description, workflow, subtasks and actions. */
+/** A task of the board: priority, title and time, description, workflow, subtasks and actions. */
 export const TaskCard = memo(function TaskCard({
   task,
-  board,
   subtasks,
   showDescriptions,
   pop,
@@ -97,7 +95,6 @@ export const TaskCard = memo(function TaskCard({
           <Icon name="kebab" size={14} />
         </button>
       </div>
-      <ProjectField task={task} board={board} open={pop === 'project'} variant="card" />
       <div className="tm-card-title-row">
         <TaskTitle task={task} title={title} renaming={renaming} coarse={coarse} variant="card" />
         <TimeField task={task} open={pop === 'time'} variant="card" now={now} delayMs={entryDelayMs} />

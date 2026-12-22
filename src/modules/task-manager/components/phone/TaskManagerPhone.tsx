@@ -97,7 +97,6 @@ export function TaskManagerPhone(props: TaskManagerPhoneProps) {
     onEditSource,
     onComment,
     onOpenWorkflow,
-    onOpenProjectsPanel,
   } = props
   const [section, setSection] = useState<Exclude<PhoneSection, 'settings'>>('tasks')
   /** Tasks opened one from the other: a task, then one of its subtasks. */
@@ -111,7 +110,7 @@ export function TaskManagerPhone(props: TaskManagerPhoneProps) {
   }, [board])
   const boardToOpen = (boards.find((candidate) => candidate.name === lastBoard) ?? boards[0])?.name ?? ''
   const index = useMemo(() => buildTaskIndex(tasks), [tasks])
-  const actions: TaskBoardActions = { onIntent, onOpenTask, onEditSource, onComment, onOpenWorkflow, onOpenProjectsPanel }
+  const actions: TaskBoardActions = { onIntent, onOpenTask, onEditSource, onComment, onOpenWorkflow }
   const data: TaskViewData = { boards, columns, lists, tasks, visible, flashTaskId, onNewTask }
   const view: PhoneView = board ? viewMode : 'table'
   const results = visible ? tasks.filter((task) => visible.has(task.filePath) && !task.parentPath).length : null
@@ -178,7 +177,6 @@ export function TaskManagerPhone(props: TaskManagerPhoneProps) {
         task={detailTask}
         subtasks={index.subtasksByParent.get(detailPath) ?? []}
         parent={parentPath ? index.taskByPath.get(parentPath) ?? null : null}
-        board={boards.find((candidate) => candidate.name === detailTask?.board) ?? board ?? boards[0]}
         boards={boards}
         columns={columns}
         backLabel={previous?.title ?? (board ? board.name : 'Tabla')}
@@ -250,10 +248,7 @@ export function TaskManagerPhone(props: TaskManagerPhoneProps) {
   }
 
   const settings: Array<{ label: string; icon: PhoneIconName; hint?: string; run: () => void }> = [
-    ...(board ? [
-      { label: 'Editar tablero', icon: 'pencil' as const, hint: board.name, run: () => onEditBoard(board) },
-      { label: 'Proyectos', icon: 'folder' as const, hint: board.name, run: () => onOpenProjectsPanel(board.name) },
-    ] : []),
+    ...(board ? [{ label: 'Editar tablero', icon: 'pencil' as const, hint: board.name, run: () => onEditBoard(board) }] : []),
     { label: 'Nuevo tablero', icon: 'plus', run: onNewBoard },
     ...(onOpenWorkflows ? [{ label: 'Workflows', icon: 'workflow' as const, run: onOpenWorkflows }] : []),
     ...(onImport ? [{ label: 'Importar desde Obsidian', icon: 'importInto' as const, run: onImport }] : []),

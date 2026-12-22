@@ -369,7 +369,6 @@ export function PomodoroPanel({ state, presets, today, boards, columns, tasks, o
                           <span className="tm-pomodoro-pick-dot" data-priority={PRIORITY_TONE[task.priority] ?? 'none'} aria-hidden="true" />
                           <span className="tm-pomodoro-pick-text">
                             <span className="tm-pomodoro-pick-title">{task.title}</span>
-                            {task.project ? <span className="tm-pomodoro-pick-project">{task.project}</span> : null}
                           </span>
                           <span className="tm-pomodoro-pick-action">{isLinked ? 'Vinculada' : 'Vincular'}</span>
                         </button>

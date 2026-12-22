@@ -24,7 +24,6 @@ function renderBoard(props: Partial<TaskKanbanViewProps> = {}) {
     onOpenTask: vi.fn(),
     onEditSource: vi.fn(),
     onComment: vi.fn(),
-    onOpenProjectsPanel: vi.fn(),
   }
   const view = render(
     <TaskKanbanView

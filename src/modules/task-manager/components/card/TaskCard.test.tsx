@@ -6,9 +6,7 @@ import type { TaskBoardExecuteResult, TaskBoardIntent } from '../../services/tas
 import type { TaskItem } from '../../types/taskManagerTypes'
 import { COLUMNS, listsOf, makeBoard, makeTask as task, taskPath } from '../../testFixtures'
 
-const BOARD = makeBoard('default', {
-  projects: [{ name: 'Remesas', color: '#A78BFA', taskCount: 1 }],
-})
+const BOARD = makeBoard('default')
 const BOARDS = [BOARD, makeBoard('Equipo')]
 const PATH = taskPath('Tarea')
 
@@ -20,7 +18,6 @@ function renderCard(overrides: Partial<TaskItem> = {}, extra: TaskItem[] = [], p
     onOpenTask: vi.fn(),
     onEditSource: vi.fn(),
     onComment: vi.fn(),
-    onOpenProjectsPanel: vi.fn(),
     onToggleCollapsed: vi.fn(),
     onNewTask: vi.fn(),
     onOpenWorkflow: vi.fn(),
@@ -137,40 +134,6 @@ describe('TaskCard priority', () => {
     fireEvent.keyDown(screen.getByRole('menu', { name: 'Prioridad de Tarea' }), { key: 'Escape' })
     expect(screen.queryByRole('menu')).toBeNull()
     expect(document.activeElement).toBe(chip)
-  })
-})
-
-describe('TaskCard project', () => {
-  it('creates a project that does not exist', () => {
-    const { onIntent, card } = renderCard()
-    fireEvent.click(within(card()).getByRole('button', { name: 'Proyecto: Agregar proyecto. Cambiar' }))
-    const dialog = screen.getByRole('dialog', { name: 'Elegir proyecto' })
-    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Buscar o crear proyecto' }), { target: { value: 'Conciliación' } })
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Crear proyecto “Conciliación”' }))
-    expect(onIntent).toHaveBeenCalledWith({ kind: 'set-task-project', taskPath: PATH, project: 'Conciliación' })
-    expect(screen.queryByRole('dialog', { name: 'Elegir proyecto' })).toBeNull()
-  })
-
-  it('offers no create row for an existing name and picks the first match with Enter', () => {
-    const { onIntent, card } = renderCard()
-    fireEvent.click(within(card()).getByRole('button', { name: 'Proyecto: Agregar proyecto. Cambiar' }))
-    const dialog = screen.getByRole('dialog', { name: 'Elegir proyecto' })
-    const input = within(dialog).getByRole('textbox', { name: 'Buscar o crear proyecto' })
-    fireEvent.change(input, { target: { value: 'remesas' } })
-    expect(within(dialog).queryByRole('button', { name: /Crear proyecto/ })).toBeNull()
-    fireEvent.keyDown(input, { key: 'Enter' })
-    expect(onIntent).toHaveBeenCalledWith({ kind: 'set-task-project', taskPath: PATH, project: 'Remesas' })
-  })
-
-  it('takes the project out with «Sin proyecto» and opens the board panel', () => {
-    const { onIntent, card, onOpenProjectsPanel } = renderCard({ project: 'Remesas', projectColor: '#A78BFA' })
-    fireEvent.click(within(card()).getByRole('button', { name: 'Proyecto: Remesas. Cambiar' }))
-    fireEvent.click(within(screen.getByRole('dialog', { name: 'Elegir proyecto' })).getByRole('button', { name: 'Sin proyecto' }))
-    expect(onIntent).toHaveBeenCalledWith({ kind: 'set-task-project', taskPath: PATH, project: '' })
-
-    fireEvent.click(within(card()).getByRole('button', { name: 'Proyecto: Remesas. Cambiar' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Administrar proyectos del tablero' }))
-    expect(onOpenProjectsPanel).toHaveBeenCalledWith('default')
   })
 })
 

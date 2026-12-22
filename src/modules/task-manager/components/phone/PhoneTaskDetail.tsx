@@ -29,7 +29,6 @@ export interface PhoneTaskDetailProps {
   /** The task this one is a subtask of. */
   parent: TaskItem | null
   /** The board of the task. */
-  board: Board
   boards: Board[]
   columns: TaskStateColumn[]
   /** Where «Volver» goes. */
@@ -47,7 +46,7 @@ export interface PhoneTaskDetailProps {
   onUndo: () => void
 }
 
-type Sheet = 'prio' | 'state' | 'menu' | 'board' | 'project' | null
+type Sheet = 'prio' | 'state' | 'menu' | 'board' | null
 type Ending = 'finish' | 'cancel' | 'delete'
 
 const QUICK_ESTIMATES = [1, 2, 4, 8, 16]
@@ -57,16 +56,11 @@ const ENDING_LABEL: Record<Ending, string> = {
   delete: 'Tarea eliminada',
 }
 
-function fold(value: string): string {
-  return value.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim()
-}
-
 /** «Mobile · Detalle de tarea»: everything of one task on one screen. */
 export function PhoneTaskDetail({
   task: liveTask,
   subtasks,
   parent,
-  board,
   boards,
   columns,
   backLabel,
@@ -89,7 +83,6 @@ export function PhoneTaskDetail({
   const [editing, setEditing] = useState<string | null>(null)
   const [newSubtask, setNewSubtask] = useState('')
   const [newComment, setNewComment] = useState('')
-  const [pickerQuery, setPickerQuery] = useState('')
   const [ending, setEnding] = useState<Ending | null>(null)
   const commentRef = useRef<HTMLTextAreaElement>(null)
   const running = task ? isRunning(task) : false
@@ -129,10 +122,7 @@ export function PhoneTaskDetail({
     )
   }
 
-  const closeSheet = () => {
-    setSheet(null)
-    setPickerQuery('')
-  }
+  const closeSheet = () => setSheet(null)
   const send = (intent: TaskBoardIntent) => void onIntent(intent).catch(() => undefined)
   const end = (kind: Ending) => {
     setSheet(null)
@@ -150,7 +140,6 @@ export function PhoneTaskDetail({
   const column = stateColumnOf(columns, task.state)
   const time = summarizeTime(liveDedicatedHours(task, now), task.estimatedHours)
   const tone = priorityTone(task.priority)
-  const projectColor = task.project ? task.projectColor ?? 'var(--tm-muted)' : null
   const doneSubtasks = subtasks.filter((subtask) => subtask.state === 'Finalizada').length
   const ringRadius = 43
   const ringLength = 2 * Math.PI * ringRadius
@@ -181,9 +170,6 @@ export function PhoneTaskDetail({
       .then(() => context && readTaskDetail(context, path).then(setDetail))
       .catch(() => setNewComment(comment))
   }
-  const query = fold(pickerQuery)
-  const projects = board.projects.filter((project) => !query || fold(project.name).includes(query))
-  const canCreateProject = sheet === 'project' && query.length > 0 && !board.projects.some((project) => fold(project.name) === query)
 
   const menu: Array<{ label: string; icon: PhoneIconName; hint?: string; danger?: boolean; run: () => void }> = [
     { label: 'Cambiar estado', icon: 'state', hint: column?.label, run: () => setSheet('state') },
@@ -266,18 +252,8 @@ export function PhoneTaskDetail({
               </div>
             </div>
           )}
-          <button
-            type="button"
-            className={`tmp-detail-project${task.project ? '' : ' is-empty'}`}
-            style={projectColor ? { ['--tmp-project' as string]: projectColor } : undefined}
-            onClick={() => setSheet('project')}
-          >
-            <PhoneIcon name="folder" size={16} className="tmp-project-icon" />
-            <span>{task.project || 'Agregar proyecto'}</span>
-            <PhoneIcon name="chevronDown" size={13} strokeWidth={2.4} className="tmp-muted" />
-          </button>
-          <button type="button" className={`tmp-detail-project${task.workflow ? '' : ' is-empty'}`} onClick={() => onOpenWorkflow(task)}>
-            <PhoneIcon name="workflow" size={16} className="tmp-project-icon" />
+          <button type="button" className={`tmp-detail-workflow${task.workflow ? '' : ' is-empty'}`} onClick={() => onOpenWorkflow(task)}>
+            <PhoneIcon name="workflow" size={16} className="tmp-muted" />
             <span>{task.workflow ? task.workflow.step || task.workflow.name : 'Agregar workflow'}</span>
             <PhoneIcon name="chevronRight" size={13} strokeWidth={2.4} className="tmp-muted" />
           </button>
@@ -438,65 +414,6 @@ export function PhoneTaskDetail({
               if (name !== task.board) send({ kind: 'move-task-to-board', taskPath: path, board: name })
             }}
           />
-        </PhoneSheet>
-      ) : null}
-      {sheet === 'project' ? (
-        <PhoneSheet label="Elegir proyecto" onClose={closeSheet}>
-          <PhoneSheetTitle title="Proyecto" />
-          <label className="tmp-search tmp-search--sheet">
-            <PhoneIcon name="search" size={16} />
-            <input
-              aria-label="Buscar o crear proyecto"
-              placeholder="Buscar o crear proyecto"
-              value={pickerQuery}
-              onChange={(event) => setPickerQuery(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && canCreateProject) {
-                  event.preventDefault()
-                  const name = pickerQuery.trim()
-                  closeSheet()
-                  void onIntent({ kind: 'add-board-project', board: board.name, name, color: board.nextProjectColor })
-                    .then(() => onIntent({ kind: 'set-task-project', taskPath: path, project: name }))
-                    .catch(() => undefined)
-                }
-              }}
-            />
-          </label>
-          <div className="tmp-group tmp-group--scroll">
-            {(!query || fold('Sin proyecto').includes(query)) ? (
-              <button type="button" className={`tmp-row${task.project ? '' : ' is-current'}`} aria-pressed={!task.project} onClick={() => { closeSheet(); send({ kind: 'set-task-project', taskPath: path, project: '' }) }}>
-                <span className="tmp-square tmp-square--empty" />
-                <span className="tmp-row-label tmp-muted">Sin proyecto</span>
-                {!task.project ? <PhoneIcon name="check" size={18} strokeWidth={2.6} className="tmp-tick" /> : null}
-              </button>
-            ) : null}
-            {projects.map((project) => {
-              const current = fold(project.name) === fold(task.project ?? '')
-              return (
-                <button key={project.name} type="button" className={`tmp-row${current ? ' is-current' : ''}`} aria-pressed={current} onClick={() => { closeSheet(); send({ kind: 'set-task-project', taskPath: path, project: project.name }) }}>
-                  <span className="tmp-square" style={{ background: project.color }} />
-                  <span className="tmp-row-label">{project.name}</span>
-                  {current ? <PhoneIcon name="check" size={18} strokeWidth={2.6} className="tmp-tick" /> : null}
-                </button>
-              )
-            })}
-            {canCreateProject ? (
-              <button
-                type="button"
-                className="tmp-row tmp-row--accent tmp-pop"
-                onClick={() => {
-                  const name = pickerQuery.trim()
-                  closeSheet()
-                  void onIntent({ kind: 'add-board-project', board: board.name, name, color: board.nextProjectColor })
-                    .then(() => onIntent({ kind: 'set-task-project', taskPath: path, project: name }))
-                    .catch(() => undefined)
-                }}
-              >
-                <PhoneIcon name="plus" size={16} strokeWidth={2.4} className="tmp-row-icon" />
-                <span className="tmp-row-label">Crear proyecto “{pickerQuery.trim()}”</span>
-              </button>
-            ) : null}
-          </div>
         </PhoneSheet>
       ) : null}
     </div>

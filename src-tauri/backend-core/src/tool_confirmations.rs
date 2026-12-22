@@ -98,7 +98,6 @@ fn label(name: &str) -> &'static str {
         "add_task_subtask" => "Agregar una subtarea",
         "toggle_task_subtask" => "Marcar una subtarea",
         "set_task_dependencies" => "Cambiar las dependencias",
-        "set_task_project" => "Cambiar el proyecto",
         "set_task_time" => "Cargar tiempo trabajado",
         "set_task_block_note" => "Anotar por qué está bloqueado",
         "start_task_timer" => "Iniciar el cronómetro",
@@ -106,8 +105,6 @@ fn label(name: &str) -> &'static str {
         "move_task_board" => "Mover un ticket a otro tablero",
         "set_task_workflow" => "Cambiar el workflow de un ticket",
         "advance_task_workflow" => "Avanzar el workflow de un ticket",
-        "add_task_board_project" => "Agregar un proyecto al tablero",
-        "remove_task_board_project" => "Quitar un proyecto del tablero",
         "update_task_board_calendar" => "Cambiar el calendario del tablero",
         // Finanzas
         "save_finance_expense" => "Cargar un gasto",

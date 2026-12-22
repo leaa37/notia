@@ -169,8 +169,7 @@ fn section_edited(content: &str, section: &str, text: &str, append: bool) -> Str
 pub const MAX_TASK_TOOL_READ_TICKETS: usize = 20;
 
 /// Task Manager tools that change data; each one maps to one store mutation.
-/// The tools that follow the board's own rules (state, moves, time, people,
-/// projects…) are in `task_board_tool_input`.
+/// The tools that follow the board's own rules (state, moves, time…) are in `task_board_tool_input`.
 pub const TASK_MUTATION_TOOLS: [&str; 9] = [
     "create_task_ticket",
     "replace_task_content",
@@ -366,7 +365,7 @@ pub fn ticket_ids_to_read(arguments: &Value) -> Result<Vec<String>, BackendError
 pub fn read_tickets_by_id(port: &dyn TaskManagerReadPort, context: &TaskManagerContextDto, arguments: &Value) -> Result<Value, BackendError> {
     let include_archived = arguments.get("includeArchived").and_then(Value::as_bool).unwrap_or(true);
     let read = |ticket_id: &str| {
-        port.read_ticket(&TaskTicketReadRequest {
+        let mut read = port.read_ticket(&TaskTicketReadRequest {
             context: context.clone(),
             ticket_id: ticket_id.to_string(),
             include_archived,
@@ -374,7 +373,11 @@ pub fn read_tickets_by_id(port: &dyn TaskManagerReadPort, context: &TaskManagerC
             subtask_limit: MAX_TASK_RESULTS,
             comment_offset: 0,
             comment_limit: MAX_TASK_RESULTS,
-        })
+        })?;
+        // What an old note keeps of its project and its people is not used.
+        read.ticket.project = None;
+        read.ticket.assignees.clear();
+        Ok::<_, BackendError>(read)
     };
     let mut tickets = Vec::new();
     let mut not_read = Vec::new();

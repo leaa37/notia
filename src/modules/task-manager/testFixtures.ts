@@ -27,9 +27,7 @@ export function makeBoard(name: string, overrides: Partial<Board> = {}): Board {
       divisionPrefix: 'Q',
       yearStartMonth: 1,
     },
-    projects: [],
     counts: { active: 0, inProgress: 0, pending: 0 },
-    nextProjectColor: '#D9B44A',
     ...overrides,
   }
 }

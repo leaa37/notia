@@ -265,6 +265,7 @@
 }
 
 .tbe-input--date {
+  height: 100%;
   font-variant-numeric: tabular-nums;
   color-scheme: dark;
 }

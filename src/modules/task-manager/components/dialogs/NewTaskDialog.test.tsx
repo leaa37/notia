@@ -10,7 +10,7 @@ vi.mock('../../services/taskManagerService', () => ({ canPickTaskImportFolder: (
 
 afterEach(cleanup)
 
-const BOARDS = [makeBoard('default'), makeBoard('Equipo', { projects: [{ name: 'Remesas', color: '#4FD1C5', taskCount: 0 }] })]
+const BOARDS = [makeBoard('default'), makeBoard('Equipo')]
 const TASKS = [
   makeTask('Abierta', { board: 'Equipo' }),
   makeTask('Cerrada', { board: 'Equipo', state: 'Finalizada' }),
@@ -34,11 +34,10 @@ describe('NewTaskDialog', () => {
     fireEvent.change(field('Tablero'), { target: { value: 'Equipo' } })
     expect(options('Subtarea de')).toEqual(['Ninguna', 'Abierta'])
     fireEvent.change(field('Tarea'), { target: { value: ' Revisar ' } })
-    fireEvent.change(field('Proyecto'), { target: { value: 'Remesas' } })
     fireEvent.change(field('Estimación (h)'), { target: { value: '1,5' } })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Crear tarea' })) })
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
-      kind: 'create-task', board: 'Equipo', title: 'Revisar', state: 'Bloqueada', priority: 'Media', project: 'Remesas', estimatedHours: 1.5, parentPath: '', workflowId: '',
+      kind: 'create-task', board: 'Equipo', title: 'Revisar', state: 'Bloqueada', priority: 'Media', estimatedHours: 1.5, parentPath: '', workflowId: '',
     }))
     expect(onClose).toHaveBeenCalled()
   })

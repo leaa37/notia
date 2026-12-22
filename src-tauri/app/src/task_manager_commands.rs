@@ -970,7 +970,6 @@ pub(crate) fn create_owner_tasks(
             end_date: String::new(),
             dynamic_end_date: true,
             estimated_hours: 0.0,
-            project: String::new(),
             workflow_id: String::new(),
         };
         if board_execute_in(app, &state, &registry, &context, &intent)?.changed {

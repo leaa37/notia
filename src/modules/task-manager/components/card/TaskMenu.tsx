@@ -36,9 +36,9 @@ function useMenuEntries(task: TaskItem, columns: TaskStateColumn[], boards: Boar
     actions.closeMenu(true)
     action()
   }
-  const openPop = (kind: 'project' | 'time') => () => {
+  const openTime = () => {
     actions.closeMenu(false)
-    actions.openPop(task, kind)
+    actions.openPop(task, 'time')
   }
   const path = task.filePath
   const isSubtask = Boolean(task.parentPath)
@@ -109,13 +109,12 @@ function useMenuEntries(task: TaskItem, columns: TaskStateColumn[], boards: Boar
       actions.startRename(task)
     },
   })
-  item({ id: 'project', label: 'Cambiar proyecto', icon: 'folder', hint: task.project ?? '', run: openPop('project') })
   item({
     id: 'time',
     label: 'Estimar tiempo',
     icon: 'clock',
     hint: task.estimatedHours > 0 ? `${formatHourNumber(task.estimatedHours)} h` : '',
-    run: openPop('time'),
+    run: openTime,
   })
   if (!isSubtask) {
     item({

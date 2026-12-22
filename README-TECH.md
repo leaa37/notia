@@ -423,6 +423,40 @@ Estado al cierre de los pendientes de la separación:
 - **Dictado remoto:** en Linux funciona desde 2026-11-04 (ver «voz y Meeting en Linux»).
 - **Excepciones visuales de TypeScript:** las que quedan (editor Milkdown, lienzo InkMath, Mermaid, pdf.js, lista virtual y expansión del árbol) están listadas en «cierre de la fase 1».
 
+## Estado sincronizado de esta iteración: Task Manager: sprints propios y sin proyectos (2026-12-22)
+
+**Pedido.** Cuatro cosas del Task Manager: poder decir cuándo empieza un sprint (Notia lo calculaba y no dejaba cambiarlo), que el formulario se cierre al crear un tablero, que las columnas de un tablero nuevo no salgan plegadas, y quitar «proyecto». Vale igual en escritorio, teléfono y tablero publicado, que montan el mismo `TaskManagerApp`. Esta sección reemplaza lo que dicen las anteriores sobre proyectos, `UpdateBoardProjects`, `BoardProjectsDrawer` y `set_task_project`.
+
+**Sprints.** `TaskBoardPlanDto` suma `sprintAnchor: { date, number, restart } | null` (`task_board_plan.rs`):
+
+- `date` es un día en que empieza un sprint (años 1970 a 2999, cualquier día de la semana), `number` su número (1 a 999) y `restart` cuándo vuelve a 1 la numeración: `never`, `year` o `division`. Los demás sprints se cuentan desde ahí hacia los dos lados, sin cortar el último del año.
+- La numeración vuelve a 1 en el primer sprint que **empieza** en el año o la división siguiente. Con `division` el título dice también la división («Sprint 6 · Q4»). Lo anterior al sprint 1, cuando nunca se reinicia, es «Sprint previo» (número 0, «–» en la vista previa).
+- `null` conserva el cálculo de antes: desde el primer `sprintStartWeekday` del año. Los tableros guardados no cambian ni se migran; `sprintStartWeekday` solo se usa en ese caso.
+- La vista previa (`task_manager_board_plan_preview`) devuelve en `sprints` el ancla vigente (`anchor`: la elegida o la que resulta del cálculo) y `automatic`. El formulario la muestra como valor inicial y recién manda un ancla cuando la persona cambia algo; «Volver a calcularlos por el año» manda `null`. Rust valida y cuenta; React solo captura.
+- Management usa los mismos sprints: rango, Gantt y selector.
+- Asistente: `update_task_board_calendar` acepta `sprintStartDate` (`YYYY-MM-DD` o `auto`), `sprintNumber` (con la fecha) y `sprintRestart`; `sprintStartDay` corre el ancla dentro de su semana. `get_task_board_settings` devuelve `currentSprintStart` y `sprintRestart`.
+
+**Formulario y columnas.** `BoardEditDialog` se cierra después de crear; al editar sigue abierto con «Guardado», y un error al guardar no lo cierra en ningún caso. `TaskKanbanView` ya no pliega solas las columnas vacías: solo las que la persona pliega en su dispositivo.
+
+**Altura del Task Manager.** `.tareas-root.tm-shell` tenía `min-height: 100%` además de `height: 100%`. Debajo de la barra de pestañas de la app quedaba 41 px más alto que su lugar: se cortaba el final y la ventana entera se podía correr hacia arriba. Se quitó `min-height`.
+
+**Proyecto: lo que se quitó.**
+
+- Contrato (`task_manager_ui.rs`): `projects` y `nextProjectColor` del tablero, `project` y `projectColor` de la tarea, `project` de Completadas y Canceladas y de `create-task`, y las intenciones `set-task-project`, `add-board-project` y `remove-board-project`.
+- Mutación `UpdateBoardProjects` y `project` de `TaskUpdateFieldsDto`. Mover una tarea de tablero ya no agrega proyectos al destino.
+- Asistente: `set_task_project`, `add_task_board_project` y `remove_task_board_project`, el parámetro `project` al editar tickets y los proyectos de `get_task_board_settings` (215 herramientas en `tool_schemas.json`). `read_task_tickets` tampoco devuelve el `proyecto` ni los `asignados` de una nota vieja; hasta ahora sí devolvía los asignados.
+- Interfaz: el panel y el botón **Proyectos**, el campo de Nueva tarea, el de la tarjeta, la fila y el detalle del teléfono, el filtro, la búsqueda por proyecto y el dato en Completadas, Canceladas y Pomodoro, con sus estilos (`BoardProjectsDrawer`, `ProjectPopover` y `taskBoardProjects.css` se borraron).
+
+**Datos existentes.** No hay migración y no se borra nada. El store ya no reescribe `proyecto`: la nota conserva la propiedad como está, también con otras mayúsculas o como lista, y al duplicar una tarea la copia la hereda. `projects` de `.notia-task-manager.json` se lee y se vuelve a escribir igual.
+
+**Validaciones.**
+
+- `cargo test`: `notia-backend-core` 1020 aprobadas y 7 ignoradas; `notia-app` 631 aprobadas y 15 ignoradas; ninguna fallida. `the_running_time_block_note_and_board_calendar_survive_a_reload` comprueba que `Proyecto` escrito como lista y los proyectos del tablero sobreviven a una reescritura.
+- `cargo check` de la app completa para `x86_64-pc-windows-gnu` y `aarch64-linux-android`, en una copia con recursos de relleno, y build del servidor sin ventana: compilan. No genera instaladores ni compila Kotlin.
+- `tsc -b` sin errores; Vitest 915 aprobadas; ESLint con los mismos 4 errores previos; `vite build` compila.
+- Servidor sin ventana y Chromium, a 1440 px en los dos temas y a 400 px táctil: crear un tablero con un sprint 6 que empieza un miércoles y se reinicia cada Q (el formulario se cierra, las cinco columnas salen abiertas y Management muestra «Sprint 6 · Q4»), editar otro y volver al cálculo por el año, Nueva tarea, menús, Tabla, Completadas y detalle del teléfono, sin menciones a proyectos y sin errores en consola. Mover una tarea con `proyecto` a otro tablero conservó la propiedad y los proyectos del tablero.
+- **Pendiente:** Windows y Android reales, el tablero publicado con una sesión de invitado (monta los mismos componentes) y el asistente con un modelo real.
+
 ## Estado sincronizado de esta iteración: el servidor de Linux compila sin ALSA (2026-12-22)
 
 **Problema.** Desde la mezcla con el repositorio original, `cargo build --release --locked --no-default-features` fallaba en una imagen Debian sin `libasound2-dev`: `failed to run custom build command for alsa-sys v0.3.1`. El micrófono de Meeting en Linux había sumado `cpal` a todo `notia-app` en Linux, y `cpal` usa ALSA para compilar y también para arrancar (`libasound.so.2`). No se vio en la mezcla porque las comprobaciones corrieron en un equipo que ya tenía el paquete.
@@ -5748,7 +5782,7 @@ Gestor de credenciales cifradas. El cifrado ocurre 100% en el frontend (Web Cryp
 ### 2.7 Task Manager
 
 #### Descripción
-Gestión de tareas por tableros: una Tabla con todos los tableros, el Tablero por estados y Management de cada uno, workflows por tarea, Completadas, Canceladas y Pomodoro. Cada tarea es un archivo Markdown con frontmatter YAML bajo `task-manager/` (o `task-mannager/`). Los metadatos de los tableros (nombre, color, orden, calendario y proyectos) y las plantillas de workflow se guardan en `.notia-task-manager.json`; `localStorage` solo conserva preferencias de presentación. El detalle vigente está en «Task Manager: la Tabla, los estados y los workflows del plugin de Obsidian», al final del documento.
+Gestión de tareas por tableros: una Tabla con todos los tableros, el Tablero por estados y Management de cada uno, workflows por tarea, Completadas, Canceladas y Pomodoro. Cada tarea es un archivo Markdown con frontmatter YAML bajo `task-manager/` (o `task-mannager/`). Los metadatos de los tableros (nombre, color, orden y calendario) y las plantillas de workflow se guardan en `.notia-task-manager.json`; `localStorage` solo conserva preferencias de presentación. El detalle vigente está en «Task Manager: la Tabla, los estados y los workflows del plugin de Obsidian», al final del documento.
 
 Cada `Board` contiene `contexto`. El diálogo de creación/edición lo exige y `reconcileBoardMarkdownContext()` recorre todos los `.md` bajo la carpeta del tablero, preserva cuerpo y propiedades existentes, y actualiza únicamente `contexto`. La vista Markdown bloquea la edición manual de esa propiedad dentro de un tablero. Las tareas nuevas escriben el contexto del tablero y las bibliotecas existentes reciben `#Personal` como fallback durante la normalización. La edición aplica el nuevo `Board` después de finalizar la sincronización y rehidratación del snapshot, evitando que una recarga inmediata restaure el contexto anterior; la metadata persistida y el estado visible quedan alineados.
 
@@ -14173,6 +14207,8 @@ Regla de `CLAUDE.md`: el tablero publicado es igual al Task Manager en funciones
 
 ## Task Manager: proyecto, personas, filtros y vista estable (2026-10-16)
 
+> **Vigencia (2026-12-22):** el proyecto y las personas ya no existen en el Task Manager: rige «Task Manager: sprints propios y sin proyectos», al principio del documento. `proyecto` y `asignados` se conservan en la nota.
+
 Pedido en una lista de mejoras sobre el tablero; como el tablero publicado usa el mismo `TaskManagerApp`, todo vale para los dos.
 
 ### Contrato
@@ -14252,7 +14288,7 @@ Pedido: que el chat desplegable de IA de la derecha, sobre Meeting, pueda modifi
 
 ## Task Manager rediseñado: tablero, lista, Management y Pomodoro (2026-10-17)
 
-> **Vigencia (2026-12-21):** las columnas propias de cada tablero y sus tipos (`ColumnKind`), la vista Lista, «Sin grupo» y las herramientas de grupos del asistente ya no existen: rige «Task Manager: la Tabla, los estados y los workflows del plugin de Obsidian» (al final del documento). Siguen vigentes Management, el Pomodoro, el calendario, las personas, los proyectos, deshacer y el cronómetro.
+> **Vigencia (2026-12-21):** las columnas propias de cada tablero y sus tipos (`ColumnKind`), la vista Lista, «Sin grupo» y las herramientas de grupos del asistente ya no existen: rige «Task Manager: la Tabla, los estados y los workflows del plugin de Obsidian» (al final del documento). Siguen vigentes Management, el Pomodoro, el calendario, deshacer y el cronómetro. Las personas y los proyectos se quitaron después, y los sprints pueden fijar su fecha y su número (ver «Task Manager: sprints propios y sin proyectos», al principio del documento).
 
 Implementa la especificación funcional «Munin · Task Manager» (claude.ai/artifact/8K5aaevmZNo1T6hY62ggxJ) con el diseño del lienzo claude.ai/artifact/QD8PjEfhZyHHTunoRADJ8p. La especificación se escribió sin el contexto del proyecto: se tomó como referencia funcional y se adaptó al modelo existente (tickets Markdown, grupos con nombre, store por biblioteca). El tablero publicado monta el mismo `TaskManagerApp`, así que todo vale también para él.
 
@@ -16894,7 +16930,7 @@ La tarjeta «En qué se fue» del Resumen sirve para ver más o menos en qué se
 
 **Pedido.** Adaptar el Task Manager al plugin «Tareas Manager» de Obsidian (`tareas-manager`): su tabla, sus equipos y sus workflows. Decisiones de la persona usuaria:
 
-- La tabla del plugin reemplaza a la Lista. Siguen el Tablero, Management, Pomodoro, proyectos, comentarios y la publicación. (Las personas siguieron hasta «Task Manager sin asignación de personas».)
+- La tabla del plugin reemplaza a la Lista. Siguen el Tablero, Management, Pomodoro, comentarios y la publicación. (Las personas siguieron hasta «Task Manager sin asignación de personas» y los proyectos, hasta «Task Manager: sprints propios y sin proyectos».)
 - Notia conserva su carpeta y su formato, y un importador trae las tareas del plugin.
 - La columna del Tablero es el estado: todos los tableros tienen solo Pendiente, En progreso, Bloqueado, Completado y Cancelado.
 - Cada equipo del plugin es un tablero. La Tabla los muestra a todos; el Tablero, de a uno.

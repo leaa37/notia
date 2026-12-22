@@ -192,7 +192,6 @@ export function TaskKanbanView({
                         {slotBefore ? <div className="tm-drop-slot" aria-hidden="true" /> : null}
                         <TaskCard
                           task={task}
-                          board={board}
                           subtasks={index.subtasksByParent.get(path) ?? NO_SUBTASKS}
                           showDescriptions={showDescriptions}
                           pop={ui.pop?.path === path ? ui.pop.kind : null}

@@ -7,19 +7,18 @@ import type { TaskItem, TaskPriority, TaskState } from '../types/taskManagerType
  */
 
 export interface TaskFilters {
-  /** Words of the title, the detail or the project. */
+  /** Words of the title, the detail or the step of the workflow. */
   query: string
   state: TaskState | ''
   priority: TaskPriority | ''
-  project: string
   /** Board, in the Tabla, Completadas and Canceladas. */
   board: string
 }
 
-export const NO_TASK_FILTERS: TaskFilters = { query: '', state: '', priority: '', project: '', board: '' }
+export const NO_TASK_FILTERS: TaskFilters = { query: '', state: '', priority: '', board: '' }
 
 export function hasTaskFilters(filters: TaskFilters): boolean {
-  return Boolean(filters.query.trim() || filters.state || filters.priority || filters.project || filters.board)
+  return Boolean(filters.query.trim() || filters.state || filters.priority || filters.board)
 }
 
 /** Text compared without case or accents. */
@@ -37,19 +36,13 @@ function distinct(values: Iterable<string>): string[] {
   return [...byKey.values()].sort((left, right) => left.localeCompare(right, 'es'))
 }
 
-/** Projects the tickets use, for the filters and the task dialog. */
-export function taskFilterOptions(tasks: readonly TaskItem[]): { projects: string[] } {
-  return { projects: distinct(tasks.map((task) => task.project ?? '')) }
-}
-
 function matches(task: TaskItem, filters: TaskFilters): boolean {
   if (filters.state && task.state !== filters.state) return false
   if (filters.priority && task.priority !== filters.priority) return false
   if (filters.board && folded(task.board) !== folded(filters.board)) return false
-  if (filters.project && folded(task.project ?? '') !== folded(filters.project)) return false
   const words = folded(filters.query).split(/\s+/).filter(Boolean)
   if (words.length === 0) return true
-  const text = folded([task.title, task.preview, task.detail, task.project ?? '', task.workflow?.step ?? ''].join(' '))
+  const text = folded([task.title, task.preview, task.detail, task.workflow?.step ?? ''].join(' '))
   return words.every((word) => text.includes(word))
 }
 
@@ -66,12 +59,9 @@ export function filterTasks(tasks: readonly TaskItem[], filters: TaskFilters): T
   return tasks.filter((task) => kept.has(task.parentPath ?? task.filePath))
 }
 
-/** Values the finished or cancelled rows use, for their filters. */
-export function archiveFilterOptions(rows: readonly TaskArchiveRow[]): { boards: string[]; projects: string[] } {
-  return {
-    boards: distinct(rows.map((row) => row.board)),
-    projects: distinct(rows.map((row) => row.project ?? '')),
-  }
+/** The boards of the finished or cancelled rows, for their filter. */
+export function archiveBoards(rows: readonly TaskArchiveRow[]): string[] {
+  return distinct(rows.map((row) => row.board))
 }
 
 /** The finished or cancelled rows the search and filters keep. */
@@ -81,8 +71,7 @@ export function filterArchiveRows(rows: readonly TaskArchiveRow[], filters: Task
   return rows.filter((row) => {
     if (filters.priority && row.priority !== filters.priority) return false
     if (filters.board && folded(row.board) !== folded(filters.board)) return false
-    if (filters.project && folded(row.project ?? '') !== folded(filters.project)) return false
-    const text = folded([row.title, row.board, row.project ?? ''].join(' '))
+    const text = folded([row.title, row.board].join(' '))
     return words.every((word) => text.includes(word))
   })
 }

@@ -265,7 +265,7 @@ pub struct TaskTicketDto {
     pub related_documents: Vec<String>,
     #[serde(default)]
     pub related_tasks: Vec<String>,
-    /// Project the ticket belongs to (`proyecto`), to filter by it.
+    /// Project an old note names (`proyecto`): kept, never shown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     /// People an old note was assigned to (`asignados`): kept, never shown.
@@ -448,9 +448,6 @@ pub struct TaskUpdateFieldsDto {
     pub order: Option<f64>,
     #[serde(default)]
     pub context: Option<String>,
-    /// An empty project takes it out.
-    #[serde(default)]
-    pub project: Option<String>,
     #[serde(default)]
     pub assignees: Option<Vec<String>>,
     #[serde(default)]
@@ -522,9 +519,6 @@ impl TaskUpdateFieldsDto {
         if let Some(context) = &self.context {
             validate_context(context)?;
         }
-        if let Some(project) = &self.project {
-            validate_project(project)?;
-        }
         if let Some(assignees) = &self.assignees {
             validate_assignees(assignees)?;
         }
@@ -556,7 +550,6 @@ impl TaskUpdateFieldsDto {
             && self.deviation_hours.is_none()
             && self.order.is_none()
             && self.context.is_none()
-            && self.project.is_none()
             && self.assignees.is_none()
             && self.parent_ticket_id.is_none()
             && self.started_at_unix_ms.is_none()
@@ -601,14 +594,6 @@ pub enum TaskMutationDto {
         activity_hours_per_day: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         plan: Option<TaskBoardPlanDto>,
-    },
-    /// Projects of a board. A removed one leaves its tickets without a
-    /// project, in the same operation.
-    UpdateBoardProjects {
-        board_id: String,
-        projects: Vec<TaskBoardProjectDto>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        removed_projects: Vec<String>,
     },
     DeleteBoard {
         board_id: String,
@@ -767,7 +752,7 @@ pub struct TaskEntityRevisionDto {
 pub struct TaskManagerConfigDto {
     #[serde(default)]
     pub activity_hours_per_day: BTreeMap<String, f64>,
-    /// Calendar and projects of each board (and the people it once had), by
+    /// Calendar of each board (and the people and projects it once had), by
     /// board id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub boards: BTreeMap<String, TaskBoardConfigDto>,
@@ -2002,7 +1987,6 @@ fn validate_mutation(
     let mut revisions = Vec::new();
     // A scope is a publication: its guests work on the published boards but
     // never create, edit or delete boards.
-    // Projects are not the board itself: guests manage them.
     let board_change = matches!(
         mutation,
         TaskMutationDto::CreateBoard { .. }
@@ -2066,25 +2050,6 @@ fn validate_mutation(
             }
             if let Some(plan) = plan {
                 plan.validate()?;
-            }
-            revisions.push(entity_revision("board", &board.board_id, board.revision));
-        }
-        TaskMutationDto::UpdateBoardProjects { board_id, projects, removed_projects } => {
-            let board = accessible_board(library, context, board_id)?;
-            crate::task_board_plan::validate_projects(projects)?;
-            if removed_projects.len() > crate::task_board_plan::MAX_BOARD_PROJECTS {
-                return Err(invalid("La operación supera el límite de proyectos."));
-            }
-            // The cascade touches every ticket of the board that uses them.
-            let fold = crate::task_board_plan::fold;
-            for ticket in library.tickets.values().filter(|ticket| ticket.summary.board_id == *board_id) {
-                let cleared = ticket
-                    .project
-                    .as_deref()
-                    .is_some_and(|project| removed_projects.iter().any(|removed| fold(removed) == fold(project)));
-                if cleared {
-                    revisions.push(entity_revision("ticket", &ticket.summary.ticket_id, ticket.summary.revision));
-                }
             }
             revisions.push(entity_revision("board", &board.board_id, board.revision));
         }
@@ -2531,26 +2496,6 @@ fn apply_mutation_to_library(
             library.config.workflows.retain(|workflow| workflow.id != *workflow_id);
             affected_ids.push(workflow_id.clone());
         }
-        TaskMutationDto::UpdateBoardProjects { board_id, projects, removed_projects } => {
-            let fold = crate::task_board_plan::fold;
-            library.config.boards.entry(board_id.clone()).or_default().projects = Some(projects.clone());
-            let removed_projects = removed_projects.iter().map(|name| fold(name)).collect::<HashSet<_>>();
-            for ticket in library.tickets.values_mut().filter(|ticket| ticket.summary.board_id == *board_id) {
-                if ticket.project.as_deref().is_some_and(|project| removed_projects.contains(&fold(project))) {
-                    ticket.project = None;
-                    ticket.summary.revision = ticket.summary.revision.saturating_add(1);
-                    affected_ids.push(ticket.summary.ticket_id.clone());
-                    entity_keys.push(EntityKey::new("ticket", &ticket.summary.ticket_id));
-                }
-            }
-            let board = library
-                .boards
-                .get_mut(board_id)
-                .ok_or_else(|| not_found("El tablero no existe."))?;
-            board.revision = board.revision.saturating_add(1);
-            affected_ids.push(board_id.clone());
-            entity_keys.push(EntityKey::new("board", board_id));
-        }
         TaskMutationDto::CreateTicket {
             board_id,
             ticket_id,
@@ -2964,9 +2909,6 @@ fn apply_fields(ticket: &mut TaskTicketDto, fields: &TaskUpdateFieldsDto) {
     if let Some(context) = &fields.context {
         ticket.context = Some(context.clone());
     }
-    if let Some(project) = &fields.project {
-        ticket.project = Some(project.trim().to_string()).filter(|project| !project.is_empty());
-    }
     if let Some(assignees) = &fields.assignees {
         ticket.assignees = normalized_assignees(assignees);
     }
@@ -3101,9 +3043,6 @@ fn validate_mutation_shape(mutation: &TaskMutationDto) -> Result<(), BackendErro
             if let Some(context) = context {
                 validate_context(context)?;
             }
-        }
-        TaskMutationDto::UpdateBoardProjects { board_id, .. } => {
-            validate_id("boardId", board_id)?;
         }
         TaskMutationDto::RestoreDeletedTicket { ticket, .. } => {
             validate_id("ticketId", &ticket.summary.ticket_id)?;
@@ -3503,7 +3442,6 @@ fn mutation_summary(mutation: &TaskMutationDto) -> String {
         TaskMutationDto::ArchiveTicket { .. } => "Archivar ticket".to_string(),
         TaskMutationDto::RestoreTicket { .. } => "Restaurar ticket".to_string(),
         TaskMutationDto::DeleteTicket { .. } => "Eliminar ticket".to_string(),
-        TaskMutationDto::UpdateBoardProjects { .. } => "Actualizar proyectos".to_string(),
         TaskMutationDto::RestoreDeletedTicket { .. } => "Deshacer la eliminación".to_string(),
     }
 }
@@ -3538,7 +3476,6 @@ fn affected_ids(mutation: &TaskMutationDto) -> (Vec<String>, Vec<String>) {
         | TaskMutationDto::UpdateBoard { board_id, .. }
         | TaskMutationDto::DeleteBoard { board_id }
         | TaskMutationDto::MoveTicket { board_id, .. }
-        | TaskMutationDto::UpdateBoardProjects { board_id, .. }
         | TaskMutationDto::CreateTicket { board_id, .. } => vec![board_id.clone()],
         TaskMutationDto::RestoreDeletedTicket { ticket, .. } => vec![ticket.summary.board_id.clone()],
         TaskMutationDto::ReorderBoards { board_ids } => board_ids.clone(),
@@ -4029,7 +3966,7 @@ pub fn task_manager_read_tool_contracts() -> Vec<ToolDefinition> {
         ),
         (
             "get_task_board_settings",
-            "Devuelve el calendario, las personas, los proyectos y los estados de un tablero.",
+            "Devuelve el calendario y los estados de un tablero.",
         ),
         (
             "get_task_board_plan",
@@ -4095,14 +4032,11 @@ pub fn task_manager_mutation_tool_contracts() -> Vec<ToolDefinition> {
         ("archive_task", "Prepara la finalización de una tarea."),
         ("restore_task", "Prepara la recuperación de una tarea finalizada o cancelada."),
         ("set_task_time", "Prepara el cambio de horas estimadas o dedicadas."),
-        ("set_task_project", "Prepara el proyecto de una tarea."),
         ("start_task_timer", "Prepara el inicio del cronómetro de una tarea."),
         ("pause_task_timer", "Prepara la pausa del cronómetro de una tarea."),
         ("set_task_block_note", "Prepara el motivo de bloqueo de una tarea."),
         ("set_task_dependencies", "Prepara las dependencias de una tarea, sin ciclos."),
         ("toggle_task_subtask", "Prepara marcar una subtarea como hecha o pendiente."),
-        ("add_task_board_project", "Prepara agregar un proyecto al tablero."),
-        ("remove_task_board_project", "Prepara eliminar un proyecto del tablero."),
         ("update_task_board_calendar", "Prepara el cambio de jornada, sprints o divisiones de un tablero."),
     ]
     .into_iter()
@@ -4286,7 +4220,10 @@ segundo");
     #[test]
     fn tickets_read_by_id_include_finished_ones_and_say_which_failed() {
         let (manager, context) = setup();
-        manager.seed_ticket(ticket("ticket-a", "Abierto", None)).unwrap();
+        let mut old = ticket("ticket-a", "Abierto", None);
+        old.project = Some("Remesas".into());
+        old.assignees = vec!["Doris".into()];
+        manager.seed_ticket(old).unwrap();
         let mut done = ticket("ticket-b", "Terminado", None);
         done.summary.state = TaskState::Completed;
         manager.seed_ticket(done).unwrap();
@@ -4294,6 +4231,8 @@ segundo");
         let result = read(serde_json::json!({ "ticketIds": ["ticket-a", "ticket-b", "ticket-x"] }));
         assert_eq!(result["tickets"].as_array().map(Vec::len), Some(2));
         assert_eq!(result["notRead"][0]["ticketId"], "ticket-x");
+        // An old project and its people are not shown.
+        assert!(!result.to_string().contains("Remesas") && !result.to_string().contains("Doris"), "{result}");
         // Leaving finished tickets out says how to get them.
         let result = read(serde_json::json!({ "ticketIds": ["ticket-b"], "includeArchived": false }));
         assert!(result["notRead"][0]["error"].as_str().unwrap_or_default().contains("includeArchived: true"), "{result}");

@@ -347,10 +347,6 @@
             "dedicatedHours": {
               "type": "number",
               "minimum": 0
-            },
-            "project": {
-              "type": "string",
-              "description": "Proyecto del ticket (por ejemplo Remesas). Vacío lo quita."
             }
           }
         }
@@ -590,7 +586,7 @@
     }
   },
   "duplicate_task": {
-    "description": "Duplica una tarea justo debajo de ella: «título (copia)» o el título que indiques, sin horas, con el mismo proyecto y dependencias, y sus subtareas sin marcar. Requiere confirmación visible.",
+    "description": "Duplica una tarea justo debajo de ella: «título (copia)» o el título que indiques, sin horas, con las mismas dependencias, y sus subtareas sin marcar. Requiere confirmación visible.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -777,7 +773,7 @@
     }
   },
   "move_task_board": {
-    "description": "Mueve una tarea al final de otro tablero con sus subtareas y los proyectos que ese tablero no tenía. Las dependencias con tareas del tablero anterior se quitan. Para cambiarla de columna usá change_task_state. Requiere confirmación visible.",
+    "description": "Mueve una tarea al final de otro tablero con sus subtareas. Las dependencias con tareas del tablero anterior se quitan. Para cambiarla de columna usá change_task_state. Requiere confirmación visible.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -1629,10 +1625,6 @@
             "dedicatedHours": {
               "type": "number",
               "minimum": 0
-            },
-            "project": {
-              "type": "string",
-              "description": "Proyecto del ticket (por ejemplo Remesas). Vacío lo quita."
             }
           }
         }
@@ -4463,26 +4455,6 @@
       ]
     }
   },
-  "set_task_project": {
-    "description": "Pone una tarea en un proyecto del tablero. Un nombre que el tablero no tiene se agrega como proyecto nuevo con un color libre; un texto vacío quita el proyecto. Requiere confirmación visible.",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "ticketId": {
-          "type": "string",
-          "description": "ticketId devuelto por search_task_tickets, read_all_task_tickets o get_task_board_plan."
-        },
-        "project": {
-          "type": "string",
-          "description": "Nombre del proyecto, o vacío para quitarlo."
-        }
-      },
-      "required": [
-        "ticketId",
-        "project"
-      ]
-    }
-  },
   "start_task_timer": {
     "description": "Inicia una tarea: pasa a En progreso, primera de su lista, y empieza a contar el tiempo dedicado. Requiere confirmación visible.",
     "parameters": {
@@ -4576,49 +4548,6 @@
       ]
     }
   },
-  "add_task_board_project": {
-    "description": "Agrega un proyecto al tablero. Requiere confirmación visible.",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "boardId": {
-          "type": "string",
-          "description": "boardId devuelto por get_task_manager_options."
-        },
-        "name": {
-          "type": "string"
-        },
-        "color": {
-          "type": "string",
-          "pattern": "^#[0-9A-Fa-f]{6}$",
-          "description": "Color hexadecimal; omitilo para el primero libre de la paleta."
-        }
-      },
-      "required": [
-        "boardId",
-        "name"
-      ]
-    }
-  },
-  "remove_task_board_project": {
-    "description": "Elimina un proyecto del tablero; sus tareas quedan sin proyecto. Requiere confirmación visible.",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "boardId": {
-          "type": "string",
-          "description": "boardId devuelto por get_task_manager_options."
-        },
-        "name": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "boardId",
-        "name"
-      ]
-    }
-  },
   "update_task_board_calendar": {
     "description": "Cambia el calendario de un tablero: la jornada (las horas por día del plan), los días activos, los sprints y las divisiones del año (los rangos de Management). Enviá solo lo que cambia. No está disponible en el tablero publicado. Requiere confirmación visible.",
     "parameters": {
@@ -4695,7 +4624,7 @@
     }
   },
   "get_task_board_settings": {
-    "description": "Devuelve el calendario de un tablero (jornada, días, sprint actual y siguiente con fechas, divisiones), sus proyectos y cuántas tareas tiene en cada estado (columna).",
+    "description": "Devuelve el calendario de un tablero (jornada, días, sprint actual y siguiente con fechas, divisiones) y cuántas tareas tiene en cada estado (columna).",
     "parameters": {
       "type": "object",
       "properties": {

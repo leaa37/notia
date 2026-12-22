@@ -31,19 +31,16 @@ export function NewTaskDialog({ preset, boards, columns, tasks, workflows, onSub
   const [priority, setPriority] = useState<TaskPriority>('Media')
   const [estimate, setEstimate] = useState('')
   const [parentPath, setParentPath] = useState(preset.parentPath ?? NONE)
-  const [project, setProject] = useState(NONE)
   const [workflowId, setWorkflowId] = useState(NONE)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const board = boards.find((candidate) => candidate.name === boardName)
   const parents = tasks.filter((task) => task.board === boardName && !task.parentPath && !isClosed(task))
   const canCreate = title.trim().length > 0 && !saving
 
   const changeBoard = (name: string) => {
     setBoardName(name)
-    // Projects and tasks belong to a board.
+    // The tasks it can belong to are those of the board.
     setParentPath(NONE)
-    setProject(NONE)
   }
 
   const create = async (event: FormEvent) => {
@@ -68,7 +65,6 @@ export function NewTaskDialog({ preset, boards, columns, tasks, workflows, onSub
         endDate: '',
         dynamicEndDate: true,
         estimatedHours: hours,
-        project,
         workflowId,
       })
       onClose()
@@ -113,14 +109,7 @@ export function NewTaskDialog({ preset, boards, columns, tasks, workflows, onSub
               onChange={setParentPath}
             />
           </DialogField>
-          <DialogField label="Proyecto">
-            <DialogSelect
-              value={project}
-              options={[{ value: NONE, label: 'Sin proyecto' }, ...(board?.projects ?? []).map((candidate) => ({ value: candidate.name, label: candidate.name }))]}
-              onChange={setProject}
-            />
-          </DialogField>
-          <DialogField label="Workflow" wide>
+          <DialogField label="Workflow">
             <DialogSelect
               value={workflowId}
               options={[{ value: NONE, label: 'Sin workflow' }, ...workflows.map((workflow) => ({ value: workflow.id, label: workflow.name }))]}

@@ -79,12 +79,6 @@ export const PhoneCard = memo(function PhoneCard({
           <KebabIcon />
         </button>
       </div>
-      {task.project ? (
-        <span className="tmp-card-project" style={{ ['--tmp-project' as string]: task.projectColor ?? undefined }}>
-          <PhoneIcon name="folder" size={12} strokeWidth={2.2} className="tmp-project-icon" />
-          {task.project}
-        </span>
-      ) : null}
       <button type="button" className="tmp-card-title tmp-clamp2" onClick={() => onOpenDetail(task)}>{task.title}</button>
       {description ? <p className="tmp-card-desc tmp-clamp2">{description}</p> : null}
       {isBlocked(task) && task.blockNote ? (
